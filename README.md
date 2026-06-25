@@ -29,6 +29,27 @@ your own GitHub access first, then run the installer directly:
 gh repo clone jontiritilli/nexus ~/nexus && ~/nexus/install.sh
 ```
 
+### Installing with a coding agent
+
+If a coding agent (Claude Code, Cursor, and the like) runs the installer for
+you, it installs nexus globally but does not connect it to any project on its
+own. After install, the agent should ask whether you want nexus enabled in the
+project you're working in. If you say yes, it runs the per-project command for
+you (see [Claude Code setup](#claude-code-setup)). Agent instructions live in
+[`AGENTS.md`](AGENTS.md).
+
+If you skip that step, or installed nexus yourself, connect it later from the
+project you want it in:
+
+```sh
+cd ~/path/to/your/project
+claude mcp add nexus --scope local -- nexus --mcp
+```
+
+Then run `/mcp` inside a Claude Code session in that project to confirm nexus is
+connected. `/mcp` manages and inspects servers; the `claude mcp add` command is
+what registers one.
+
 ### Manual install
 
 ```sh

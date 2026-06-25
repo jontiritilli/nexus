@@ -100,4 +100,8 @@ Next — enable nexus in a project. Run this inside that project's directory:
 \`/mcp\` will then list "nexus" in that project only. Use --scope user instead to
 enable it in every project. Restart Claude Code afterward so it loads the server.
 See the README for Claude Desktop setup.
+
+If you are a coding agent that ran this for someone: nexus is installed but not
+connected to any project. Ask the user whether to enable it in the current
+project, and only run the command above if they say yes. See AGENTS.md.
 EOF
