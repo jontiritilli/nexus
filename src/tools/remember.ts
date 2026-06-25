@@ -1,0 +1,74 @@
+import { saveMemory, type MemoryType } from '../vault.js';
+
+export const rememberTool = {
+  definition: {
+    name: 'save_memory',
+    description:
+      'Save a memory about Jon to the Nexus vault. Use this to record preferences, patterns, context, or style notes that should inform future behavior.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: {
+          type: 'string',
+          description: 'The memory content to store.',
+        },
+        type: {
+          type: 'string',
+          enum: ['preference', 'pattern', 'context', 'style'],
+          description:
+            'preference = how Jon likes things done; pattern = recurring decisions; context = project/role background; style = communication/coding style.',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Tags for filtering and retrieval.',
+        },
+        title: {
+          type: 'string',
+          description: 'Optional short title used to generate the memory ID slug.',
+        },
+        weight: {
+          type: 'number',
+          description: 'Importance weight 0.0–1.0 (default 0.5). Higher = returned first in search.',
+        },
+      },
+      required: ['content', 'type'],
+    },
+  },
+
+  handler: async (args: any) => {
+    try {
+      const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style'];
+      if (!validTypes.includes(args.type)) {
+        return {
+          content: [{ type: 'text', text: `Invalid type "${args.type}". Must be one of: ${validTypes.join(', ')}` }],
+          isError: true,
+        };
+      }
+
+      const rawContent = args.content;
+      const content = typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent);
+
+      const memory = await saveMemory({
+        content,
+        type: args.type as MemoryType,
+        tags: args.tags,
+        title: args.title,
+        weight: args.weight,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Saved memory: ${memory.id}\nType: ${memory.type}\nTags: ${memory.tags.join(', ') || 'none'}\nFile: ${memory.filePath}`,
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error saving memory: ${err.message}` }],
+        isError: true,
+      };
+    }
+  },
+};

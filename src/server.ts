@@ -1,0 +1,38 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+
+import { rememberTool } from './tools/remember.js';
+import { recallTool } from './tools/recall.js';
+import { getTool } from './tools/get.js';
+import { listTool } from './tools/list.js';
+import { forgetTool } from './tools/forget.js';
+import { similarTool } from './tools/similar.js';
+
+const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, similarTool];
+
+export async function startMcpServer(): Promise<void> {
+  const server = new Server(
+    { name: 'nexus', version: '1.0.0' },
+    { capabilities: { tools: {} } }
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: TOOLS.map(t => t.definition),
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async request => {
+    const { name, arguments: args } = request.params;
+    const tool = TOOLS.find(t => t.definition.name === name);
+    if (!tool) {
+      return {
+        content: [{ type: 'text', text: `Unknown tool: ${name}` }],
+        isError: true,
+      };
+    }
+    return await tool.handler(args || {});
+  });
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

@@ -1,0 +1,57 @@
+import { listMemories, type MemoryType } from '../vault.js';
+
+export const listTool = {
+  definition: {
+    name: 'list_memories',
+    description: 'List all memories in the Nexus vault, optionally filtered by type or tags.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['preference', 'pattern', 'context', 'style'],
+          description: 'Filter by memory type.',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Filter to memories that have any of these tags.',
+        },
+      },
+    },
+  },
+
+  handler: async (args: any) => {
+    try {
+      const memories = await listMemories({
+        type: args.type as MemoryType | undefined,
+        tags: args.tags,
+      });
+
+      if (memories.length === 0) {
+        return {
+          content: [{ type: 'text', text: 'No memories found.' }],
+        };
+      }
+
+      const lines = memories.map(
+        m =>
+          `- **${m.id}** (${m.type}) [${m.tags.join(', ') || 'no tags'}] — ${m.content.split('\n')[0].slice(0, 80)}`
+      );
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${memories.length} memories:\n\n${lines.join('\n')}`,
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error listing memories: ${err.message}` }],
+        isError: true,
+      };
+    }
+  },
+};
