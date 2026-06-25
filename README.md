@@ -12,13 +12,40 @@ Personal memory vault — MCP server + CLI backed by an Obsidian vault. Stores p
 
 ## Installation
 
+### Quick install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jontiritilli/nexus/main/install.sh | sh
+```
+
+This clones nexus to `~/nexus`, builds it, and links the `nexus` command onto
+your PATH. Re-running it later fast-forwards the clone and rebuilds; an existing
+vault is left untouched. Override the location with `NEXUS_DIR=~/path sh`.
+
+While the repo is private, `curl` can't fetch the script anonymously. Clone with
+your own GitHub access first, then run the installer directly:
+
+```sh
+gh repo clone jontiritilli/nexus ~/nexus && ~/nexus/install.sh
+```
+
+### Manual install
+
 ```sh
 git clone git@github.com:jontiritilli/nexus.git
 cd nexus
 pnpm install
 pnpm build
-pnpm link --global   # makes `nexus` available on PATH
+pnpm setup                            # configures pnpm's global bin dir (once per machine)
+ln -sf "$PWD/dist/index.js" "$(pnpm bin -g)/nexus"   # puts `nexus` on PATH
 ```
+
+The built `dist/index.js` carries a `#!/usr/bin/env node` shebang, so a symlink
+into pnpm's global bin dir is all you need. Open a new shell afterward so the
+updated PATH takes effect, then `nexus --version` should work.
+
+> On pnpm 10+, `pnpm link --global` is not used here: it requires a TTY and
+> rewrites `package.json` with a self-link. The symlink above avoids both.
 
 ### First-time setup
 
@@ -80,20 +107,30 @@ Nexus exposes five tools to any MCP client:
 
 ### Claude Code setup
 
-Add to `~/.claude/settings.json` under `mcpServers`:
+Claude Code registers MCP servers with the `claude mcp add` command (it writes
+to `~/.claude.json`), not via `settings.json`. Run it inside a project to enable
+nexus there only:
 
-```json
-{
-  "mcpServers": {
-    "nexus": {
-      "command": "node",
-      "args": ["/absolute/path/to/nexus/dist/index.js", "--mcp"]
-    }
-  }
-}
+```sh
+claude mcp add nexus --scope local -- nexus --mcp   # this project only
+claude mcp add nexus --scope user  -- nexus --mcp   # every project
 ```
 
-Or if installed globally:
+`/mcp` then lists "nexus" wherever it's registered. Restart Claude Code after
+adding it so the session picks up the new server.
+
+If `nexus` isn't on PATH (pnpm's global bin dir not configured), point Claude
+Code at the built entry point instead:
+
+```sh
+claude mcp add nexus --scope user -- node ~/nexus/dist/index.js --mcp
+```
+
+### Claude Desktop setup
+
+Claude Desktop reads MCP servers from
+`~/Library/Application Support/Claude/claude_desktop_config.json`. Add a
+`mcpServers` block there:
 
 ```json
 {
@@ -106,9 +143,18 @@ Or if installed globally:
 }
 ```
 
-### Claude Desktop setup
+If `nexus` isn't on PATH, use the absolute entry point instead:
 
-Add the same block to `~/Library/Application Support/Claude/claude_desktop_config.json`.
+```json
+{
+  "mcpServers": {
+    "nexus": {
+      "command": "node",
+      "args": ["/absolute/path/to/nexus/dist/index.js", "--mcp"]
+    }
+  }
+}
+```
 
 ## Semantic search
 
