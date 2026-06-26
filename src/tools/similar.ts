@@ -59,7 +59,8 @@ export const similarTool = {
           const m = memMap.get(id);
           return m ? { ...m, score } : null;
         })
-        .filter(Boolean) as Array<any>;
+        .filter(Boolean)
+        .filter((m: any) => m.confidence >= 0.5) as Array<any>;
 
       const lines = scored.map(
         (m) =>

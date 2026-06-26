@@ -336,21 +336,30 @@ export async function searchMemories(
 
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
+  const now = Date.now();
 
-  const scored = memories.map((m) => {
-    const haystack = [m.id, m.content, m.tags.join(' '), m.type]
-      .join(' ')
-      .toLowerCase();
-    let score = 0;
-    for (const term of terms) {
-      const count = (haystack.match(new RegExp(term, 'g')) || []).length;
-      score += count;
-      if (m.id.includes(term)) score += 2;
-      if (m.tags.some((t) => t.toLowerCase().includes(term))) score += 3;
-    }
-    score *= (0.5 + m.weight) * (tierBoost[m.tier] ?? 1);
-    return { ...m, score };
-  });
+  const scored = memories
+    .filter((m) => m.confidence >= 0.5)
+    .map((m) => {
+      const haystack = [m.id, m.content, m.tags.join(' '), m.type]
+        .join(' ')
+        .toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        const count = (haystack.match(new RegExp(term, 'g')) || []).length;
+        score += count;
+        if (m.id.includes(term)) score += 2;
+        if (m.tags.some((t) => t.toLowerCase().includes(term))) score += 3;
+      }
+      score *= (0.5 + m.weight) * (tierBoost[m.tier] ?? 1);
+      // recency boost: memories accessed more recently score higher
+      const lastDate = m.last_accessed || m.created;
+      const daysSince = lastDate
+        ? (now - new Date(lastDate).getTime()) / 86400000
+        : 365;
+      score *= 1 + 1 / (daysSince + 1);
+      return { ...m, score };
+    });
 
   const results = scored
     .filter((m) => m.score > 0)
