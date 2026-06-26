@@ -1,9 +1,6 @@
-import { readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
 import type { Memory } from './vault.js';
-
-type EmbeddingIndex = Record<string, number[]>;
 
 let _pipeline: any = null;
 
@@ -11,8 +8,6 @@ async function getPipeline(): Promise<any> {
   if (_pipeline) return _pipeline;
   const { pipeline, env } = await import('@xenova/transformers');
   env.cacheDir = join(homedir(), '.nexus', 'models');
-  // NODE_EXTRA_CA_CERTS or NODE_TLS_REJECT_UNAUTHORIZED may be needed on
-  // corporate networks with intercepting proxies.
   _pipeline = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
     progress_callback: () => {},
   });
@@ -30,45 +25,105 @@ export async function embed(text: string): Promise<number[]> {
   return Array.from(output.data as Float32Array);
 }
 
-export function cosineSim(a: number[], b: number[]): number {
-  let dot = 0;
-  for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
-  return dot; // embeddings are L2-normalized, so dot product == cosine similarity
+// LanceDB helpers
+
+const DB_DIR = '_lancedb';
+const TABLE = 'memories';
+
+interface VectorRecord extends Record<string, unknown> {
+  id: string;
+  vector: number[];
+  type: string;
+  tier: string;
+  project: string;
 }
 
-function embIndexPath(vaultPath: string): string {
-  return join(vaultPath, '_embeddings.json');
+async function openTable(vaultPath: string) {
+  const lancedb = await import('@lancedb/lancedb');
+  const db = await lancedb.connect(join(vaultPath, DB_DIR));
+  const names = await db.tableNames();
+  if (!names.includes(TABLE)) return null;
+  return db.openTable(TABLE);
 }
 
-export async function loadEmbeddingIndex(vaultPath: string): Promise<EmbeddingIndex> {
-  try {
-    const raw = await readFile(embIndexPath(vaultPath), 'utf-8');
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
-}
-
-export async function saveEmbeddingIndex(
-  vaultPath: string,
-  index: EmbeddingIndex
-): Promise<void> {
-  await writeFile(embIndexPath(vaultPath), JSON.stringify(index), 'utf-8');
+async function getOrCreateTable(vaultPath: string, firstRecord: VectorRecord) {
+  const lancedb = await import('@lancedb/lancedb');
+  const db = await lancedb.connect(join(vaultPath, DB_DIR));
+  const names = await db.tableNames();
+  if (names.includes(TABLE)) return db.openTable(TABLE);
+  return db.createTable(TABLE, [firstRecord]);
 }
 
 export async function upsertEmbedding(
   vaultPath: string,
   id: string,
-  text: string
+  text: string,
+  meta?: { type?: string; tier?: string; project?: string }
 ): Promise<void> {
-  const index = await loadEmbeddingIndex(vaultPath);
-  index[id] = await embed(text);
-  await saveEmbeddingIndex(vaultPath, index);
+  const vector = await embed(text);
+  const record: VectorRecord = {
+    id,
+    vector,
+    type: meta?.type ?? '',
+    tier: meta?.tier ?? 'global',
+    project: meta?.project ?? '',
+  };
+  const tbl = await getOrCreateTable(vaultPath, record);
+  // delete existing row then add fresh (LanceDB has no native upsert by id)
+  try { await tbl.delete(`id = '${id}'`); } catch { /* row didn't exist */ }
+  await tbl.add([record]);
 }
 
 export async function removeEmbedding(vaultPath: string, id: string): Promise<void> {
-  const index = await loadEmbeddingIndex(vaultPath);
-  if (!(id in index)) return;
-  delete index[id];
-  await saveEmbeddingIndex(vaultPath, index);
+  const tbl = await openTable(vaultPath);
+  if (!tbl) return;
+  await tbl.delete(`id = '${id}'`);
+}
+
+export async function searchSimilar(
+  vaultPath: string,
+  queryVec: number[],
+  opts?: { limit?: number; type?: string; tier?: string; project?: string }
+): Promise<Array<{ id: string; score: number }>> {
+  const tbl = await openTable(vaultPath);
+  if (!tbl) return [];
+
+  let q = tbl.search(queryVec).limit(opts?.limit ?? 5);
+
+  const filters: string[] = [];
+  if (opts?.type) filters.push(`type = '${opts.type}'`);
+  if (opts?.tier) filters.push(`tier = '${opts.tier}'`);
+  if (opts?.project) filters.push(`project = '${opts.project}'`);
+  if (filters.length) q = q.where(filters.join(' AND '));
+
+  const rows = await q.toArray();
+  // _distance is L2; for unit vectors: cosine_sim = 1 - (L2² / 2)
+  return rows.map((r: any) => ({
+    id: r.id as string,
+    score: 1 - (r._distance / 2),
+  }));
+}
+
+export async function rebuildIndex(
+  vaultPath: string,
+  memories: Array<Pick<Memory, 'id' | 'tags' | 'content' | 'type' | 'tier' | 'project'>>
+): Promise<void> {
+  if (memories.length === 0) return;
+  const lancedb = await import('@lancedb/lancedb');
+  const db = await lancedb.connect(join(vaultPath, DB_DIR));
+
+  const records: VectorRecord[] = [];
+  for (const m of memories) {
+    const vector = await embed(memoryEmbedText(m));
+    records.push({ id: m.id, vector, type: m.type, tier: m.tier, project: m.project });
+  }
+
+  const names = await db.tableNames();
+  if (names.includes(TABLE)) {
+    const tbl = await db.openTable(TABLE);
+    await tbl.delete('id IS NOT NULL'); // clear all
+    await tbl.add(records);
+  } else {
+    await db.createTable(TABLE, records);
+  }
 }

@@ -15,14 +15,9 @@ import {
   type MemoryType,
   type Tier,
 } from '../vault.js';
-import {
-  embed,
-  cosineSim,
-  loadEmbeddingIndex,
-  saveEmbeddingIndex,
-  memoryEmbedText,
-} from '../embeddings.js';
+import { embed, searchSimilar, rebuildIndex, memoryEmbedText } from '../embeddings.js';
 import { migrate } from '../migrate.js';
+import { generateCanvas } from '../canvas.js';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -180,69 +175,80 @@ export function runCli() {
     .description(
       'Build or refresh the semantic embedding index for all memories',
     )
-    .option('--force', 'Re-embed memories already in the index')
+    .option('--force', 'Re-embed all memories from scratch')
     .action(async (opts) => {
       const vaultPath = await getVaultPath();
-      const [memories, index] = await Promise.all([
-        listMemories(),
-        loadEmbeddingIndex(vaultPath),
-      ]);
-
-      const toIndex = opts.force
-        ? memories
-        : memories.filter((m) => !index[m.id]);
-      if (toIndex.length === 0) {
-        console.log('All memories are already indexed.');
+      const memories = await listMemories();
+      if (memories.length === 0) {
+        console.log('No memories to index.');
         return;
       }
-
-      console.log(
-        `Indexing ${toIndex.length} memor${toIndex.length === 1 ? 'y' : 'ies'}...`,
-      );
-      for (let i = 0; i < toIndex.length; i++) {
-        const m = toIndex[i];
-        index[m.id] = await embed(memoryEmbedText(m));
-        process.stdout.write(`\r  ${i + 1}/${toIndex.length} — ${m.id}`);
+      if (opts.force) {
+        console.log(`Rebuilding index for ${memories.length} memories...`);
+        await rebuildIndex(vaultPath, memories);
+      } else {
+        console.log(`Indexing ${memories.length} memories...`);
+        for (let i = 0; i < memories.length; i++) {
+          const m = memories[i];
+          process.stdout.write(`\r  ${i + 1}/${memories.length} — ${m.id}`);
+          await import('../embeddings.js').then(({ upsertEmbedding }) =>
+            upsertEmbedding(vaultPath, m.id, memoryEmbedText(m), {
+              type: m.type,
+              tier: m.tier,
+              project: m.project,
+            })
+          );
+        }
+        process.stdout.write('\n');
       }
-      await saveEmbeddingIndex(vaultPath, index);
-      console.log(
-        `\nDone. ${toIndex.length} memor${toIndex.length === 1 ? 'y' : 'ies'} indexed.`,
-      );
+      console.log(`Done. ${memories.length} memories indexed.`);
     });
 
   program
     .command('similar <query>')
-    .description('Semantic similarity search using the embedding index')
+    .description('Semantic similarity search using LanceDB vector index')
     .option('-t, --type <type>', 'Filter by type')
+    .option('--tier <tier>', 'Filter by tier: global|project')
+    .option('--project <project>', 'Filter by project name')
     .option('-n, --limit <n>', 'Max results', '5')
     .option('-v, --verbose', 'Show full content')
     .action(async (query, opts) => {
       const vaultPath = await getVaultPath();
-      const [memories, index, queryVec] = await Promise.all([
-        listMemories({ type: opts.type as MemoryType | undefined }),
-        loadEmbeddingIndex(vaultPath),
+      const [memories, queryVec] = await Promise.all([
+        listMemories({
+          type: opts.type as MemoryType | undefined,
+          tier: opts.tier as Tier | undefined,
+          project: opts.project,
+        }),
         embed(query),
       ]);
 
-      const indexed = memories.filter((m) => index[m.id]);
-      if (indexed.length === 0) {
+      const limit = parseInt(opts.limit);
+      const hits = await searchSimilar(vaultPath, queryVec, {
+        limit,
+        type: opts.type,
+        tier: opts.tier,
+        project: opts.project,
+      });
+
+      if (hits.length === 0) {
         console.log('No embeddings indexed yet. Run `nexus index` first.');
         return;
       }
 
-      const limit = parseInt(opts.limit);
-      const results = indexed
-        .map((m) => ({ ...m, score: cosineSim(queryVec, index[m.id]) }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit);
+      const memMap = new Map(memories.map(m => [m.id, m]));
+      const results = hits
+        .map(({ id, score }) => {
+          const m = memMap.get(id);
+          return m ? { ...m, score } : null;
+        })
+        .filter(Boolean) as Array<any>;
 
       console.log(`${results.length} similar memories for "${query}":`);
       for (const m of results) {
         if (opts.verbose) {
           console.log(`\n## ${m.id} (score: ${m.score.toFixed(3)})`);
-          console.log(
-            `Type: ${m.type} | Tags: ${m.tags.join(', ') || 'none'} | Weight: ${m.weight}`,
-          );
+          console.log(`Type: ${m.type} | Tags: ${m.tags.join(', ') || 'none'} | Weight: ${m.weight}`);
           console.log(`\n${m.content}`);
         } else {
           console.log(
@@ -250,6 +256,14 @@ export function runCli() {
           );
         }
       }
+    });
+
+  program
+    .command('canvas')
+    .description('Generate Claude Brain.canvas for Obsidian visualization')
+    .action(async () => {
+      const outPath = await generateCanvas();
+      console.log(`Canvas written: ${outPath}`);
     });
 
   program

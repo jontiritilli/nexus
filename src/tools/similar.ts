@@ -1,5 +1,5 @@
 import { listMemories, getVaultPath, type MemoryType } from '../vault.js';
-import { loadEmbeddingIndex, embed, cosineSim } from '../embeddings.js';
+import { embed, searchSimilar } from '../embeddings.js';
 
 export const similarTool = {
   definition: {
@@ -30,14 +30,19 @@ export const similarTool = {
   handler: async (args: any) => {
     try {
       const vaultPath = await getVaultPath();
-      const [memories, index, queryVec] = await Promise.all([
+      const limit = args.limit ?? 5;
+
+      const [memories, queryVec] = await Promise.all([
         listMemories({ type: args.type as MemoryType | undefined }),
-        loadEmbeddingIndex(vaultPath),
         embed(args.query),
       ]);
 
-      const indexed = memories.filter(m => index[m.id]);
-      if (indexed.length === 0) {
+      const hits = await searchSimilar(vaultPath, queryVec, {
+        limit,
+        type: args.type,
+      });
+
+      if (hits.length === 0) {
         return {
           content: [
             {
@@ -48,11 +53,13 @@ export const similarTool = {
         };
       }
 
-      const limit = args.limit ?? 5;
-      const scored = indexed
-        .map(m => ({ ...m, score: cosineSim(queryVec, index[m.id]) }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit);
+      const memMap = new Map(memories.map(m => [m.id, m]));
+      const scored = hits
+        .map(({ id, score }) => {
+          const m = memMap.get(id);
+          return m ? { ...m, score } : null;
+        })
+        .filter(Boolean) as Array<any>;
 
       const lines = scored.map(
         m =>
