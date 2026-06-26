@@ -153,10 +153,7 @@ export async function rebuildIndex(
   }
 
   if (names.includes(TABLE)) {
-    const tbl = await db.openTable(TABLE);
-    await tbl.delete('id IS NOT NULL');
-    await tbl.add(records);
-  } else {
-    await db.createTable(TABLE, records);
+    await db.dropTable(TABLE);
   }
+  await db.createTable(TABLE, records);
 }
