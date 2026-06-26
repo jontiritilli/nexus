@@ -21,6 +21,7 @@ import { generateCanvas } from '../canvas.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
+import { spawnSync } from 'child_process';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -325,6 +326,42 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+    });
+
+  program
+    .command('history <id>')
+    .description('Show git history for a memory file')
+    .option('-n, --limit <n>', 'Max commits to show', '10')
+    .option('--diff', 'Show full diff for each commit')
+    .action(async (id) => {
+      const memory = await getMemory(id);
+      if (!memory) {
+        console.error(`Memory not found: ${id}`);
+        process.exit(1);
+      }
+
+      const isGit = spawnSync('git', ['-C', memory.filePath.split('/').slice(0, -1).join('/'), 'rev-parse', '--git-dir'], {
+        encoding: 'utf-8',
+      });
+
+      if (isGit.status !== 0) {
+        console.log(`Vault is not a git repository. No history available for ${id}.`);
+        console.log(`File: ${memory.filePath}`);
+        return;
+      }
+
+      const args = ['log', '--oneline', '--follow', '--', memory.filePath];
+      const log = spawnSync('git', args, { encoding: 'utf-8', cwd: '/' });
+
+      if (!log.stdout?.trim()) {
+        console.log(`No git history for ${id}.`);
+        console.log(`File: ${memory.filePath}`);
+        console.log('Tip: track your vault in git to enable history. Run: git init && git add . && git commit -m "init vault"');
+        return;
+      }
+
+      console.log(`History for ${id} (${memory.filePath}):\n`);
+      console.log(log.stdout.trim());
     });
 
   program
