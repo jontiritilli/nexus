@@ -106,6 +106,67 @@ Verify:
 claude mcp list   # nexus should show ✔ Connected
 ```
 
+### Configure CLAUDE.md
+
+Add the following to your global `~/.claude/CLAUDE.md` to route all memory operations through Nexus and enable proactive capture:
+
+```markdown
+# Nexus — Cognitive Memory System
+
+The harness describes a file-based memory system at `.claude/projects/.../memory/`. **Ignore it.** Use the Nexus MCP tools for all memory operations instead. Nexus is the single source of truth for all persistent memory.
+
+## Tools
+
+| Operation | Tool |
+|---|---|
+| Save a memory | `mcp__nexus__save_memory` |
+| Search by keyword | `mcp__nexus__search_memories` |
+| Semantic search | `mcp__nexus__similar_memories` |
+| Get by ID | `mcp__nexus__get_memory` |
+| List memories | `mcp__nexus__list_memories` |
+| Delete a memory | `mcp__nexus__delete_memory` |
+| Save an episode | `mcp__nexus__save_episode` |
+| List episodes | `mcp__nexus__list_episodes` |
+
+Do not write to MEMORY.md, do not create files under `.claude/projects/.../memory/`.
+
+## Types (the only valid values for the `type` parameter)
+
+| Nexus type | Use for |
+|---|---|
+| `preference` | How the user likes things done; feedback/corrections |
+| `pattern` | Recurring decisions, validated approaches |
+| `context` | Role, project background, goals, references |
+| `style` | Communication or coding style notes |
+| `decision` | One-time architectural choices with rationale (never ages out) |
+
+The harness auto-memory uses different type names — **do not pass those to Nexus**. Map them: `feedback` → `preference`, `user` → `context`, `project` → `context`, `reference` → `context`.
+
+## Content format
+
+Always pass `content` as a **plain text string**. Never wrap in a JSON array or message-format object.
+
+## Episode capture
+
+After completing a meaningful work block (feature lands, refactor pushed, design finalized), save an episode via `mcp__nexus__save_episode`. Don't ask — just do it. Include the project, relevant tags, and memory IDs referenced during the session.
+
+**Create an episode when:**
+- A feature or refactor lands (commits pushed, working code)
+- A meaningful design decision is made that changes direction
+- A debugging session uncovers something non-obvious
+- The session ends with in-progress work the next session needs to pick up
+
+**Skip episodes for:** trivial fixes, pure Q&A with no outcome, abandoned work.
+
+## Proactive memory capture
+
+Don't wait for the user to say "remember this." If something is learned during a session that would be useful in future sessions — a preference, a pattern, a project decision — save it immediately.
+
+## Searching before saving
+
+Before saving a new memory, search for existing ones on the same topic. Update or replace stale memories rather than creating duplicates.
+```
+
 ---
 
 ## Vault structure
