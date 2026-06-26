@@ -325,8 +325,8 @@ export async function listMemories(filter?: {
 
 export async function searchMemories(
   query: string,
-  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number },
-): Promise<Array<Memory & { score: number }>> {
+  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number; explain?: boolean },
+): Promise<Array<Memory & { score: number; scoreBreakdown?: { termScore: number; weightMul: number; tierMul: number; recencyMul: number } }>> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
@@ -345,21 +345,26 @@ export async function searchMemories(
       const haystack = [m.id, m.content, m.tags.join(' '), m.type]
         .join(' ')
         .toLowerCase();
-      let score = 0;
+      let termScore = 0;
       for (const term of terms) {
         const count = (haystack.match(new RegExp(term, 'g')) || []).length;
-        score += count;
-        if (m.id.includes(term)) score += 2;
-        if (m.tags.some((t) => t.toLowerCase().includes(term))) score += 3;
+        termScore += count;
+        if (m.id.includes(term)) termScore += 2;
+        if (m.tags.some((t) => t.toLowerCase().includes(term))) termScore += 3;
       }
-      score *= (0.5 + m.weight) * (tierBoost[m.tier] ?? 1);
-      // recency boost: memories accessed more recently score higher
+      const weightMul = 0.5 + m.weight;
+      const tierMul = tierBoost[m.tier] ?? 1;
       const lastDate = m.last_accessed || m.created;
       const daysSince = lastDate
         ? (now - new Date(lastDate).getTime()) / 86400000
         : 365;
-      score *= 1 + 1 / (daysSince + 1);
-      return { ...m, score };
+      const recencyMul = 1 + 1 / (daysSince + 1);
+      const score = termScore * weightMul * tierMul * recencyMul;
+      const result: Memory & { score: number; scoreBreakdown?: any } = { ...m, score };
+      if (opts?.explain) {
+        result.scoreBreakdown = { termScore, weightMul, tierMul, recencyMul };
+      }
+      return result;
     });
 
   const results = scored

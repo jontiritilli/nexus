@@ -87,19 +87,29 @@ export function runCli() {
     .option('--project <project>', 'Filter by project name')
     .option('-n, --limit <n>', 'Max results', '5')
     .option('-v, --verbose', 'Show full content')
+    .option('--why', 'Show score breakdown for each result')
     .action(async (query, opts) => {
       const results = await searchMemories(query, {
         type: opts.type as MemoryType | undefined,
         tier: opts.tier as Tier | undefined,
         project: opts.project,
         limit: parseInt(opts.limit),
+        explain: opts.why,
       });
       if (results.length === 0) {
         console.log(`No memories found for: "${query}"`);
         return;
       }
       console.log(`${results.length} results for "${query}":`);
-      for (const m of results) printMemory(m, opts.verbose);
+      for (const m of results) {
+        printMemory(m, opts.verbose);
+        if (opts.why && (m as any).scoreBreakdown) {
+          const b = (m as any).scoreBreakdown;
+          console.log(
+            `    score: ${m.score.toFixed(3)} = terms:${b.termScore} × weight:${b.weightMul.toFixed(2)} × tier:${b.tierMul.toFixed(1)} × recency:${b.recencyMul.toFixed(3)}`
+          );
+        }
+      }
     });
 
   program
