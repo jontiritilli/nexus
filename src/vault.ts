@@ -1,9 +1,10 @@
 import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
-import { join, dirname, relative } from 'path';
+import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
-import { upsertEmbedding, removeEmbedding, memoryEmbedText } from './embeddings.js';
+import { upsertEmbedding, removeEmbedding, memoryEmbedText, searchSimilar } from './embeddings.js';
+import { generateCanvas } from './canvas.js';
 
 export type MemoryType = 'preference' | 'pattern' | 'context' | 'style';
 export type Tier = 'global' | 'project';
@@ -97,7 +98,7 @@ export async function initVault(): Promise<{ vaultPath: string; created: boolean
   if (!existsSync(CONFIG_PATH)) {
     await saveConfig({ vaultPath: config.vaultPath });
   }
-  await updateIndex(vaultPath);
+  await updateCanvas(vaultPath);
   return { vaultPath, created: isNew };
 }
 
@@ -144,10 +145,10 @@ export async function saveMemory(params: {
   const fileContent = matter.stringify('\n' + params.content.trim(), frontmatter);
   const filePath = memoryFilePath(vaultPath, params.type, id, tier, project);
   await writeFile(filePath, fileContent, 'utf-8');
-  await updateIndex(vaultPath);
+  updateCanvas(vaultPath).catch(() => {});
 
   const memory: Memory = { ...frontmatter, content: params.content.trim(), filePath };
-  upsertEmbedding(vaultPath, id, memoryEmbedText(memory)).catch(() => {});
+  upsertEmbedding(vaultPath, id, memoryEmbedText(memory), { type: memory.type, tier: memory.tier, project: memory.project }).catch(() => {});
   return memory;
 }
 
@@ -176,7 +177,7 @@ export async function deleteMemory(id: string): Promise<boolean> {
   const m = await getMemory(id);
   if (!m) return false;
   await unlink(m.filePath);
-  await updateIndex(vaultPath);
+  updateCanvas(vaultPath).catch(() => {});
   removeEmbedding(vaultPath, id).catch(() => {});
   return true;
 }
@@ -332,39 +333,11 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  if (!opts?.dryRun && removed.length > 0) await updateIndex(vaultPath);
+  if (!opts?.dryRun && removed.length > 0) updateCanvas(vaultPath).catch(() => {});
   return { removed, conflicts };
 }
 
-async function updateIndex(vaultPath: string): Promise<void> {
-  try {
-    const memories = await readAllMemories(vaultPath);
-    const lines = [
-      '# Nexus Memory Index',
-      '',
-      `_${memories.length} memories — last updated ${today()}_`,
-      '',
-    ];
-
-    const byTier = new Map<string, Memory[]>();
-    for (const m of memories) {
-      const key = m.tier === 'project' ? `project/${m.project}` : 'global';
-      const group = byTier.get(key) || [];
-      group.push(m);
-      byTier.set(key, group);
-    }
-
-    for (const [tierKey, group] of [...byTier.entries()].sort()) {
-      lines.push(`## ${tierKey}`);
-      for (const m of group.sort((a, b) => b.weight - a.weight)) {
-        const rel = relative(vaultPath, m.filePath).replace('.md', '');
-        lines.push(`- [[${rel}]] — ${m.content.split('\n')[0].slice(0, 80)}`);
-      }
-      lines.push('');
-    }
-
-    await writeFile(join(vaultPath, '_index.md'), lines.join('\n'), 'utf-8');
-  } catch {
-    // non-fatal
-  }
+function updateCanvas(_vaultPath: string): Promise<void> {
+  return generateCanvas().then(() => {}).catch(() => {});
 }
+
