@@ -1,0 +1,123 @@
+import { readFile, writeFile, mkdir, readdir, copyFile } from 'fs/promises';
+import { join, basename, relative } from 'path';
+import { existsSync } from 'fs';
+import { getVaultPath, ensureVaultStructure, listMemories } from './vault.js';
+import { listEpisodes } from './episodes.js';
+
+interface ExportManifest {
+  version: string;
+  exported: string;
+  memoryCount: number;
+  episodeCount: number;
+  files: string[];
+}
+
+export async function exportVault(outDir: string): Promise<ExportManifest> {
+  const vaultPath = await getVaultPath();
+  await mkdir(outDir, { recursive: true });
+
+  const memories = await listMemories();
+  const episodes = await listEpisodes();
+  const files: string[] = [];
+
+  for (const m of memories) {
+    const rel = relative(vaultPath, m.filePath);
+    const dest = join(outDir, rel);
+    await mkdir(join(outDir, rel.split('/').slice(0, -1).join('/')), { recursive: true }).catch(() => {});
+    await copyFile(m.filePath, dest);
+    files.push(rel);
+  }
+
+  for (const e of episodes) {
+    const rel = relative(vaultPath, e.filePath);
+    const dest = join(outDir, rel);
+    await mkdir(join(outDir, rel.split('/').slice(0, -1).join('/')), { recursive: true }).catch(() => {});
+    await copyFile(e.filePath, dest);
+    files.push(rel);
+  }
+
+  const manifest: ExportManifest = {
+    version: '1.0',
+    exported: new Date().toISOString(),
+    memoryCount: memories.length,
+    episodeCount: episodes.length,
+    files,
+  };
+
+  await writeFile(join(outDir, '_manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+  return manifest;
+}
+
+export async function importVault(
+  srcDir: string,
+  opts?: { merge?: boolean; dryRun?: boolean }
+): Promise<{ imported: number; skipped: number; errors: string[] }> {
+  const vaultPath = await getVaultPath();
+  const manifestPath = join(srcDir, '_manifest.json');
+
+  if (!existsSync(srcDir)) {
+    throw new Error(`Import directory not found: ${srcDir}`);
+  }
+
+  let files: string[] = [];
+  if (existsSync(manifestPath)) {
+    const raw = await readFile(manifestPath, 'utf-8');
+    const manifest: ExportManifest = JSON.parse(raw);
+    files = manifest.files;
+  } else {
+    // no manifest — scan for .md files
+    files = await scanMdFiles(srcDir, srcDir);
+  }
+
+  await ensureVaultStructure(vaultPath);
+
+  let imported = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+
+  for (const rel of files) {
+    const src = join(srcDir, rel);
+    const dest = join(vaultPath, rel);
+
+    if (!existsSync(src)) {
+      errors.push(`Missing: ${rel}`);
+      continue;
+    }
+
+    if (existsSync(dest) && !opts?.merge) {
+      skipped++;
+      continue;
+    }
+
+    if (opts?.dryRun) {
+      imported++;
+      continue;
+    }
+
+    try {
+      await mkdir(join(dest, '..'), { recursive: true }).catch(() => {});
+      await copyFile(src, dest);
+      imported++;
+    } catch (err: any) {
+      errors.push(`Error importing ${rel}: ${err.message}`);
+    }
+  }
+
+  return { imported, skipped, errors };
+}
+
+async function scanMdFiles(root: string, dir: string): Promise<string[]> {
+  const results: string[] = [];
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory() && !e.name.startsWith('_')) {
+        results.push(...await scanMdFiles(root, full));
+      } else if (e.isFile() && e.name.endsWith('.md') && !e.name.startsWith('_')) {
+        results.push(relative(root, full));
+      }
+    }
+  } catch {}
+  return results;
+}

@@ -20,6 +20,7 @@ import { migrate } from '../migrate.js';
 import { generateCanvas } from '../canvas.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
+import { exportVault, importVault } from '../export.js';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -324,6 +325,32 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+    });
+
+  program
+    .command('export <outDir>')
+    .description('Export all memories and episodes to a directory')
+    .action(async (outDir) => {
+      const manifest = await exportVault(outDir);
+      console.log(`Exported ${manifest.memoryCount} memories + ${manifest.episodeCount} episodes to: ${outDir}`);
+      console.log(`Manifest: ${outDir}/_manifest.json`);
+    });
+
+  program
+    .command('import <srcDir>')
+    .description('Import memories and episodes from an export directory')
+    .option('--merge', 'Overwrite existing files (default: skip conflicts)')
+    .option('--dry-run', 'Preview without writing')
+    .action(async (srcDir, opts) => {
+      const { imported, skipped, errors } = await importVault(srcDir, {
+        merge: opts.merge,
+        dryRun: opts.dryRun,
+      });
+      console.log(`${opts.dryRun ? '[dry-run] ' : ''}Imported: ${imported}, Skipped: ${skipped}`);
+      if (errors.length) {
+        console.log(`Errors (${errors.length}):`);
+        for (const e of errors) console.log(`  ${e}`);
+      }
     });
 
   program

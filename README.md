@@ -232,6 +232,11 @@ nexus prune --max-age 60      # custom age threshold in days (default: 90)
 nexus reflect                 # consolidate via Claude: merge duplicates, prune stale
 nexus reflect --dry-run       # preview what would change, no edits applied
 nexus reflect --type preference   # only reflect on one type
+nexus export ./backup         # export all memories + episodes to a directory
+nexus export ./backup && tar czf nexus-backup.tar.gz ./backup  # zip it up
+nexus import ./backup         # import from export directory (skip conflicts)
+nexus import ./backup --merge # overwrite existing files on conflict
+nexus import ./backup --dry-run   # preview without writing
 nexus migrate                 # one-time: migrate flat vault to global/ structure
 nexus config                  # show ~/.nexus/config.json
 ```
