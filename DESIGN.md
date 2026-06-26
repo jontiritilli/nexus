@@ -28,7 +28,7 @@ flowchart TD
         CLI[CLI entry points<br/>nexus search / write / prune / viz / status]
         MCP[MCP Server<br/>mid-conversation proactive recall]
         VAULT[Vault Layer<br/>tier resolution + aging]
-        EMB[Embeddings<br/>@xenova/transformers<br/>all-MiniLM-L6-v2]
+        EMB[Embeddings<br/>all-MiniLM-L6-v2]
     end
 
     subgraph Storage
