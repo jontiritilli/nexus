@@ -198,6 +198,43 @@ Available to Claude Code (and any MCP client) once registered:
 
 ---
 
+## Decay and relevance
+
+### How memories age out
+
+Every memory tracks `last_accessed` (updated on each read) and `access_count`. `nexus prune` removes memories that meet **all three** conditions simultaneously:
+
+| Field | Threshold | Default |
+|---|---|---|
+| Days since `last_accessed` | > 90 days | `--max-age 60` to tighten |
+| `access_count` | = 0 | never retrieved |
+| `weight` | < 0.4 | considered low-importance |
+
+A memory that scores well on any one dimension survives. High-weight memories never decay regardless of access frequency. Project memories are not special-cased — they age out the same way.
+
+### How search ranks results
+
+Keyword search scores each memory by term frequency across content, tags, and ID — then applies two multipliers:
+
+- **Weight multiplier** — `0.5 + weight` (range 0.5–1.5×). Set `--weight 0.9` on things you want to always surface.
+- **Tier boost** — project memories score **1.5×** over global when a project filter is active. More specific context wins.
+
+Tags are the highest-signal field: a tag match adds 3× per term vs 1× for a content match. Use them liberally.
+
+### Tuning a memory's longevity
+
+```sh
+# Make a memory nearly permanent — high weight keeps it above the prune threshold
+nexus add "Always use integration tests" --type pattern --weight 0.9
+
+# Mark something tentative — low confidence, prune-eligible sooner
+nexus add "Considering switching to Bun" --type context --weight 0.3 --confidence 0.4
+```
+
+`confidence` below 0.5 signals a weak or unverified belief. Claude uses it to decide whether to apply a memory automatically or ask first.
+
+---
+
 ## Semantic search: corporate networks
 
 If model download fails with a TLS error:
