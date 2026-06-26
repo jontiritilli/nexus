@@ -196,6 +196,7 @@ export async function saveMemory(params: {
     tier: memory.tier,
     project: memory.project,
   }).catch(() => {});
+  updateWikilinks(vaultPath, memory).catch(() => {});
   return memory;
 }
 
@@ -420,6 +421,40 @@ export async function pruneMemories(opts?: {
   if (!opts?.dryRun && removed.length > 0)
     updateCanvas(vaultPath).catch(() => {});
   return { removed, conflicts };
+}
+
+async function setWikilinkSection(filePath: string, relatedIds: string[]): Promise<void> {
+  try {
+    const raw = await readFile(filePath, 'utf-8');
+    const parsed = matter(raw);
+    // strip existing ## Related section
+    const body = parsed.content.replace(/\n## Related\n[\s\S]*$/, '').trimEnd();
+    const related = relatedIds.length
+      ? '\n\n## Related\n' + relatedIds.map((id) => `- [[${id}]]`).join('\n')
+      : '';
+    await writeFile(filePath, matter.stringify(body + related, parsed.data), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
+
+async function updateWikilinks(vaultPath: string, saved: Memory): Promise<void> {
+  if (!saved.tags.length) return;
+  const all = await readAllMemories(vaultPath);
+  // memories that share at least one tag with `saved`, excluding itself
+  const related = all.filter(
+    (m) => m.id !== saved.id && m.tags.some((t) => saved.tags.includes(t)),
+  );
+  const relatedIds = related.map((m) => m.id);
+  // update the newly saved file
+  await setWikilinkSection(saved.filePath, relatedIds);
+  // update each related file to include the new memory
+  for (const m of related) {
+    const mRelated = all
+      .filter((o) => o.id !== m.id && o.tags.some((t) => m.tags.includes(t)))
+      .map((o) => o.id);
+    await setWikilinkSection(m.filePath, mRelated);
+  }
 }
 
 function updateCanvas(_vaultPath: string): Promise<void> {
