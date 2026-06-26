@@ -229,6 +229,9 @@ nexus status                  # memory counts by tier/project
 nexus prune                   # age out unused, low-weight memories; report conflicts
 nexus prune --dry-run         # preview without deleting
 nexus prune --max-age 60      # custom age threshold in days (default: 90)
+nexus reflect                 # consolidate via Claude: merge duplicates, prune stale
+nexus reflect --dry-run       # preview what would change, no edits applied
+nexus reflect --type preference   # only reflect on one type
 nexus migrate                 # one-time: migrate flat vault to global/ structure
 nexus config                  # show ~/.nexus/config.json
 ```
