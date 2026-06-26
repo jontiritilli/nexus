@@ -1,6 +1,6 @@
 # Claude Memory System — Design Document
 
-> Living document. Phase 1 complete — ready for Phase 2 implementation.
+> Living document. Phase 1 complete — all decisions closed. Ready for Phase 2 implementation.
 
 ---
 
@@ -137,17 +137,17 @@ New tools added: `promote_session_memory` (session → global/project), `memory_
 
 ## 5. Vector Store
 
-**Open decision — two options:**
+**Decision: LanceDB** — embedded, in-process, TypeScript-native. No server, no Python dep.
 
-| | LanceDB | ChromaDB |
-|---|---|---|
-| Mode | Embedded, in-process | Python server required |
-| TypeScript | Native client | JS client only |
-| Server dep | None | `pip install chromadb` + running process |
-| Visualization | LanceDB Explorer | ChromaViz (`pip install chromaviz`) |
-| Scale | 100k+ vectors | 100k+ vectors |
+ChromaDB was considered for ChromaViz compatibility, but visualization and memory management are handled by **Obsidian** (already connected to the vault at `~/obsidian/nexus`). Obsidian's graph view, tag filtering, and inline editing cover all interactive use cases. ChromaDB's only advantage disappears.
 
-**Leaning toward LanceDB** — no server, no Python dep, TypeScript-native. ChromaViz is compelling but a running Python server is a meaningful operational dep for a personal local tool.
+| | LanceDB (chosen) |
+|---|---|
+| Mode | Embedded, in-process |
+| TypeScript | Native client (`vectordb`) |
+| Server dep | None |
+| Visualization | Obsidian (existing vault) |
+| Scale | 100k+ vectors |
 
 ---
 
@@ -239,4 +239,4 @@ errors (last 7d): 0
 
 ## Open Decisions
 
-- [ ] **Vector store:** LanceDB (embedded, TypeScript-native, no server) vs ChromaDB (Python server, ChromaViz-compatible)
+None — all decisions closed. Ready for Phase 2.
