@@ -4,13 +4,13 @@ export const recallTool = {
   definition: {
     name: 'search_memories',
     description:
-      "Search Jon's memory vault by keyword. Call this when you need to understand Jon's preferences, patterns, or context for a decision. Returns the most relevant memories ranked by relevance.",
+      "Search the memory vault by keyword. Call this when you need to understand the user's preferences, patterns, or context for a decision. Returns the most relevant memories ranked by relevance.",
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Search query — keywords describing what you want to know about Jon.',
+          description: 'Search query — keywords describing what you want to know about the user.',
         },
         type: {
           type: 'string',
