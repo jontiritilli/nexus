@@ -21,6 +21,29 @@ import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
 
+const BANNER = `
+\x1b[36m    ┌─────────────────────────────┐
+    │  ░█▄░█ ▒█▀▀▀ ▀▄▀ █░█ ▄▀▀  │
+    │  ░█░▀█ ▒█▀▀▀ ░█░ █░█ ░▀▄  │
+    │  ░▀░░▀ ▒█▄▄▄ ▄▀▄ ▀▄▀ ▀▀░  │
+    └─────────────────────────────┘\x1b[0m
+\x1b[2m    cognitive memory vault · v${process.env.npm_package_version || '1.0.0'}\x1b[0m
+`;
+
+function printBanner() {
+  console.log(BANNER);
+  console.log('  Usage: nexus <command> [options]\n');
+  console.log('  Commands:');
+  const maxName = Math.max(...program.commands.map(c => c.name().length));
+  for (const cmd of program.commands) {
+    const name = cmd.name().padEnd(maxName + 2);
+    console.log(`    ${name} ${cmd.description()}`);
+  }
+  console.log('');
+  console.log('  Run \x1b[1mnexus <command> --help\x1b[0m for details');
+  console.log('');
+}
+
 function printMemory(m: any, verbose = false) {
   if (verbose) {
     console.log(`\n## ${m.id}`);
@@ -40,8 +63,17 @@ function printMemory(m: any, verbose = false) {
 export function runCli() {
   program
     .name('nexus')
-    .description('Personal memory vault CLI')
-    .version('1.0.0');
+    .description('Cognitive memory vault CLI')
+    .version('1.0.0', '-V, --version');
+
+  program.addHelpCommand(false);
+  program.helpOption('-h, --help', 'Show help');
+
+  program.on('command:*', (operands) => {
+    console.error(`\x1b[31mUnknown command: ${operands[0]}\x1b[0m\n`);
+    console.error(`Run \x1b[1mnexus --help\x1b[0m for available commands.`);
+    process.exit(1);
+  });
 
   program
     .command('init')
@@ -206,6 +238,7 @@ export function runCli() {
               type: m.type,
               tier: m.tier,
               project: m.project,
+              filePath: m.filePath,
             })
           );
         }
@@ -392,8 +425,12 @@ export function runCli() {
       });
     });
 
-  program
-    .command('episode add <summary>')
+  const episode = program
+    .command('episode')
+    .description('Work episode subcommands');
+
+  episode
+    .command('add <summary>')
     .description('Record a work episode')
     .requiredOption('--title <title>', 'Short title for the episode')
     .option('--project <project>', 'Project name')
@@ -410,8 +447,8 @@ export function runCli() {
       console.log(`Saved episode: ${ep.id}`);
     });
 
-  program
-    .command('episode list')
+  episode
+    .command('list')
     .description('List recent episodes')
     .option('--project <project>', 'Filter by project')
     .option('--tags <tags>', 'Filter by tags (comma-separated)')
@@ -442,8 +479,8 @@ export function runCli() {
       }
     });
 
-  program
-    .command('episode get <id>')
+  episode
+    .command('get <id>')
     .description('Fetch an episode by ID')
     .action(async (id) => {
       const ep = await getEpisode(id);
@@ -458,8 +495,14 @@ export function runCli() {
       console.log(`\n${ep.summary}`);
     });
 
+  // No args → show banner
+  if (process.argv.length <= 2) {
+    printBanner();
+    return;
+  }
+
   program.parseAsync(process.argv).catch((err) => {
-    console.error(err.message);
+    console.error(`\x1b[31m${err.message}\x1b[0m`);
     process.exit(1);
   });
 }
