@@ -88,11 +88,16 @@ which nexus       # should point to your global pnpm bin
 ### Initialize the vault
 
 ```sh
-nexus init                          # creates vault at ~/obsidian/nexus (default)
-nexus init --vault ~/path/to/vault  # custom path
+nexus init                          # creates vault, injects Claude Code hooks
+nexus init --vault ~/path/to/vault  # custom vault path
 ```
 
-Vault path is stored in `~/.nexus/config.json`.
+`init` creates the vault at `~/obsidian/nexus` (or your custom path), writes `~/.nexus/config.json`, and injects two hooks into `~/.claude/settings.json`:
+
+- **`UserPromptSubmit`** — `nexus context --hook` injects relevant memories before every prompt
+- **`SessionStart`** — `nexus episode list -n 3 --verbose --hook` injects recent work episodes at session start
+
+Both are idempotent — re-running `init` skips hooks that are already present.
 
 ### Register with Claude Code
 
