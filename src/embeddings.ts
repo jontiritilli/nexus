@@ -37,6 +37,7 @@ interface VectorRecord extends Record<string, unknown> {
   type: string;
   tier: string;
   project: string;
+  filePath: string;
 }
 
 async function openTable(vaultPath: string) {
@@ -65,7 +66,7 @@ export async function upsertEmbedding(
   vaultPath: string,
   id: string,
   text: string,
-  meta?: { type?: string; tier?: string; project?: string }
+  meta?: { type?: string; tier?: string; project?: string; filePath?: string }
 ): Promise<void> {
   const vector = await embed(text);
   const record: VectorRecord = {
@@ -74,6 +75,7 @@ export async function upsertEmbedding(
     type: meta?.type ?? '',
     tier: meta?.tier ?? 'global',
     project: meta?.project ?? '',
+    filePath: meta?.filePath ?? '',
   };
   const tbl = await getOrCreateTable(vaultPath, record);
   // delete existing row then add fresh (LanceDB has no native upsert by id)
@@ -87,11 +89,19 @@ export async function removeEmbedding(vaultPath: string, id: string): Promise<vo
   await tbl.delete(`id = '${sqlEscape(id)}'`);
 }
 
+export async function lookupById(vaultPath: string, id: string): Promise<string | null> {
+  const tbl = await openTable(vaultPath);
+  if (!tbl) return null;
+  const rows = await tbl.query().where(`id = '${sqlEscape(id)}'`).limit(1).toArray();
+  if (rows.length === 0) return null;
+  return rows[0].filePath || null;
+}
+
 export async function searchSimilar(
   vaultPath: string,
   queryVec: number[],
   opts?: { limit?: number; type?: string; tier?: string; project?: string }
-): Promise<Array<{ id: string; score: number }>> {
+): Promise<Array<{ id: string; score: number; filePath: string }>> {
   const tbl = await openTable(vaultPath);
   if (!tbl) return [];
 
@@ -104,16 +114,17 @@ export async function searchSimilar(
   if (filters.length) q = q.where(filters.join(' AND '));
 
   const rows = await q.toArray();
-  // _distance is L2; for unit vectors: cosine_sim = 1 - (L2² / 2)
+  // _distance is squared L2; for unit vectors: cosine_sim = 1 - (L2² / 2)
   return rows.map((r: any) => ({
     id: r.id as string,
     score: 1 - (r._distance / 2),
+    filePath: (r.filePath || '') as string,
   }));
 }
 
 export async function rebuildIndex(
   vaultPath: string,
-  memories: Array<Pick<Memory, 'id' | 'tags' | 'content' | 'type' | 'tier' | 'project'>>
+  memories: Array<Pick<Memory, 'id' | 'tags' | 'content' | 'type' | 'tier' | 'project' | 'filePath'>>
 ): Promise<void> {
   const lancedb = await import('@lancedb/lancedb');
   const db = await lancedb.connect(join(vaultPath, DB_DIR));
@@ -135,7 +146,7 @@ export async function rebuildIndex(
     const batch = memories.slice(i, i + CONCURRENCY);
     const embedded = await Promise.all(
       batch.map((m) => embed(memoryEmbedText(m)).then((vector) => ({
-        id: m.id, vector, type: m.type, tier: m.tier, project: m.project,
+        id: m.id, vector, type: m.type, tier: m.tier, project: m.project, filePath: m.filePath,
       })))
     );
     for (let j = 0; j < embedded.length; j++) records[i + j] = embedded[j];

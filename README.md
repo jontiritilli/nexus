@@ -49,7 +49,7 @@ flowchart LR
 | **Node.js** | >= 18.0.0 | Required. Install via [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm) |
 | **pnpm** | any | Preferred. `npm install -g pnpm`. npm/yarn also work. |
 | **Claude Code** | any | For MCP registration. `npm install -g @anthropic-ai/claude-code` |
-| **Obsidian** | any | Optional — for Canvas visualization |
+| **Obsidian** | any | Optional — for viewing vault with Graph View |
 | **Python** | — | **Not required.** `@xenova/transformers` runs entirely in Node via ONNX. |
 
 LanceDB ships with prebuilt native binaries for macOS (arm64 + x86_64), Linux (x86_64), and Windows. No native compilation needed on supported platforms.
@@ -127,7 +127,6 @@ Memories are organized into two tiers. Global memories apply everywhere; project
 │       ├── context/
 │       ├── style/
 │       └── decisions/
-├── Claude Brain.canvas  # auto-generated Obsidian canvas
 └── _lancedb/            # LanceDB vector index (binary, not human-edited)
 ```
 
@@ -211,7 +210,7 @@ nexus delete pref-concise-responses
 Episodes are temporal snapshots of work sessions — what happened, when, and which memories were touched. They live at `episodes/YYYY-MM/ep-id.md` and are not subject to decay.
 
 ```sh
-nexus episode add "Implemented LanceDB vector store and Obsidian Canvas" \
+nexus episode add "Implemented LanceDB vector store and wikilinks" \
   --title "Nexus Phase 2 impl" \
   --project nexus \
   --tags "implementation,vectors"
