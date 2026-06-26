@@ -4,14 +4,15 @@ export const rememberTool = {
   definition: {
     name: 'save_memory',
     description:
-      'Save a memory about Jon to the Nexus vault. Use this to record preferences, patterns, context, or style notes that should inform future behavior.',
+      'Save a durable memory to the Nexus vault. Use this to record preferences, patterns, context, or style notes that should inform future behavior.',
     inputSchema: {
       type: 'object',
       properties: {
         tier: {
           type: 'string',
           enum: ['global', 'project'],
-          description: 'Tier: global (user-level) or project (scoped to a repo). Default: global.',
+          description:
+            'Tier: global (user-level) or project (scoped to a repo). Default: global.',
         },
         project: {
           type: 'string',
@@ -25,7 +26,7 @@ export const rememberTool = {
           type: 'string',
           enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description:
-            'preference = how Jon likes things done; pattern = recurring decisions; context = project/role background; style = communication/coding style; decision = one-time architectural or strategic choices with rationale (never ages out).',
+            'preference = how the user likes things done; pattern = recurring decisions; context = project/role background; style = communication/coding style; decision = one-time architectural or strategic choices with rationale (never ages out).',
         },
         tags: {
           type: 'array',
@@ -34,11 +35,13 @@ export const rememberTool = {
         },
         title: {
           type: 'string',
-          description: 'Optional short title used to generate the memory ID slug.',
+          description:
+            'Optional short title used to generate the memory ID slug.',
         },
         weight: {
           type: 'number',
-          description: 'Importance weight 0.0–1.0 (default 0.5). Higher = returned first in search.',
+          description:
+            'Importance weight 0.0–1.0 (default 0.5). Higher = returned first in search.',
         },
       },
       required: ['content', 'type'],
@@ -47,23 +50,42 @@ export const rememberTool = {
 
   handler: async (args: any) => {
     try {
-      const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style', 'decision'];
+      const validTypes: MemoryType[] = [
+        'preference',
+        'pattern',
+        'context',
+        'style',
+        'decision',
+      ];
       if (!validTypes.includes(args.type)) {
         return {
-          content: [{ type: 'text', text: `Invalid type "${args.type}". Must be one of: ${validTypes.join(', ')}` }],
+          content: [
+            {
+              type: 'text',
+              text: `Invalid type "${args.type}". Must be one of: ${validTypes.join(', ')}`,
+            },
+          ],
           isError: true,
         };
       }
 
       const rawContent = args.content;
-      const content = typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent);
-
+      const content =
+        typeof rawContent === 'string'
+          ? rawContent
+          : JSON.stringify(rawContent);
+      const tags = Array.isArray(args.tags)
+        ? args.tags
+            .filter((t: unknown): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter(Boolean)
+        : [];
       const memory = await saveMemory({
         content,
         type: args.type as MemoryType,
         tier: (args.tier as Tier) ?? 'global',
         project: args.project ?? '',
-        tags: args.tags,
+        tags,
         title: args.title,
         weight: args.weight,
       });
@@ -77,7 +99,9 @@ export const rememberTool = {
       };
     } catch (err: any) {
       return {
-        content: [{ type: 'text', text: `Error saving memory: ${err.message}` }],
+        content: [
+          { type: 'text', text: `Error saving memory: ${err.message}` },
+        ],
         isError: true,
       };
     }
