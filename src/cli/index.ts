@@ -15,18 +15,24 @@ import {
   type MemoryType,
   type Tier,
 } from '../vault.js';
-import { embed, searchSimilar, rebuildIndex, memoryEmbedText } from '../embeddings.js';
+import {
+  embed,
+  searchSimilar,
+  rebuildIndex,
+  memoryEmbedText,
+} from '../embeddings.js';
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
+import { injectClaudeHooks } from '../setup.js';
 
 const BANNER = `
-\x1b[36m    ┌─────────────────────────────┐
-    │  ░█▄░█ ▒█▀▀▀ ▀▄▀ █░█ ▄▀▀  │
-    │  ░█░▀█ ▒█▀▀▀ ░█░ █░█ ░▀▄  │
-    │  ░▀░░▀ ▒█▄▄▄ ▄▀▄ ▀▄▀ ▀▀░  │
-    └─────────────────────────────┘\x1b[0m
+\x1b[36m __   __     ______     __  __     __  __     ______
+/\\ "-.\\ \\   /\\  ___\\   /\\_\\_\\_\\   /\\ \\/\\ \\   /\\  ___\\
+\\ \\ \\-.  \\  \\ \\  __\\   \\/_/\\_\\/_  \\ \\ \\_\\ \\  \\ \\___  \\
+ \\ \\_\\\\"\\_\\  \\ \\_____\\   /\\_\\/\\_\\  \\ \\_____\\  \\/\\_____\\
+  \\/_/ \\/_/   \\/_____/   \\/_/\\/_/   \\/_____/   \\/_____/\x1b[0m
 \x1b[2m    cognitive memory vault · v${process.env.npm_package_version || '1.0.0'}\x1b[0m
 `;
 
@@ -34,7 +40,7 @@ function printBanner() {
   console.log(BANNER);
   console.log('  Usage: nexus <command> [options]\n');
   console.log('  Commands:');
-  const maxName = Math.max(...program.commands.map(c => c.name().length));
+  const maxName = Math.max(...program.commands.map((c) => c.name().length));
   for (const cmd of program.commands) {
     const name = cmd.name().padEnd(maxName + 2);
     console.log(`    ${name} ${cmd.description()}`);
@@ -50,10 +56,13 @@ function printMemory(m: any, verbose = false) {
     console.log(
       `Type: ${m.type} | Tier: ${m.tier || 'global'}${m.project ? `/${m.project}` : ''} | Tags: ${m.tags.join(', ') || 'none'} | Weight: ${m.weight}`,
     );
-    console.log(`Created: ${m.created} | Last accessed: ${m.last_accessed || '—'} | Access count: ${m.access_count ?? 0}`);
+    console.log(
+      `Created: ${m.created} | Last accessed: ${m.last_accessed || '—'} | Access count: ${m.access_count ?? 0}`,
+    );
     console.log(`\n${m.content}`);
   } else {
-    const tier = m.tier === 'project' && m.project ? `project/${m.project}` : 'global';
+    const tier =
+      m.tier === 'project' && m.project ? `project/${m.project}` : 'global';
     console.log(
       `  ${m.id.padEnd(40)} [${m.type}/${tier}] ${m.content.split('\n')[0].slice(0, 50)}`,
     );
@@ -85,12 +94,25 @@ export function runCli() {
       console.log(
         `${created ? 'Created' : 'Initialized'} vault at: ${vaultPath}`,
       );
+
+      const { injected, skipped } = await injectClaudeHooks();
+      for (const label of injected) console.log(`  ✓ Injected hook: ${label}`);
+      for (const label of skipped)
+        console.log(`  · Skipped (already present): ${label}`);
+
+      console.log('\nNext step — register the MCP server:');
+      console.log('  claude mcp add nexus -- nexus --mcp');
+      console.log('\nThen restart Claude Code for hooks to take effect.');
     });
 
   program
     .command('add <content>')
     .description('Save a new memory')
-    .option('-t, --type <type>', 'Memory type: preference|pattern|context|style', 'preference')
+    .option(
+      '-t, --type <type>',
+      'Memory type: preference|pattern|context|style',
+      'preference',
+    )
     .option('--tier <tier>', 'Tier: global|project', 'global')
     .option('--project <project>', 'Project name (required when tier=project)')
     .option('--tags <tags>', 'Comma-separated tags')
@@ -103,12 +125,16 @@ export function runCli() {
         type: opts.type as MemoryType,
         tier: opts.tier as Tier,
         project: opts.project,
-        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : [],
+        tags: opts.tags
+          ? opts.tags.split(',').map((t: string) => t.trim())
+          : [],
         title: opts.title,
         weight: parseFloat(opts.weight),
         confidence: parseFloat(opts.confidence),
       });
-      console.log(`Saved: ${memory.id} [${memory.tier}${memory.project ? `/${memory.project}` : ''}]`);
+      console.log(
+        `Saved: ${memory.id} [${memory.tier}${memory.project ? `/${memory.project}` : ''}]`,
+      );
     });
 
   program
@@ -138,7 +164,7 @@ export function runCli() {
         if (opts.why && (m as any).scoreBreakdown) {
           const b = (m as any).scoreBreakdown;
           console.log(
-            `    score: ${m.score.toFixed(3)} = terms:${b.termScore} × weight:${b.weightMul.toFixed(2)} × tier:${b.tierMul.toFixed(1)} × recency:${b.recencyMul.toFixed(3)}`
+            `    score: ${m.score.toFixed(3)} = terms:${b.termScore} × weight:${b.weightMul.toFixed(2)} × tier:${b.tierMul.toFixed(1)} × recency:${b.recencyMul.toFixed(3)}`,
           );
         }
       }
@@ -157,7 +183,9 @@ export function runCli() {
         type: opts.type as MemoryType | undefined,
         tier: opts.tier as Tier | undefined,
         project: opts.project,
-        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : undefined,
+        tags: opts.tags
+          ? opts.tags.split(',').map((t: string) => t.trim())
+          : undefined,
       });
       if (memories.length === 0) {
         console.log('No memories found.');
@@ -239,12 +267,151 @@ export function runCli() {
               tier: m.tier,
               project: m.project,
               filePath: m.filePath,
-            })
+            }),
           );
         }
         process.stdout.write('\n');
       }
       console.log(`Done. ${memories.length} memories indexed.`);
+    });
+
+  program
+    .command('context [query]')
+    .description(
+      'Retrieve relevant memories as context (for Claude Code hooks)',
+    )
+    .option('--hook', 'Read query from stdin JSON { prompt: string }')
+    .option(
+      '--semantic',
+      'Also run vector similarity search (slower, requires indexed vault)',
+    )
+    .option(
+      '--project <project>',
+      'Include project-scoped memories alongside global',
+    )
+    .option('-n, --limit <n>', 'Max results', '12')
+    .action(async (query: string | undefined, opts) => {
+      let resolvedQuery = query?.trim() || '';
+
+      if (opts.hook) {
+        const raw = await new Promise<string>((resolve) => {
+          let buf = '';
+          process.stdin.setEncoding('utf-8');
+          process.stdin.on('data', (chunk: string) => {
+            buf += chunk;
+          });
+          process.stdin.on('end', () => resolve(buf));
+        });
+        try {
+          const parsed = JSON.parse(raw);
+          resolvedQuery = (parsed.prompt || parsed.message || '').slice(0, 400);
+        } catch {
+          resolvedQuery = raw.trim().slice(0, 400);
+        }
+      }
+
+      const limit = parseInt(opts.limit);
+
+      // Keyword search when query is meaningful
+      const allMemories: any[] = [];
+      const seen = new Set<string>();
+
+      if (resolvedQuery.length >= 3) {
+        const kwResults = await searchMemories(resolvedQuery, { limit });
+        for (const m of kwResults) {
+          allMemories.push(m);
+          seen.add(m.id);
+        }
+
+        if (opts.semantic) {
+          const vaultPath = await getVaultPath();
+          const allMems = await listMemories();
+          const queryVec = await embed(resolvedQuery);
+          const hits = await searchSimilar(vaultPath, queryVec, { limit });
+          const memMap = new Map(allMems.map((m) => [m.id, m]));
+          for (const { id } of hits) {
+            if (!seen.has(id)) {
+              const m = memMap.get(id);
+              if (m) {
+                allMemories.push(m);
+                seen.add(id);
+              }
+            }
+          }
+        }
+      }
+
+      // Always include high-weight memories not surfaced by search
+      const topMems = await listMemories(
+        opts.project ? { project: opts.project } : undefined,
+      );
+      const globalTopMems = opts.project ? await listMemories() : topMems;
+      for (const m of globalTopMems) {
+        if (m.weight >= 0.7 && !seen.has(m.id)) {
+          allMemories.push(m);
+          seen.add(m.id);
+        }
+      }
+      if (opts.project) {
+        for (const m of topMems) {
+          if (!seen.has(m.id)) {
+            allMemories.push(m);
+            seen.add(m.id);
+          }
+        }
+      }
+
+      if (allMemories.length === 0) return;
+
+      const typeOrder = [
+        'preference',
+        'pattern',
+        'context',
+        'style',
+        'decision',
+      ];
+      const typeLabels: Record<string, string> = {
+        preference: 'Preferences',
+        pattern: 'Patterns',
+        context: 'Context',
+        style: 'Style',
+        decision: 'Decisions',
+      };
+
+      function extractFirstLine(content: string): string {
+        const firstLine = content.trim().split('\n')[0].trim();
+        if (
+          firstLine.startsWith('[{"text":') ||
+          firstLine.startsWith('[{ "text":')
+        ) {
+          try {
+            const parsed = JSON.parse(firstLine);
+            if (Array.isArray(parsed) && parsed[0]?.text) {
+              return parsed[0].text.split('\n')[0].trim().slice(0, 100);
+            }
+          } catch {
+            /* fall through */
+          }
+        }
+        return firstLine.slice(0, 100);
+      }
+
+      const groups = new Map<string, string[]>();
+      for (const type of typeOrder) groups.set(type, []);
+      for (const m of allMemories) {
+        const type = m.type as string;
+        if (!groups.has(type)) groups.set(type, []);
+        groups.get(type)!.push(extractFirstLine(m.content));
+      }
+
+      const lines: string[] = ['[Nexus context]'];
+      for (const [type, items] of groups) {
+        if (items.length === 0) continue;
+        const label = typeLabels[type] || type;
+        lines.push(`\n${label}:`);
+        for (const item of items) lines.push(`- ${item}`);
+      }
+      process.stdout.write(lines.join('\n') + '\n');
     });
 
   program
@@ -279,7 +446,7 @@ export function runCli() {
         return;
       }
 
-      const memMap = new Map(memories.map(m => [m.id, m]));
+      const memMap = new Map(memories.map((m) => [m.id, m]));
       const results = hits
         .map(({ id, score }) => {
           const m = memMap.get(id);
@@ -291,7 +458,9 @@ export function runCli() {
       for (const m of results) {
         if (opts.verbose) {
           console.log(`\n## ${m.id} (score: ${m.score.toFixed(3)})`);
-          console.log(`Type: ${m.type} | Tags: ${m.tags.join(', ') || 'none'} | Weight: ${m.weight}`);
+          console.log(
+            `Type: ${m.type} | Tags: ${m.tags.join(', ') || 'none'} | Weight: ${m.weight}`,
+          );
           console.log(`\n${m.content}`);
         } else {
           console.log(
@@ -314,20 +483,28 @@ export function runCli() {
     .command('prune')
     .description('Age out unused memories and report conflicts')
     .option('--dry-run', 'Preview without deleting')
-    .option('--max-age <days>', 'Max days since last access (default: 90)', '90')
+    .option(
+      '--max-age <days>',
+      'Max days since last access (default: 90)',
+      '90',
+    )
     .action(async (opts) => {
       const { removed, conflicts } = await pruneMemories({
         dryRun: opts.dryRun,
         maxAgeDays: parseInt(opts.maxAge),
       });
       if (removed.length > 0) {
-        console.log(`${opts.dryRun ? '[dry-run] Would remove' : 'Removed'} ${removed.length} memories:`);
+        console.log(
+          `${opts.dryRun ? '[dry-run] Would remove' : 'Removed'} ${removed.length} memories:`,
+        );
         for (const id of removed) console.log(`  - ${id}`);
       } else {
         console.log('No memories to prune.');
       }
       if (conflicts.length > 0) {
-        console.log(`\n${conflicts.length} conflict(s) detected (same id in global + project):`);
+        console.log(
+          `\n${conflicts.length} conflict(s) detected (same id in global + project):`,
+        );
         for (const [a, b] of conflicts) console.log(`  ${a} vs ${b}`);
       }
     });
@@ -337,9 +514,9 @@ export function runCli() {
     .description('Show vault stats')
     .action(async () => {
       const memories = await listMemories();
-      const global = memories.filter(m => m.tier === 'global').length;
+      const global = memories.filter((m) => m.tier === 'global').length;
       const byProject = new Map<string, number>();
-      for (const m of memories.filter(m => m.tier === 'project')) {
+      for (const m of memories.filter((m) => m.tier === 'project')) {
         byProject.set(m.project, (byProject.get(m.project) ?? 0) + 1);
       }
       console.log(`global: ${global} memories`);
@@ -361,12 +538,23 @@ export function runCli() {
         process.exit(1);
       }
 
-      const isGit = spawnSync('git', ['-C', memory.filePath.split('/').slice(0, -1).join('/'), 'rev-parse', '--git-dir'], {
-        encoding: 'utf-8',
-      });
+      const isGit = spawnSync(
+        'git',
+        [
+          '-C',
+          memory.filePath.split('/').slice(0, -1).join('/'),
+          'rev-parse',
+          '--git-dir',
+        ],
+        {
+          encoding: 'utf-8',
+        },
+      );
 
       if (isGit.status !== 0) {
-        console.log(`Vault is not a git repository. No history available for ${id}.`);
+        console.log(
+          `Vault is not a git repository. No history available for ${id}.`,
+        );
         console.log(`File: ${memory.filePath}`);
         return;
       }
@@ -377,7 +565,9 @@ export function runCli() {
       if (!log.stdout?.trim()) {
         console.log(`No git history for ${id}.`);
         console.log(`File: ${memory.filePath}`);
-        console.log('Tip: track your vault in git to enable history. Run: git init && git add . && git commit -m "init vault"');
+        console.log(
+          'Tip: track your vault in git to enable history. Run: git init && git add . && git commit -m "init vault"',
+        );
         return;
       }
 
@@ -390,7 +580,9 @@ export function runCli() {
     .description('Export all memories and episodes to a directory')
     .action(async (outDir) => {
       const manifest = await exportVault(outDir);
-      console.log(`Exported ${manifest.memoryCount} memories + ${manifest.episodeCount} episodes to: ${outDir}`);
+      console.log(
+        `Exported ${manifest.memoryCount} memories + ${manifest.episodeCount} episodes to: ${outDir}`,
+      );
       console.log(`Manifest: ${outDir}/_manifest.json`);
     });
 
@@ -404,7 +596,9 @@ export function runCli() {
         merge: opts.merge,
         dryRun: opts.dryRun,
       });
-      console.log(`${opts.dryRun ? '[dry-run] ' : ''}Imported: ${imported}, Skipped: ${skipped}`);
+      console.log(
+        `${opts.dryRun ? '[dry-run] ' : ''}Imported: ${imported}, Skipped: ${skipped}`,
+      );
       if (errors.length) {
         console.log(`Errors (${errors.length}):`);
         for (const e of errors) console.log(`  ${e}`);
@@ -413,10 +607,12 @@ export function runCli() {
 
   program
     .command('reflect')
-    .description('Consolidate memories via Claude — merge duplicates, prune stale, improve clarity')
+    .description(
+      'Consolidate memories via Claude — merge duplicates, prune stale, improve clarity',
+    )
     .option('--dry-run', 'Preview changes without applying')
     .option('-t, --type <type>', 'Only reflect on a specific memory type')
-    .option('-v, --verbose', 'Show Claude\'s raw response')
+    .option('-v, --verbose', "Show Claude's raw response")
     .action(async (opts) => {
       await reflect({
         dryRun: opts.dryRun,
@@ -441,8 +637,12 @@ export function runCli() {
         title: opts.title,
         summary,
         project: opts.project,
-        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : [],
-        memoryIds: opts.memories ? opts.memories.split(',').map((t: string) => t.trim()) : [],
+        tags: opts.tags
+          ? opts.tags.split(',').map((t: string) => t.trim())
+          : [],
+        memoryIds: opts.memories
+          ? opts.memories.split(',').map((t: string) => t.trim())
+          : [],
       });
       console.log(`Saved episode: ${ep.id}`);
     });
@@ -455,13 +655,40 @@ export function runCli() {
     .option('-n, --limit <n>', 'Max results', '10')
     .option('--month <ym>', 'Filter to month, e.g. 2026-06')
     .option('-v, --verbose', 'Show full summaries')
+    .option(
+      '--hook',
+      'Output JSON {"additional_context":"..."} for SessionStart hooks',
+    )
     .action(async (opts) => {
       const episodes = await listEpisodes({
         project: opts.project,
-        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : undefined,
+        tags: opts.tags
+          ? opts.tags.split(',').map((t: string) => t.trim())
+          : undefined,
         limit: parseInt(opts.limit),
         yearMonth: opts.month,
       });
+
+      if (opts.hook) {
+        if (episodes.length === 0) {
+          process.stdout.write('{"additional_context":""}\n');
+          return;
+        }
+        const lines: string[] = ['Recent work episodes:'];
+        for (const e of episodes) {
+          lines.push(`\n## ${e.title}`);
+          lines.push(
+            `Date: ${e.created}${e.project ? ` | Project: ${e.project}` : ''}`,
+          );
+          if (e.tags.length) lines.push(`Tags: ${e.tags.join(', ')}`);
+          lines.push(e.summary);
+        }
+        process.stdout.write(
+          JSON.stringify({ additional_context: lines.join('\n') }) + '\n',
+        );
+        return;
+      }
+
       if (episodes.length === 0) {
         console.log('No episodes found.');
         return;
@@ -470,11 +697,15 @@ export function runCli() {
       for (const e of episodes) {
         if (opts.verbose) {
           console.log(`\n## ${e.id}`);
-          console.log(`Title: ${e.title} | Date: ${e.created}${e.project ? ` | Project: ${e.project}` : ''}`);
+          console.log(
+            `Title: ${e.title} | Date: ${e.created}${e.project ? ` | Project: ${e.project}` : ''}`,
+          );
           console.log(`Tags: ${e.tags.join(', ') || 'none'}`);
           console.log(`\n${e.summary}`);
         } else {
-          console.log(`  ${e.id.padEnd(50)} ${e.created}  ${e.title.slice(0, 60)}`);
+          console.log(
+            `  ${e.id.padEnd(50)} ${e.created}  ${e.title.slice(0, 60)}`,
+          );
         }
       }
     });
@@ -489,9 +720,12 @@ export function runCli() {
         process.exit(1);
       }
       console.log(`\n## ${ep.id}`);
-      console.log(`Title: ${ep.title} | Date: ${ep.created}${ep.project ? ` | Project: ${ep.project}` : ''}`);
+      console.log(
+        `Title: ${ep.title} | Date: ${ep.created}${ep.project ? ` | Project: ${ep.project}` : ''}`,
+      );
       console.log(`Tags: ${ep.tags.join(', ') || 'none'}`);
-      if (ep.memoryIds.length) console.log(`Memories: ${ep.memoryIds.join(', ')}`);
+      if (ep.memoryIds.length)
+        console.log(`Memories: ${ep.memoryIds.join(', ')}`);
       console.log(`\n${ep.summary}`);
     });
 
