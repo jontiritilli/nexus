@@ -11,7 +11,7 @@ const SECTION_HEADER_H = 50;
 const SECTION_GAP = 120;
 const COL_W = NODE_W + COL_GAP;
 
-const TYPE_ORDER: MemoryType[] = ['preference', 'pattern', 'context', 'style'];
+const TYPE_ORDER: MemoryType[] = ['preference', 'pattern', 'context', 'style', 'decision'];
 
 // Obsidian Canvas color codes
 const TIER_COLOR: Record<string, string> = {
