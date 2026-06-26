@@ -238,6 +238,7 @@ nexus import ./backup         # import from export directory (skip conflicts)
 nexus import ./backup --merge # overwrite existing files on conflict
 nexus import ./backup --dry-run   # preview without writing
 nexus migrate                 # one-time: migrate flat vault to global/ structure
+nexus history <id>            # show git commit history for a memory file (requires vault tracked in git)
 nexus config                  # show ~/.nexus/config.json
 ```
 
