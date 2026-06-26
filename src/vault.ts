@@ -138,8 +138,8 @@ function memoryFilePath(
   return join(tierDir(vaultPath, tier, project, type), `${id}.md`);
 }
 
-function today(): string {
-  return new Date().toISOString().split('T')[0];
+function now(): string {
+  return new Date().toISOString();
 }
 
 export async function saveMemory(params: {
@@ -162,7 +162,7 @@ export async function saveMemory(params: {
 
   const id =
     params.id || generateId(params.title || params.content, params.type);
-  const now = today();
+  const ts = now();
 
   const frontmatter = {
     id,
@@ -170,8 +170,8 @@ export async function saveMemory(params: {
     tier,
     project,
     tags: params.tags || [],
-    created: now,
-    last_accessed: now,
+    created: ts,
+    last_accessed: ts,
     access_count: 0,
     confidence: params.confidence ?? 1.0,
     weight: params.weight ?? 0.5,
@@ -204,7 +204,7 @@ async function touchMemory(m: Memory): Promise<void> {
   try {
     const raw = await readFile(m.filePath, 'utf-8');
     const parsed = matter(raw);
-    parsed.data.last_accessed = today();
+    parsed.data.last_accessed = now();
     parsed.data.access_count = (parsed.data.access_count ?? 0) + 1;
     await writeFile(
       m.filePath,
