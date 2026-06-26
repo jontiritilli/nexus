@@ -19,24 +19,24 @@ This is an evolution of the existing Nexus vault — not a rewrite. The vault lo
 ```mermaid
 flowchart TD
     subgraph Claude Code Session
-        H1[UserPromptSubmit hook\ninjects top-N memories into context]
-        H2[Stop hook\nextracts + saves memories]
-        SK[/memory skill\nsave / search / forget / viz / status]
+        H1[UserPromptSubmit hook<br/>injects top-N memories into context]
+        H2[Stop hook<br/>extracts + saves memories]
+        SK[/memory skill<br/>save / search / forget / viz / status]
     end
 
     subgraph Nexus
-        CLI[CLI entry points\nnexus search / write / prune / viz / status]
-        MCP[MCP Server\nmid-conversation proactive recall]
-        VAULT[Vault Layer\ntier resolution + aging]
-        EMB[Embeddings\n@xenova/transformers\nall-MiniLM-L6-v2]
+        CLI[CLI entry points<br/>nexus search / write / prune / viz / status]
+        MCP[MCP Server<br/>mid-conversation proactive recall]
+        VAULT[Vault Layer<br/>tier resolution + aging]
+        EMB[Embeddings<br/>@xenova/transformers<br/>all-MiniLM-L6-v2]
     end
 
     subgraph Storage
-        MD[Markdown files\nsource of truth\n~/obsidian/nexus]
-        VEC[(Vector Store\nLanceDB or ChromaDB)]
+        MD[Markdown files<br/>source of truth<br/>~/obsidian/nexus]
+        VEC[(LanceDB<br/>vector index)]
     end
 
-    VIZ[Visualization\nbrowser]
+    VIZ[Obsidian<br/>graph + management UI]
 
     H1 -->|2s timeout, fail silent| CLI
     H2 -->|report on failure| CLI
@@ -48,7 +48,7 @@ flowchart TD
     VAULT --> MD
     VAULT --> EMB
     EMB --> VEC
-    VEC --> VIZ
+    MD --> VIZ
 ```
 
 **Tier override rule:** project > global. More specific always wins on conflict.
