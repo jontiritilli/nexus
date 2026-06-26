@@ -1,4 +1,4 @@
-import { listMemories, type MemoryType } from '../vault.js';
+import { listMemories, type MemoryType, type Tier } from '../vault.js';
 
 export const listTool = {
   definition: {
@@ -11,6 +11,15 @@ export const listTool = {
           type: 'string',
           enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Filter by memory type.',
+        },
+        tier: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: 'Filter by tier.',
+        },
+        project: {
+          type: 'string',
+          description: 'Filter to memories for a specific project.',
         },
         tags: {
           type: 'array',
@@ -25,6 +34,8 @@ export const listTool = {
     try {
       const memories = await listMemories({
         type: args.type as MemoryType | undefined,
+        tier: args.tier as Tier | undefined,
+        project: args.project,
         tags: args.tags,
       });
 

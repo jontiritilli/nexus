@@ -43,6 +43,11 @@ export const rememberTool = {
           description:
             'Importance weight 0.0–1.0 (default 0.5). Higher = returned first in search.',
         },
+        confidence: {
+          type: 'number',
+          description:
+            'Confidence 0.0–1.0 (default 1.0). Below 0.5 is filtered from search results.',
+        },
       },
       required: ['content', 'type'],
     },
@@ -88,6 +93,7 @@ export const rememberTool = {
         tags,
         title: args.title,
         weight: args.weight,
+        confidence: args.confidence,
       });
       return {
         content: [

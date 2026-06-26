@@ -1,4 +1,4 @@
-import { searchMemories, type MemoryType } from '../vault.js';
+import { searchMemories, type MemoryType, type Tier } from '../vault.js';
 
 export const recallTool = {
   definition: {
@@ -17,6 +17,15 @@ export const recallTool = {
           enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Optionally filter to a specific memory type.',
         },
+        tier: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: 'Filter by tier.',
+        },
+        project: {
+          type: 'string',
+          description: 'Filter to memories for a specific project.',
+        },
         limit: {
           type: 'number',
           description: 'Max results to return (default 5).',
@@ -30,6 +39,8 @@ export const recallTool = {
     try {
       const results = await searchMemories(args.query, {
         type: args.type as MemoryType | undefined,
+        tier: args.tier as Tier | undefined,
+        project: args.project,
         limit: args.limit,
       });
 

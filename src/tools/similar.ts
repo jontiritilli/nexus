@@ -18,6 +18,15 @@ export const similarTool = {
           enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Optionally filter to a specific memory type.',
         },
+        tier: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: 'Filter by tier.',
+        },
+        project: {
+          type: 'string',
+          description: 'Filter to memories for a specific project.',
+        },
         limit: {
           type: 'number',
           description: 'Max results to return (default 5).',
@@ -40,6 +49,8 @@ export const similarTool = {
       const hits = await searchSimilar(vaultPath, queryVec, {
         limit,
         type: args.type,
+        tier: args.tier,
+        project: args.project,
       });
 
       if (hits.length === 0) {
