@@ -1,4 +1,5 @@
-import { listMemories, getVaultPath, type MemoryType } from '../vault.js';
+import { getVaultPath, parseMemoryFile } from '../vault.js';
+import { readFile } from 'fs/promises';
 import { embed, searchSimilar } from '../embeddings.js';
 
 export const similarTool = {
@@ -41,10 +42,7 @@ export const similarTool = {
       const vaultPath = await getVaultPath();
       const limit = Math.max(1, Math.min(Number(args.limit ?? 5), 25));
 
-      const [memories, queryVec] = await Promise.all([
-        listMemories({ type: args.type as MemoryType | undefined }),
-        embed(args.query),
-      ]);
+      const queryVec = await embed(args.query);
 
       const hits = await searchSimilar(vaultPath, queryVec, {
         limit,
@@ -64,14 +62,20 @@ export const similarTool = {
         };
       }
 
-      const memMap = new Map(memories.map((m) => [m.id, m]));
-      const scored = hits
-        .map(({ id, score }) => {
-          const m = memMap.get(id);
-          return m ? { ...m, score } : null;
-        })
-        .filter(Boolean)
-        .filter((m: any) => m.confidence >= 0.5) as Array<any>;
+      // Hydrate each hit directly from its filePath — no full vault scan
+      const scored: any[] = [];
+      for (const hit of hits) {
+        if (!hit.filePath) continue;
+        try {
+          const raw = await readFile(hit.filePath, 'utf-8');
+          const m = parseMemoryFile(hit.filePath, raw, hit.id);
+          if (m.confidence >= 0.5) {
+            scored.push({ ...m, score: hit.score });
+          }
+        } catch {
+          // file gone or corrupted — skip
+        }
+      }
 
       const lines = scored.map(
         (m) =>

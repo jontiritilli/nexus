@@ -17,7 +17,6 @@ import {
 } from '../vault.js';
 import { embed, searchSimilar, rebuildIndex, memoryEmbedText } from '../embeddings.js';
 import { migrate } from '../migrate.js';
-import { generateCanvas } from '../canvas.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
@@ -267,14 +266,6 @@ export function runCli() {
           );
         }
       }
-    });
-
-  program
-    .command('canvas')
-    .description('Generate Claude Brain.canvas for Obsidian visualization')
-    .action(async () => {
-      const outPath = await generateCanvas();
-      console.log(`Canvas written: ${outPath}`);
     });
 
   program

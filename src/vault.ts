@@ -8,8 +8,8 @@ import {
   removeEmbedding,
   memoryEmbedText,
   searchSimilar,
+  lookupById,
 } from './embeddings.js';
-import { generateCanvas } from './canvas.js';
 
 export type MemoryType =
   | 'preference'
@@ -125,7 +125,6 @@ export async function initVault(): Promise<{
   if (!existsSync(CONFIG_PATH)) {
     await saveConfig({ vaultPath: config.vaultPath });
   }
-  await updateCanvas(vaultPath);
   return { vaultPath, created: isNew };
 }
 
@@ -184,7 +183,7 @@ export async function saveMemory(params: {
   );
   const filePath = memoryFilePath(vaultPath, params.type, id, tier, project);
   await writeFile(filePath, fileContent, 'utf-8');
-  updateCanvas(vaultPath).catch(() => {});
+  invalidateCache();
 
   const memory: Memory = {
     ...frontmatter,
@@ -195,6 +194,7 @@ export async function saveMemory(params: {
     type: memory.type,
     tier: memory.tier,
     project: memory.project,
+    filePath: memory.filePath,
   }).catch(() => {});
   updateWikilinks(vaultPath, memory).catch(() => {});
   return memory;
@@ -216,8 +216,42 @@ async function touchMemory(m: Memory): Promise<void> {
   }
 }
 
+export function parseMemoryFile(filePath: string, raw: string, fallbackId?: string): Memory {
+  const parsed = matter(raw);
+  const d = parsed.data;
+  return {
+    id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
+    type: (d.type || 'preference') as MemoryType,
+    tier: (d.tier || 'global') as Tier,
+    project: d.project || '',
+    tags: d.tags || [],
+    created: d.created || '',
+    last_accessed: d.last_accessed || d.created || '',
+    access_count: d.access_count ?? 0,
+    confidence: d.confidence ?? 1.0,
+    weight: d.weight ?? 0.5,
+    content: parsed.content.trim(),
+    filePath,
+  };
+}
+
 export async function getMemory(id: string): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
+
+  // Fast path: LanceDB has filePath indexed
+  const filePath = await lookupById(vaultPath, id);
+  if (filePath) {
+    try {
+      const raw = await readFile(filePath, 'utf-8');
+      const m = parseMemoryFile(filePath, raw, id);
+      touchMemory(m).catch(() => {});
+      return m;
+    } catch {
+      // file missing or corrupted — fall through to scan
+    }
+  }
+
+  // Fallback: full scan (index not built or stale)
   const all = await readAllMemories(vaultPath);
   const m = all.find((m) => m.id === id) ?? null;
   if (m) touchMemory(m).catch(() => {});
@@ -229,12 +263,24 @@ export async function deleteMemory(id: string): Promise<boolean> {
   const m = await getMemory(id);
   if (!m) return false;
   await unlink(m.filePath);
-  updateCanvas(vaultPath).catch(() => {});
+  invalidateCache();
   removeEmbedding(vaultPath, id).catch(() => {});
   return true;
 }
 
+// In-memory cache with TTL to avoid repeated full vault scans
+let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null = null;
+const CACHE_TTL_MS = 10_000; // 10 seconds
+
+function invalidateCache() {
+  _memoryCache = null;
+}
+
 async function readAllMemories(vaultPath: string): Promise<Memory[]> {
+  if (_memoryCache && _memoryCache.vaultPath === vaultPath && Date.now() - _memoryCache.ts < CACHE_TTL_MS) {
+    return _memoryCache.memories;
+  }
+
   const memories: Memory[] = [];
 
   async function scanDir(
@@ -249,22 +295,10 @@ async function readAllMemories(vaultPath: string): Promise<Memory[]> {
         try {
           const filePath = join(dir, file);
           const raw = await readFile(filePath, 'utf-8');
-          const parsed = matter(raw);
-          const d = parsed.data;
-          memories.push({
-            id: d.id || file.replace('.md', ''),
-            type: (d.type || 'preference') as MemoryType,
-            tier: (d.tier || defaultTier) as Tier,
-            project: d.project || defaultProject,
-            tags: d.tags || [],
-            created: d.created || '',
-            last_accessed: d.last_accessed || d.created || '',
-            access_count: d.access_count ?? 0,
-            confidence: d.confidence ?? 1.0,
-            weight: d.weight ?? 0.5,
-            content: parsed.content.trim(),
-            filePath,
-          });
+          const m = parseMemoryFile(filePath, raw);
+          if (!m.tier || m.tier === 'global') m.tier = defaultTier;
+          if (!m.project) m.project = defaultProject;
+          memories.push(m);
         } catch {
           // skip malformed files
         }
@@ -298,6 +332,7 @@ async function readAllMemories(vaultPath: string): Promise<Memory[]> {
     // no projects dir yet
   }
 
+  _memoryCache = { memories, vaultPath, ts: Date.now() };
   return memories;
 }
 
@@ -425,8 +460,7 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  if (!opts?.dryRun && removed.length > 0)
-    updateCanvas(vaultPath).catch(() => {});
+  if (!opts?.dryRun && removed.length > 0) invalidateCache();
   return { removed, conflicts };
 }
 
@@ -448,24 +482,37 @@ async function setWikilinkSection(filePath: string, relatedIds: string[]): Promi
 async function updateWikilinks(vaultPath: string, saved: Memory): Promise<void> {
   if (!saved.tags.length) return;
   const all = await readAllMemories(vaultPath);
-  // memories that share at least one tag with `saved`, excluding itself
-  const related = all.filter(
-    (m) => m.id !== saved.id && m.tags.some((t) => saved.tags.includes(t)),
-  );
-  const relatedIds = related.map((m) => m.id);
-  // update the newly saved file
+
+  // Build tag→ids index once (O(n))
+  const tagIndex = new Map<string, Set<string>>();
+  for (const m of all) {
+    for (const tag of m.tags) {
+      const set = tagIndex.get(tag) || new Set();
+      set.add(m.id);
+      tagIndex.set(tag, set);
+    }
+  }
+
+  // Compute related set for a memory using the tag index (O(tags * ids per tag))
+  function getRelated(mem: Memory): string[] {
+    const related = new Set<string>();
+    for (const tag of mem.tags) {
+      const ids = tagIndex.get(tag);
+      if (ids) for (const id of ids) if (id !== mem.id) related.add(id);
+    }
+    return [...related];
+  }
+
+  const idToMemory = new Map(all.map((m) => [m.id, m]));
+
+  // Update the newly saved file
+  const relatedIds = getRelated(saved);
   await setWikilinkSection(saved.filePath, relatedIds);
-  // update each related file to include the new memory
-  for (const m of related) {
-    const mRelated = all
-      .filter((o) => o.id !== m.id && o.tags.some((t) => m.tags.includes(t)))
-      .map((o) => o.id);
-    await setWikilinkSection(m.filePath, mRelated);
+
+  // Update only files that actually contain `saved` as a related memory
+  for (const relId of relatedIds) {
+    const m = idToMemory.get(relId);
+    if (m) await setWikilinkSection(m.filePath, getRelated(m));
   }
 }
 
-function updateCanvas(_vaultPath: string): Promise<void> {
-  return generateCanvas()
-    .then(() => {})
-    .catch(() => {});
-}
