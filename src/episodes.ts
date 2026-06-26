@@ -29,9 +29,10 @@ function generateEpisodeId(title: string): string {
     .replace(/[^a-z0-9\s-]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
-    .slice(0, 50)
+    .slice(0, 40)
     .replace(/-$/, '');
-  return `ep-${currentYearMonth()}-${slug}`;
+  const ts = Date.now().toString(36).slice(-4);
+  return `ep-${currentYearMonth()}-${slug}-${ts}`;
 }
 
 export async function saveEpisode(params: {

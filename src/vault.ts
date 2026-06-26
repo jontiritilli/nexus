@@ -347,7 +347,8 @@ export async function searchMemories(
         .toLowerCase();
       let termScore = 0;
       for (const term of terms) {
-        const count = (haystack.match(new RegExp(term, 'g')) || []).length;
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const count = (haystack.match(new RegExp(escaped, 'g')) || []).length;
         termScore += count;
         if (m.id.includes(term)) termScore += 2;
         if (m.tags.some((t) => t.toLowerCase().includes(term))) termScore += 3;
@@ -404,8 +405,9 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  // Age out: unused, old, low weight
+  // Age out: unused, old, low weight (decisions never age out)
   for (const m of memories) {
+    if (m.type === 'decision') continue;
     const lastDate = m.last_accessed || m.created;
     const ageDays = lastDate
       ? (now - new Date(lastDate).getTime()) / 86400000

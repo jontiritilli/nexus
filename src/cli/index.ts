@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { program } from 'commander';
-import { execSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import {
   initVault,
   saveMemory,
@@ -21,7 +21,6 @@ import { generateCanvas } from '../canvas.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
-import { spawnSync } from 'child_process';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -159,9 +158,7 @@ export function runCli() {
         process.exit(1);
       }
       const editor = process.env.EDITOR || process.env.VISUAL || 'vi';
-      execSync(`${editor} ${JSON.stringify(memory.filePath)}`, {
-        stdio: 'inherit',
-      });
+      spawnSync(editor, [memory.filePath], { stdio: 'inherit' });
     });
 
   program

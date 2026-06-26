@@ -1,5 +1,5 @@
 import { readFile, writeFile, mkdir, readdir, copyFile } from 'fs/promises';
-import { join, basename, relative } from 'path';
+import { join, basename, relative, resolve } from 'path';
 import { existsSync } from 'fs';
 import { getVaultPath, ensureVaultStructure, listMemories } from './vault.js';
 import { listEpisodes } from './episodes.js';
@@ -78,6 +78,14 @@ export async function importVault(
   for (const rel of files) {
     const src = join(srcDir, rel);
     const dest = join(vaultPath, rel);
+
+    // Path traversal guard
+    const resolvedDest = resolve(dest);
+    const resolvedVault = resolve(vaultPath);
+    if (!resolvedDest.startsWith(resolvedVault + '/') && resolvedDest !== resolvedVault) {
+      errors.push(`Path traversal blocked: ${rel}`);
+      continue;
+    }
 
     if (!existsSync(src)) {
       errors.push(`Missing: ${rel}`);
