@@ -6,12 +6,18 @@ import matter from 'gray-matter';
 import { upsertEmbedding, removeEmbedding, memoryEmbedText } from './embeddings.js';
 
 export type MemoryType = 'preference' | 'pattern' | 'context' | 'style';
+export type Tier = 'global' | 'project';
 
 export interface Memory {
   id: string;
   type: MemoryType;
+  tier: Tier;
+  project: string;
   tags: string[];
   created: string;
+  last_accessed: string;
+  access_count: number;
+  confidence: number;
   weight: number;
   content: string;
   filePath: string;
@@ -21,7 +27,8 @@ export interface VaultConfig {
   vaultPath: string;
 }
 
-const TYPE_TO_DIR: Record<MemoryType, string> = {
+const TYPE_DIRS: MemoryType[] = ['preference', 'pattern', 'context', 'style'];
+const TYPE_TO_SUBDIR: Record<MemoryType, string> = {
   preference: 'preferences',
   pattern: 'patterns',
   context: 'context',
@@ -69,9 +76,16 @@ export function generateId(content: string, type: MemoryType): string {
   return `${typePrefix(type)}-${slugify(words)}`;
 }
 
+function tierDir(vaultPath: string, tier: Tier, project: string, type: MemoryType): string {
+  if (tier === 'project' && project) {
+    return join(vaultPath, 'projects', slugify(project), TYPE_TO_SUBDIR[type]);
+  }
+  return join(vaultPath, 'global', TYPE_TO_SUBDIR[type]);
+}
+
 export async function ensureVaultStructure(vaultPath: string): Promise<void> {
-  for (const dir of Object.values(TYPE_TO_DIR)) {
-    await mkdir(join(vaultPath, dir), { recursive: true });
+  for (const type of TYPE_DIRS) {
+    await mkdir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]), { recursive: true });
   }
 }
 
@@ -87,34 +101,48 @@ export async function initVault(): Promise<{ vaultPath: string; created: boolean
   return { vaultPath, created: isNew };
 }
 
-function memoryFilePath(vaultPath: string, type: MemoryType, id: string): string {
-  return join(vaultPath, TYPE_TO_DIR[type], `${id}.md`);
+function memoryFilePath(vaultPath: string, type: MemoryType, id: string, tier: Tier = 'global', project = ''): string {
+  return join(tierDir(vaultPath, tier, project, type), `${id}.md`);
+}
+
+function today(): string {
+  return new Date().toISOString().split('T')[0];
 }
 
 export async function saveMemory(params: {
   content: string;
   type: MemoryType;
+  tier?: Tier;
+  project?: string;
   tags?: string[];
   id?: string;
   weight?: number;
+  confidence?: number;
   title?: string;
 }): Promise<Memory> {
   const vaultPath = await getVaultPath();
-  await ensureVaultStructure(vaultPath);
+  const tier = params.tier ?? 'global';
+  const project = params.project ?? '';
+  await mkdir(tierDir(vaultPath, tier, project, params.type), { recursive: true });
 
   const id = params.id || generateId(params.title || params.content, params.type);
-  const today = new Date().toISOString().split('T')[0];
+  const now = today();
 
   const frontmatter = {
     id,
     type: params.type,
+    tier,
+    project,
     tags: params.tags || [],
-    created: today,
+    created: now,
+    last_accessed: now,
+    access_count: 0,
+    confidence: params.confidence ?? 1.0,
     weight: params.weight ?? 0.5,
   };
 
   const fileContent = matter.stringify('\n' + params.content.trim(), frontmatter);
-  const filePath = memoryFilePath(vaultPath, params.type, id);
+  const filePath = memoryFilePath(vaultPath, params.type, id, tier, project);
   await writeFile(filePath, fileContent, 'utf-8');
   await updateIndex(vaultPath);
 
@@ -123,63 +151,60 @@ export async function saveMemory(params: {
   return memory;
 }
 
+async function touchMemory(m: Memory): Promise<void> {
+  try {
+    const raw = await readFile(m.filePath, 'utf-8');
+    const parsed = matter(raw);
+    parsed.data.last_accessed = today();
+    parsed.data.access_count = (parsed.data.access_count ?? 0) + 1;
+    await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function getMemory(id: string): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
-  for (const type of Object.keys(TYPE_TO_DIR) as MemoryType[]) {
-    const filePath = memoryFilePath(vaultPath, type, id);
-    try {
-      const raw = await readFile(filePath, 'utf-8');
-      const parsed = matter(raw);
-      return {
-        id: parsed.data.id || id,
-        type: (parsed.data.type || type) as MemoryType,
-        tags: parsed.data.tags || [],
-        created: parsed.data.created || '',
-        weight: parsed.data.weight ?? 0.5,
-        content: parsed.content.trim(),
-        filePath,
-      };
-    } catch {
-      // not in this dir
-    }
-  }
-  return null;
+  const all = await readAllMemories(vaultPath);
+  const m = all.find(m => m.id === id) ?? null;
+  if (m) touchMemory(m).catch(() => {});
+  return m;
 }
 
 export async function deleteMemory(id: string): Promise<boolean> {
   const vaultPath = await getVaultPath();
-  for (const type of Object.keys(TYPE_TO_DIR) as MemoryType[]) {
-    const filePath = memoryFilePath(vaultPath, type, id);
-    try {
-      await unlink(filePath);
-      await updateIndex(vaultPath);
-      removeEmbedding(vaultPath, id).catch(() => {});
-      return true;
-    } catch {
-      // not in this dir
-    }
-  }
-  return false;
+  const m = await getMemory(id);
+  if (!m) return false;
+  await unlink(m.filePath);
+  await updateIndex(vaultPath);
+  removeEmbedding(vaultPath, id).catch(() => {});
+  return true;
 }
 
 async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   const memories: Memory[] = [];
-  for (const [type, dir] of Object.entries(TYPE_TO_DIR)) {
-    const dirPath = join(vaultPath, dir);
+
+  async function scanDir(dir: string, defaultTier: Tier, defaultProject: string) {
     try {
-      const files = await readdir(dirPath);
+      const files = await readdir(dir);
       for (const file of files) {
-        if (!file.endsWith('.md')) continue;
+        if (!file.endsWith('.md') || file.startsWith('_')) continue;
         try {
-          const filePath = join(dirPath, file);
+          const filePath = join(dir, file);
           const raw = await readFile(filePath, 'utf-8');
           const parsed = matter(raw);
+          const d = parsed.data;
           memories.push({
-            id: parsed.data.id || file.replace('.md', ''),
-            type: (parsed.data.type || type) as MemoryType,
-            tags: parsed.data.tags || [],
-            created: parsed.data.created || '',
-            weight: parsed.data.weight ?? 0.5,
+            id: d.id || file.replace('.md', ''),
+            type: (d.type || 'preference') as MemoryType,
+            tier: (d.tier || defaultTier) as Tier,
+            project: d.project || defaultProject,
+            tags: d.tags || [],
+            created: d.created || '',
+            last_accessed: d.last_accessed || d.created || '',
+            access_count: d.access_count ?? 0,
+            confidence: d.confidence ?? 1.0,
+            weight: d.weight ?? 0.5,
             content: parsed.content.trim(),
             filePath,
           });
@@ -188,20 +213,41 @@ async function readAllMemories(vaultPath: string): Promise<Memory[]> {
         }
       }
     } catch {
-      // dir doesn't exist yet
+      // dir doesn't exist
     }
   }
+
+  for (const type of TYPE_DIRS) {
+    await scanDir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]), 'global', '');
+  }
+
+  try {
+    const projectsDir = join(vaultPath, 'projects');
+    const projects = await readdir(projectsDir);
+    for (const proj of projects) {
+      for (const type of TYPE_DIRS) {
+        await scanDir(join(projectsDir, proj, TYPE_TO_SUBDIR[type]), 'project', proj);
+      }
+    }
+  } catch {
+    // no projects dir yet
+  }
+
   return memories;
 }
 
 export async function listMemories(filter?: {
   type?: MemoryType;
+  tier?: Tier;
+  project?: string;
   tags?: string[];
 }): Promise<Memory[]> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
   if (filter?.type) memories = memories.filter(m => m.type === filter.type);
+  if (filter?.tier) memories = memories.filter(m => m.tier === filter.tier);
+  if (filter?.project) memories = memories.filter(m => m.project === filter.project);
   if (filter?.tags?.length) {
     memories = memories.filter(m => filter.tags!.some(tag => m.tags.includes(tag)));
   }
@@ -211,14 +257,17 @@ export async function listMemories(filter?: {
 
 export async function searchMemories(
   query: string,
-  opts?: { type?: MemoryType; limit?: number }
+  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number }
 ): Promise<Array<Memory & { score: number }>> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
   if (opts?.type) memories = memories.filter(m => m.type === opts.type);
+  if (opts?.tier) memories = memories.filter(m => m.tier === opts.tier);
+  if (opts?.project) memories = memories.filter(m => m.project === opts.project);
 
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
 
   const scored = memories.map(m => {
     const haystack = [m.id, m.content, m.tags.join(' '), m.type].join(' ').toLowerCase();
@@ -229,14 +278,62 @@ export async function searchMemories(
       if (m.id.includes(term)) score += 2;
       if (m.tags.some(t => t.toLowerCase().includes(term))) score += 3;
     }
-    score *= 0.5 + m.weight;
+    score *= (0.5 + m.weight) * (tierBoost[m.tier] ?? 1);
     return { ...m, score };
   });
 
-  return scored
+  const results = scored
     .filter(m => m.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, opts?.limit ?? 5);
+
+  for (const m of results) touchMemory(m).catch(() => {});
+  return results;
+}
+
+export async function pruneMemories(opts?: {
+  dryRun?: boolean;
+  maxAgeDays?: number;
+  minAccessCount?: number;
+}): Promise<{ removed: string[]; conflicts: Array<[string, string]> }> {
+  const vaultPath = await getVaultPath();
+  const memories = await readAllMemories(vaultPath);
+  const removed: string[] = [];
+  const conflicts: Array<[string, string]> = [];
+  const maxAgeDays = opts?.maxAgeDays ?? 90;
+  const minAccessCount = opts?.minAccessCount ?? 0;
+  const now = Date.now();
+
+  // Detect same id in both tiers
+  const byId = new Map<string, Memory[]>();
+  for (const m of memories) {
+    const group = byId.get(m.id) || [];
+    group.push(m);
+    byId.set(m.id, group);
+  }
+  for (const group of byId.values()) {
+    if (group.length > 1) {
+      const g = group.find(m => m.tier === 'global');
+      const p = group.find(m => m.tier === 'project');
+      if (g && p) conflicts.push([g.id, p.id]);
+    }
+  }
+
+  // Age out: unused, old, low weight
+  for (const m of memories) {
+    const lastDate = m.last_accessed || m.created;
+    const ageDays = lastDate ? (now - new Date(lastDate).getTime()) / 86400000 : Infinity;
+    if (ageDays > maxAgeDays && m.access_count <= minAccessCount && m.weight < 0.4) {
+      removed.push(m.id);
+      if (!opts?.dryRun) {
+        await unlink(m.filePath).catch(() => {});
+        removeEmbedding(vaultPath, m.id).catch(() => {});
+      }
+    }
+  }
+
+  if (!opts?.dryRun && removed.length > 0) await updateIndex(vaultPath);
+  return { removed, conflicts };
 }
 
 async function updateIndex(vaultPath: string): Promise<void> {
@@ -245,15 +342,21 @@ async function updateIndex(vaultPath: string): Promise<void> {
     const lines = [
       '# Nexus Memory Index',
       '',
-      `_${memories.length} memories — last updated ${new Date().toISOString().split('T')[0]}_`,
+      `_${memories.length} memories — last updated ${today()}_`,
       '',
     ];
 
-    for (const [type, dir] of Object.entries(TYPE_TO_DIR)) {
-      const group = memories.filter(m => m.type === type);
-      if (group.length === 0) continue;
-      lines.push(`## ${dir.charAt(0).toUpperCase() + dir.slice(1)}`);
-      for (const m of group) {
+    const byTier = new Map<string, Memory[]>();
+    for (const m of memories) {
+      const key = m.tier === 'project' ? `project/${m.project}` : 'global';
+      const group = byTier.get(key) || [];
+      group.push(m);
+      byTier.set(key, group);
+    }
+
+    for (const [tierKey, group] of [...byTier.entries()].sort()) {
+      lines.push(`## ${tierKey}`);
+      for (const m of group.sort((a, b) => b.weight - a.weight)) {
         const rel = relative(vaultPath, m.filePath).replace('.md', '');
         lines.push(`- [[${rel}]] — ${m.content.split('\n')[0].slice(0, 80)}`);
       }

@@ -1,4 +1,4 @@
-import { saveMemory, type MemoryType } from '../vault.js';
+import { saveMemory, type MemoryType, type Tier } from '../vault.js';
 
 export const rememberTool = {
   definition: {
@@ -8,6 +8,15 @@ export const rememberTool = {
     inputSchema: {
       type: 'object',
       properties: {
+        tier: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: 'Tier: global (user-level) or project (scoped to a repo). Default: global.',
+        },
+        project: {
+          type: 'string',
+          description: 'Project/repo name. Required when tier is "project".',
+        },
         content: {
           type: 'string',
           description: 'The memory content to store.',
@@ -52,6 +61,8 @@ export const rememberTool = {
       const memory = await saveMemory({
         content,
         type: args.type as MemoryType,
+        tier: (args.tier as Tier) ?? 'global',
+        project: args.project ?? '',
         tags: args.tags,
         title: args.title,
         weight: args.weight,
@@ -60,7 +71,7 @@ export const rememberTool = {
         content: [
           {
             type: 'text',
-            text: `Saved memory: ${memory.id}\nType: ${memory.type}\nTags: ${memory.tags.join(', ') || 'none'}\nFile: ${memory.filePath}`,
+            text: `Saved memory: ${memory.id}\nType: ${memory.type}\nTier: ${memory.tier}${memory.project ? `/${memory.project}` : ''}\nTags: ${memory.tags.join(', ') || 'none'}\nFile: ${memory.filePath}`,
           },
         ],
       };
