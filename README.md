@@ -1,14 +1,46 @@
 # Nexus
 
-Personal memory vault — MCP server + CLI backed by an Obsidian vault. Stores preferences, patterns, context, and style notes as Markdown files with YAML frontmatter. Supports keyword search, semantic similarity search via local embeddings (no API key), and full CRUD via both MCP tools and a CLI.
+Personal memory vault for Claude Code. Stores preferences, patterns, context, and style notes as Markdown files with YAML frontmatter. Exposes an MCP server for mid-conversation recall and a CLI for hooks and direct management.
 
-## Features
+---
 
-- **MCP server** — exposes memory tools to Claude Code and other MCP clients
-- **CLI** — add, search, list, edit, and delete memories from the terminal
-- **Keyword search** — fast lexical search with tag and weight boosting
-- **Semantic search** — local `all-MiniLM-L6-v2` embeddings via ONNX (runs offline after first download)
-- **Obsidian-compatible** — memories are plain Markdown files you can open and edit directly
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Claude Code
+        H1[UserPromptSubmit hook\ninjects top memories]
+        H2[Stop hook\nextracts + saves]
+    end
+
+    subgraph Nexus
+        CLI[CLI\nnexus add / search / prune]
+        MCP[MCP Server\nmid-conversation tools]
+        VAULT[Vault\ntier resolution + aging]
+        EMB[Embeddings\nall-MiniLM-L6-v2]
+    end
+
+    subgraph Storage
+        MD[Markdown files\n~/obsidian/nexus]
+        IDX[_embeddings.json\nvector index]
+    end
+
+    VIZ[Obsidian\ngraph + editor]
+
+    H1 -->|2s timeout| CLI
+    H2 --> CLI
+    Claude -->|tool call| MCP
+    CLI --> VAULT
+    MCP --> VAULT
+    VAULT --> MD
+    VAULT --> EMB
+    EMB --> IDX
+    MD --> VIZ
+```
+
+**Tier override rule:** project > global. Conflict resolution: project always wins.
+
+---
 
 ## Installation
 
@@ -17,46 +49,75 @@ git clone git@github.com:jontiritilli/nexus.git
 cd nexus
 pnpm install
 pnpm build
-pnpm link --global   # makes `nexus` available on PATH
+pnpm link --global        # puts `nexus` on PATH
 ```
 
-### First-time setup
+### Initialize the vault
 
 ```sh
-nexus init                          # create vault at ~/obsidian/nexus (default)
-nexus init --vault ~/path/to/vault  # or a custom path
+nexus init                          # creates vault at ~/obsidian/nexus (default)
+nexus init --vault ~/path/to/vault  # custom path
 ```
 
-The vault path is stored at `~/.nexus/config.json`.
+Vault path is stored in `~/.nexus/config.json`.
 
-## CLI
+### Register with Claude Code
 
 ```sh
-# Add a memory
-nexus add "Prefers concise responses with no trailing summaries" --type preference --tags "style,responses"
-nexus add "Use integration tests, not mocks" --type pattern --title "testing-policy" --weight 0.9
-
-# Search
-nexus search "testing"          # keyword search
-nexus similar "how to test"     # semantic similarity search
-nexus search "testing" -v       # verbose: show full content
-
-# List
-nexus list
-nexus list --type preference
-nexus list --tags testing,ci
-
-# Get / edit / delete
-nexus get pref-concise-responses
-nexus edit pref-concise-responses   # opens $EDITOR
-nexus delete pref-concise-responses
-
-# Build the semantic embedding index (run once after init, and after bulk imports)
-nexus index
-nexus index --force   # re-embed everything
+claude mcp add nexus -- nexus --mcp
 ```
 
-### Memory types
+Verify:
+
+```sh
+claude mcp list   # nexus should show ✔ Connected
+```
+
+---
+
+## Vault structure
+
+Memories are organized into two tiers. Global memories apply everywhere; project memories are scoped to a specific repo and override global on conflict.
+
+```
+~/obsidian/nexus/
+├── global/
+│   ├── preferences/
+│   ├── patterns/
+│   ├── context/
+│   └── style/
+├── projects/
+│   └── {repo-slug}/
+│       ├── preferences/
+│       ├── patterns/
+│       ├── context/
+│       └── style/
+├── _index.md          # auto-generated, Obsidian-readable
+└── _embeddings.json   # semantic vector index
+```
+
+Each memory is a plain Markdown file:
+
+```markdown
+---
+id: pref-concise-responses
+type: preference
+tier: global
+project: ""
+tags: [style, responses]
+created: 2026-06-25
+last_accessed: 2026-06-25
+access_count: 3
+confidence: 1.0
+weight: 0.8
+---
+
+Prefers concise responses with no trailing summaries.
+```
+
+---
+
+## Memory types
 
 | Type | Use for |
 |---|---|
@@ -65,106 +126,82 @@ nexus index --force   # re-embed everything
 | `context` | Role, project background, goals, external references |
 | `style` | Communication or coding style notes |
 
-## MCP server
+---
 
-Nexus exposes five tools to any MCP client:
+## CLI
+
+### Add
+
+```sh
+nexus add "Prefer vitest over jest" --type preference
+nexus add "Use integration tests, not mocks" --type pattern --weight 0.9
+nexus add "Auth rewrite is driven by compliance req" --type context \
+  --tier project --project riskonnect-heatmaps
+```
+
+Flags: `-t/--type`, `--tier global|project`, `--project <name>`, `--tags <a,b>`, `--title <slug>`, `--weight 0-1`, `--confidence 0-1`
+
+### Search
+
+```sh
+nexus search "testing strategy"
+nexus search "auth" --tier project --project riskonnect-heatmaps
+nexus search "style" --type preference -v    # verbose: full content
+```
+
+### Semantic similarity
+
+```sh
+nexus index                    # build/refresh embedding index
+nexus index --force            # re-embed everything
+nexus similar "short answers"
+nexus similar "database patterns" --type pattern -n 3
+```
+
+The embedding model (`all-MiniLM-L6-v2`, ~23 MB) is downloaded from HuggingFace on first use and cached at `~/.nexus/models/`. All inference runs locally — no API key required.
+
+### List / get / edit / delete
+
+```sh
+nexus list
+nexus list --type preference --tier global
+nexus get pref-concise-responses
+nexus edit pref-concise-responses    # opens $EDITOR
+nexus delete pref-concise-responses
+```
+
+### Maintenance
+
+```sh
+nexus status                  # memory counts by tier/project
+nexus prune                   # age out unused, low-weight memories; report conflicts
+nexus prune --dry-run         # preview without deleting
+nexus prune --max-age 60      # custom age threshold in days (default: 90)
+nexus migrate                 # one-time: migrate flat vault to global/ structure
+nexus config                  # show ~/.nexus/config.json
+```
+
+---
+
+## MCP tools
+
+Available to Claude Code (and any MCP client) once registered:
 
 | Tool | Description |
 |---|---|
-| `save_memory` | Save a new memory |
-| `search_memories` | Keyword search |
-| `similar_memories` | Semantic similarity search |
-| `get_memory` | Fetch by ID |
-| `list_memories` | List with optional type/tag filter |
-| `delete_memory` | Remove by ID |
+| `save_memory` | Save a memory — accepts `tier`, `project`, `type`, `tags`, `weight`, `confidence` |
+| `search_memories` | Keyword search with optional `type`, `tier`, `project` filters |
+| `similar_memories` | Semantic similarity search using local embeddings |
+| `get_memory` | Fetch a memory by ID |
+| `list_memories` | List all memories with optional filters |
+| `delete_memory` | Remove a memory by ID |
 
-### Claude Code setup
+---
 
-Add to `~/.claude/settings.json` under `mcpServers`:
+## Semantic search: corporate networks
 
-```json
-{
-  "mcpServers": {
-    "nexus": {
-      "command": "node",
-      "args": ["/absolute/path/to/nexus/dist/index.js", "--mcp"]
-    }
-  }
-}
-```
-
-Or if installed globally:
-
-```json
-{
-  "mcpServers": {
-    "nexus": {
-      "command": "nexus",
-      "args": ["--mcp"]
-    }
-  }
-}
-```
-
-### Claude Desktop setup
-
-Add the same block to `~/Library/Application Support/Claude/claude_desktop_config.json`.
-
-## Semantic search
-
-The first time you run `nexus index` or call `similar_memories`, the model (`all-MiniLM-L6-v2`, ~23 MB) is downloaded from HuggingFace and cached at `~/.nexus/models/`. All subsequent inference runs locally with no network access.
-
-```sh
-nexus index           # embed all un-indexed memories
-nexus index --force   # re-embed everything
-nexus similar "prefer short answers"
-nexus similar "database testing strategy" --type pattern -n 3
-```
-
-Embeddings are persisted to `_embeddings.json` in the vault root. New memories added via `save_memory` or `nexus add` are embedded automatically on write.
-
-### Corporate networks
-
-If the model download fails with a TLS certificate error, set `NODE_EXTRA_CA_CERTS` to your organization's CA bundle:
+If model download fails with a TLS error:
 
 ```sh
 NODE_EXTRA_CA_CERTS=/path/to/corp-ca.pem nexus index
-```
-
-## Vault structure
-
-```
-~/obsidian/nexus/
-├── preferences/   # preference memories
-├── patterns/      # pattern memories
-├── context/       # context memories
-├── style/         # style memories
-├── _index.md      # auto-generated index (Obsidian-readable)
-└── _embeddings.json
-```
-
-Each memory is a Markdown file with YAML frontmatter:
-
-```markdown
----
-id: pref-concise-responses
-type: preference
-tags: [style, responses]
-created: 2026-06-25
-weight: 0.8
----
-
-Prefers concise responses with no trailing summaries.
-```
-
-## Config
-
-```sh
-nexus config   # show current config (~/.nexus/config.json)
-```
-
-To change the vault path after init:
-
-```sh
-nexus init --vault ~/new/path
 ```
