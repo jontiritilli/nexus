@@ -21,7 +21,7 @@ flowchart TD
     subgraph Claude Code Session
         H1[UserPromptSubmit hook<br/>injects top-N memories into context]
         H2[Stop hook<br/>extracts + saves memories]
-        SK[/memory skill<br/>save / search / forget / viz / status]
+        SK["/memory skill<br/>save / search / forget / viz / status"]
     end
 
     subgraph Nexus
