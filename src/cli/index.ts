@@ -18,6 +18,7 @@ import {
 import { embed, searchSimilar, rebuildIndex, memoryEmbedText } from '../embeddings.js';
 import { migrate } from '../migrate.js';
 import { generateCanvas } from '../canvas.js';
+import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -312,6 +313,72 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+    });
+
+  program
+    .command('episode add <summary>')
+    .description('Record a work episode')
+    .requiredOption('--title <title>', 'Short title for the episode')
+    .option('--project <project>', 'Project name')
+    .option('--tags <tags>', 'Comma-separated tags')
+    .option('--memories <ids>', 'Comma-separated memory IDs referenced')
+    .action(async (summary, opts) => {
+      const ep = await saveEpisode({
+        title: opts.title,
+        summary,
+        project: opts.project,
+        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : [],
+        memoryIds: opts.memories ? opts.memories.split(',').map((t: string) => t.trim()) : [],
+      });
+      console.log(`Saved episode: ${ep.id}`);
+    });
+
+  program
+    .command('episode list')
+    .description('List recent episodes')
+    .option('--project <project>', 'Filter by project')
+    .option('--tags <tags>', 'Filter by tags (comma-separated)')
+    .option('-n, --limit <n>', 'Max results', '10')
+    .option('--month <ym>', 'Filter to month, e.g. 2026-06')
+    .option('-v, --verbose', 'Show full summaries')
+    .action(async (opts) => {
+      const episodes = await listEpisodes({
+        project: opts.project,
+        tags: opts.tags ? opts.tags.split(',').map((t: string) => t.trim()) : undefined,
+        limit: parseInt(opts.limit),
+        yearMonth: opts.month,
+      });
+      if (episodes.length === 0) {
+        console.log('No episodes found.');
+        return;
+      }
+      console.log(`${episodes.length} episodes:`);
+      for (const e of episodes) {
+        if (opts.verbose) {
+          console.log(`\n## ${e.id}`);
+          console.log(`Title: ${e.title} | Date: ${e.created}${e.project ? ` | Project: ${e.project}` : ''}`);
+          console.log(`Tags: ${e.tags.join(', ') || 'none'}`);
+          console.log(`\n${e.summary}`);
+        } else {
+          console.log(`  ${e.id.padEnd(50)} ${e.created}  ${e.title.slice(0, 60)}`);
+        }
+      }
+    });
+
+  program
+    .command('episode get <id>')
+    .description('Fetch an episode by ID')
+    .action(async (id) => {
+      const ep = await getEpisode(id);
+      if (!ep) {
+        console.error(`Episode not found: ${id}`);
+        process.exit(1);
+      }
+      console.log(`\n## ${ep.id}`);
+      console.log(`Title: ${ep.title} | Date: ${ep.created}${ep.project ? ` | Project: ${ep.project}` : ''}`);
+      console.log(`Tags: ${ep.tags.join(', ') || 'none'}`);
+      if (ep.memoryIds.length) console.log(`Memories: ${ep.memoryIds.join(', ')}`);
+      console.log(`\n${ep.summary}`);
     });
 
   program.parseAsync(process.argv).catch((err) => {

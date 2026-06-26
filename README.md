@@ -206,6 +206,22 @@ nexus edit pref-concise-responses    # opens $EDITOR
 nexus delete pref-concise-responses
 ```
 
+### Episodes
+
+Episodes are temporal snapshots of work sessions — what happened, when, and which memories were touched. They live at `episodes/YYYY-MM/ep-id.md` and are not subject to decay.
+
+```sh
+nexus episode add "Implemented LanceDB vector store and Obsidian Canvas" \
+  --title "Nexus Phase 2 impl" \
+  --project nexus \
+  --tags "implementation,vectors"
+
+nexus episode list                    # recent episodes, newest first
+nexus episode list --project nexus    # filter by project
+nexus episode list --month 2026-06    # filter to a month
+nexus episode get ep-2026-06-nexus-phase-2-impl   # full detail
+```
+
 ### Maintenance
 
 ```sh
@@ -231,6 +247,8 @@ Available to Claude Code (and any MCP client) once registered:
 | `get_memory` | Fetch a memory by ID |
 | `list_memories` | List all memories with optional filters |
 | `delete_memory` | Remove a memory by ID |
+| `save_episode` | Record a work episode with title, summary, project, tags, and linked memory IDs |
+| `list_episodes` | List recent episodes, optionally filtered by project, tags, or month |
 
 ---
 
