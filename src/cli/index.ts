@@ -19,6 +19,7 @@ import { embed, searchSimilar, rebuildIndex, memoryEmbedText } from '../embeddin
 import { migrate } from '../migrate.js';
 import { generateCanvas } from '../canvas.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
+import { reflect } from '../reflect.js';
 
 function printMemory(m: any, verbose = false) {
   if (verbose) {
@@ -313,6 +314,20 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+    });
+
+  program
+    .command('reflect')
+    .description('Consolidate memories via Claude — merge duplicates, prune stale, improve clarity')
+    .option('--dry-run', 'Preview changes without applying')
+    .option('-t, --type <type>', 'Only reflect on a specific memory type')
+    .option('-v, --verbose', 'Show Claude\'s raw response')
+    .action(async (opts) => {
+      await reflect({
+        dryRun: opts.dryRun,
+        type: opts.type,
+        verbose: opts.verbose,
+      });
     });
 
   program
