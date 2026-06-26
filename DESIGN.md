@@ -1,167 +1,202 @@
 # Claude Memory System — Design Document
 
-> Living document — updated after each design question.
+> Living document. Phase 1 complete — ready for Phase 2 implementation.
 
 ---
 
 ## 1. Purpose
 
-**Decision:** A persistent, tiered memory layer for Claude Code that makes every new session feel like a continuation of ongoing work — not a cold start. Claude progressively learns how Jon works, what's true about each project, and what happened recently, then retrieves and injects the right context automatically.
-
-**Rationale:** Claude is stateless by default. Without memory, every session requires re-establishing preferences, project context, and prior decisions. The goal is a collaborator that accumulates understanding over time — so corrections don't need to be repeated, project architecture is recalled without re-reading code, and personal working style is honored automatically.
+**Decision:** A persistent, tiered memory layer that extends the existing Nexus TypeScript MCP server so every Claude Code session feels like a continuation of ongoing work — not a cold start. Claude learns how Jon works, what's true about each project, and what happened recently, then retrieves and injects that context automatically — both at session start (via hooks) and mid-conversation (via MCP tools).
 
 **Success metric:** Jon does not repeat himself. A session started Monday feels continuous with one from the previous week.
 
 ---
 
-## 2. API Surface
+## 2. Architecture
 
-**Decision:** Four thin CLI scripts as the boundary between Claude Code hooks and the vector store:
+This is an evolution of the existing Nexus vault — not a rewrite. The vault logic, MCP wiring, markdown source of truth, and `all-MiniLM-L6-v2` embeddings are retained and extended.
 
-| Script | Direction | Purpose |
-|---|---|---|
-| `memory_search.py <query>` | Claude → store | Semantic retrieval at session start / mid-turn |
-| `memory_write.py <text> --tier global\|project\|session` | Claude → store | Save a memory (auto or confirmed) |
-| `memory_prune.py` | store → store | Background aging, conflict detection |
-| `memory_viz.py` | store → browser | Launch ChromaViz 3D embedding explorer |
+```mermaid
+flowchart TD
+    subgraph Claude Code Session
+        H1[UserPromptSubmit hook\ninjects top-N memories into context]
+        H2[Stop hook\nextracts + saves memories]
+        SK[/memory skill\nsave / search / forget / viz / status]
+    end
 
-Plus a `/memory` Claude Code skill for explicit `save`, `search`, `forget`, `viz`, `status` commands.
+    subgraph Nexus
+        CLI[CLI entry points\nnexus search / write / prune / viz / status]
+        MCP[MCP Server\nmid-conversation proactive recall]
+        VAULT[Vault Layer\ntier resolution + aging]
+        EMB[Embeddings\n@xenova/transformers\nall-MiniLM-L6-v2]
+    end
 
-Hooks (`UserPromptSubmit`, `Stop`) call these scripts via shell.
+    subgraph Storage
+        MD[Markdown files\nsource of truth\n~/obsidian/nexus]
+        VEC[(Vector Store\nLanceDB or ChromaDB)]
+    end
 
-**Rationale:** Thin CLI boundary keeps the system fast, debuggable, and portable.
+    VIZ[Visualization\nbrowser]
+
+    H1 -->|2s timeout, fail silent| CLI
+    H2 -->|report on failure| CLI
+    SK --> CLI
+    Claude -->|mid-conversation tool call| MCP
+
+    CLI --> VAULT
+    MCP --> VAULT
+    VAULT --> MD
+    VAULT --> EMB
+    EMB --> VEC
+    VEC --> VIZ
+```
+
+**Tier override rule:** project > global. More specific always wins on conflict.
+**Speed contract:** CLI calls must return in < 2s or be killed.
+**Escape hatch:** `CLAUDE_MEMORY=off` disables all hooks without touching settings.json.
 
 ---
 
 ## 3. Data Model
 
-**Decision:** ChromaDB embedded as source of truth. No markdown mirror. Visualization via `chromaviz` (`visualize_collection(collection)` opens a 3D tSNE browser view locally).
+The existing Nexus frontmatter schema is extended with five new fields: `tier`, `project`, `last_accessed`, `access_count`, `confidence`.
 
-### Collections
+### Markdown frontmatter (source of truth)
 
-| Collection | Scope | Retention |
-|---|---|---|
-| `global` | User-level — preferences, patterns, style | Permanent (aging only) |
-| `project_{name}` | Per-repo — decisions, context, goals | Permanent (aging only) |
-| `session_{id}` | Current conversation | Ephemeral — promoted or discarded at session end |
-
-### Memory Record Schema
-
-```json
-{
-  "id": "uuid",
-  "content": "plain text memory",
-  "embedding": ["vector via sentence-transformers"],
-  "metadata": {
-    "tier": "global | project | session",
-    "type": "preference | pattern | context | style",
-    "project": "repo name (project tier only)",
-    "created_at": "ISO8601",
-    "last_accessed": "ISO8601",
-    "access_count": 0,
-    "confidence": 0.0,
-    "tags": "comma,separated"
-  }
-}
+```yaml
+---
+id: pref-prefer-vitest-over-jest
+type: preference          # preference | pattern | context | style
+tier: global              # NEW: global | project | session
+project: ""               # NEW: repo name when tier = project
+tags: [testing, vitest]
+created: 2026-06-25
+last_accessed: 2026-06-25 # NEW
+access_count: 0           # NEW
+confidence: 0.9           # NEW: 0.0–1.0 — below 0.5 prompts for confirmation
+weight: 0.8               # existing
+---
+Memory content here.
 ```
 
-### Conflict Resolution
-When two memories contradict: **more specific tier wins** (project > global). Within the same tier: **higher `access_count` × recency score wins**. Conflicts flagged during prune are surfaced to Claude for resolution, not silently dropped.
+### Tiers
 
-### Visualization
-`chromaviz` (https://github.com/mtybadger/chromaviz) — `pip install chromaviz`. One-liner: `visualize_collection(collection)` launches an interactive 3D tSNE view in the browser. No separate server required.
+| Tier | Scope | Location | Retention |
+|---|---|---|---|
+| `global` | Preferences, patterns, style | `~/obsidian/nexus/global/` | Permanent (aging only) |
+| `project` | Per-repo decisions, context, goals | `~/obsidian/nexus/projects/{name}/` | Permanent (aging only) |
+| `session` | Current conversation | In-memory only | Promoted or discarded at session end |
+
+### Conflict resolution
+project > global. Within the same tier: `access_count × recency_weight` wins. Conflicts are surfaced to Claude during prune — not silently dropped.
 
 ```mermaid
 erDiagram
-    MEMORY_RECORD {
+    MEMORY {
         string id PK
         string content
-        string tier
         string type
+        string tier
         string project
-        string created_at
+        string created
         string last_accessed
         int access_count
         float confidence
+        float weight
         string tags
     }
-    GLOBAL_COLLECTION ||--o{ MEMORY_RECORD : contains
-    PROJECT_COLLECTION ||--o{ MEMORY_RECORD : contains
-    SESSION_COLLECTION ||--o{ MEMORY_RECORD : contains
+    GLOBAL ||--o{ MEMORY : contains
+    PROJECT ||--o{ MEMORY : contains
+    SESSION ||--o{ MEMORY : contains
+    PROJECT }|--|| REPO : scoped_to
 ```
 
-**Rationale:** ChromaDB embedded means zero server overhead. ChromaViz solves visualization without any custom build. Session memories are ephemeral — only promoted or high-confidence records graduate to global/project, preventing noise accumulation.
+---
+
+## 4. API Surface
+
+Two access paths into the same vault layer:
+
+### CLI (hooks + /memory skill)
+
+| Command | Purpose |
+|---|---|
+| `nexus search <query> [--tier] [--project]` | Semantic search, returns formatted context block |
+| `nexus write <text> --tier --type [--project] [--confidence]` | Embed + upsert |
+| `nexus prune` | Age scoring, conflict detection, cleanup |
+| `nexus viz` | Launch vector visualization |
+| `nexus status` | Print counts, latency, last prune |
+
+### MCP tools (mid-conversation proactive recall)
+
+Existing tools retained: `save_memory`, `search_memories`, `get_memory`, `list_memories`, `delete_memory`, `similar_memories`.
+
+New tools added: `promote_session_memory` (session → global/project), `memory_status`.
 
 ---
 
-## 4. Auth & Access Control
+## 5. Vector Store
 
-**Decision:** Single-user, single-machine. No auth layer. The store lives at `~/.claude/memory/` — owned by the local user, readable only by local processes. Portability is automatic: `~/.claude/` is already synced (dotfiles, iCloud, or equivalent), so the memory store travels with the machine setup.
+**Open decision — two options:**
 
-**Rationale:** Adding auth to a local embedded store would be pure overhead. OS filesystem permissions are sufficient. Cross-machine sync is out of scope — handled by whatever dotfile strategy is already in place.
-
----
-
-## 5. Dependencies
-
-**Decision:**
-
-| Package | Purpose | Notes |
+| | LanceDB | ChromaDB |
 |---|---|---|
-| `chromadb` | Embedded vector store (sqlite-backed, zero server) | latest stable |
-| `sentence-transformers` | Local embeddings — model: `all-MiniLM-L6-v2` | 22MB, ~5ms/query |
-| `chromaviz` | 3D tSNE visualization via browser | latest stable |
-| `click` | CLI arg parsing | latest stable |
+| Mode | Embedded, in-process | Python server required |
+| TypeScript | Native client | JS client only |
+| Server dep | None | `pip install chromadb` + running process |
+| Visualization | LanceDB Explorer | ChromaViz (`pip install chromaviz`) |
+| Scale | 100k+ vectors | 100k+ vectors |
 
-**Embedding model:** `all-MiniLM-L6-v2` — fast and small. Speed is the primary constraint: the system must feel non-existent at session start. `all-mpnet-base-v2` (3× larger, 2× slower) is explicitly rejected.
-
-**Runtime:** Python venv isolated at `~/.claude/memory/.venv`. Scripts invoked via absolute venv path. No global Python pollution.
-
-**Rationale:** Every dependency chosen for invisibility. If any script adds perceptible latency to the prompt loop, it gets cut or made async.
+**Leaning toward LanceDB** — no server, no Python dep, TypeScript-native. ChromaViz is compelling but a running Python server is a meaningful operational dep for a personal local tool.
 
 ---
 
-## 6. Error Handling
+## 6. Dependencies
 
-**Decision:** Fail silent on read, report on write failure, never block the chat.
+| Package | Purpose | Status |
+|---|---|---|
+| `@xenova/transformers` | Embeddings — `all-MiniLM-L6-v2` | Existing |
+| `@modelcontextprotocol/sdk` | MCP server | Existing |
+| `gray-matter` | Markdown frontmatter | Existing |
+| `vectordb` (LanceDB) or `chromadb` | Vector store | To add |
+| `commander` | CLI arg parsing | To add |
+
+Minimal additions. All existing deps retained.
+
+---
+
+## 7. Error Handling
 
 | Failure | Behavior |
 |---|---|
-| `memory_search.py` crashes | Inject nothing, continue silently |
-| `memory_write.py` fails | Report inline to Claude (surfaced in response), log to `~/.claude/memory/errors.log` |
-| `memory_prune.py` fails | Log only, skip silently |
-| Any script exceeds 2s | Hard kill, continue — prompt never waits |
-| Venv / store missing | Self-heal on next session start, not mid-prompt |
-
-**Rationale:** The memory layer is an enhancement, not load-bearing. Claude must always work without it. Write failures are worth knowing about (a memory may have been lost), but they don't warrant stopping the conversation. Read failures are invisible by design — stale or missing context is preferable to a blocked prompt.
+| `nexus search` crashes | Inject nothing, continue silently |
+| `nexus write` fails | Report inline to Claude + log to `~/.nexus/errors.log` |
+| `nexus prune` fails | Log only, skip silently |
+| CLI exceeds 2s | Hard kill — prompt never waits |
+| MCP tool fails | Return error content block, do not throw |
 
 ---
 
-## 7. Testing Strategy
-
-**Decision:** Three layers, no coverage bar.
+## 8. Testing Strategy
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Each Python script in isolation | Fixed vector mocks (no model load), instant, offline |
-| Integration | Hook-to-store round trip | Real temp ChromaDB instance, no mocks |
-| Behavioral | Hooks don't break Claude | `claude -p "hello"` with hooks active, must exit clean in <3s |
+| Unit | Vault functions in isolation | Fixed vector mocks, no model load |
+| Integration | CLI round trip | Real temp vault + vector store |
+| Behavioral | Hooks don't slow Claude | `claude -p "hello"` with hooks active, exits clean in <3s |
 
-**Rationale:** This is a local enhancement tool, not a production service. Correctness at the boundaries matters; line coverage does not. The behavioral test is the most important — it catches latency regressions and crashes before they pollute real sessions.
+No coverage bar. Behavioral test is the regression guard.
 
 ---
 
-## 8. Observability
-
-**Decision:** Minimal local surface only. A supercharger, not a giant wing.
+## 9. Observability
 
 | Signal | Where |
 |---|---|
-| Write failures, timeouts, crashes | `~/.claude/memory/errors.log` (append-only, rotated at 1MB) |
-| Counts, latency, prune timestamps | `~/.claude/memory/stats.json` (updated each write/search) |
-| Human-readable status | `/memory status` — reads stats.json, prints one block |
+| Write failures, timeouts | `~/.nexus/errors.log` (rotated at 1MB) |
+| Counts, latency, last prune | `~/.nexus/stats.json` |
+| Human-readable | `nexus status` or `/memory status` |
 
-**`/memory status` output:**
 ```
 global: 47 memories  last pruned: 2 days ago
 project/riskonnect-heatmaps: 12 memories
@@ -169,106 +204,39 @@ avg search latency: 38ms
 errors (last 7d): 0
 ```
 
-No dashboards. No metrics services. The signal that it's working is that sessions feel continuous.
-
-**Rationale:** Every observability surface added is surface to maintain. Two files and one command is the ceiling.
-
 ---
 
-## 9. Deployment
+## 10. Deployment
 
-**Decision:** Everything lives under `~/.claude/`. Delivered by a single idempotent shell script.
+**Installer:** `install-nexus-memory.sh` — idempotent.
 
-### Directory Layout
+### Steps
+1. `cd /path/to/nexus && npm install` (adds vector store + commander)
+2. `npm run build`
+3. Symlink `nexus` CLI to PATH
+4. Write `/memory` skill to `~/.claude/skills/memory.md`
+5. Patch `~/.claude/settings.json` with `UserPromptSubmit` + `Stop` hooks
 
+### Layout after install
 ```
+~/.nexus/
+  errors.log
+  stats.json
+  config.json
+~/obsidian/nexus/           ← existing Obsidian vault
+  global/
+  projects/
+  _index.md
+  _vectors/                 ← LanceDB or ChromaDB data
 ~/.claude/
-  memory/
-    .venv/              ← isolated Python env
-    chroma/             ← ChromaDB data files
-    scripts/            ← memory_search.py, memory_write.py, memory_prune.py, memory_viz.py
-    errors.log
-    stats.json
-  skills/
-    memory.md           ← /memory skill
-  settings.json         ← hooks registered here
+  skills/memory.md
+  settings.json             ← hooks registered
 ```
 
-### Installer
-
-`install-claude-memory.sh` — run once, idempotent (safe to re-run to upgrade or repair):
-
-1. Create directory structure
-2. Create Python venv at `~/.claude/memory/.venv`
-3. `pip install chromadb sentence-transformers chromaviz click`
-4. Drop Python scripts into `~/.claude/memory/scripts/`
-5. Install `/memory` skill to `~/.claude/skills/memory.md`
-6. Patch `~/.claude/settings.json` to register `UserPromptSubmit` and `Stop` hooks
-
-**Model download:** lazy — happens on first `memory_search.py` call, not at install time. Install is fast.
-
-**Rationale:** Single script, single location, no global Python pollution, no services to start. The whole system is a directory you can inspect, copy, or delete.
+**Rollout:** Full mode from day one. `CLAUDE_MEMORY=off` to disable.
 
 ---
 
-## 10. Rollout Plan
+## Open Decisions
 
-**Decision:** Full mode from day one. No staging.
-
-1. Run `install-claude-memory.sh`
-2. Start a Claude Code session — hooks are live immediately
-3. Use `/memory status` after a few sessions to verify memories are accumulating
-4. Use `/memory viz` to inspect the embedding space visually
-
-**Escape hatch:** `CLAUDE_MEMORY=off` disables all hooks without touching `settings.json`.
-
-**Rationale:** This is a personal local tool, not a production service. Staged rollout adds friction with no benefit. If something is wrong, the escape hatch + error log is sufficient to diagnose and recover.
-
----
-
-## Architecture Overview
-
-```mermaid
-flowchart TD
-    subgraph Claude Code Session
-        H1[UserPromptSubmit hook\ninjects top-N memories into context]
-        H2[Stop hook\nextracts + saves memories]
-        SK[/memory skill\nexplicit save / search / forget / viz / status]
-    end
-
-    subgraph Python Scripts - ~/.claude/memory/scripts
-        S[memory_search.py\nembeds query → cosine search]
-        W[memory_write.py\nembeds content → upsert]
-        P[memory_prune.py\nage out + conflict detection]
-        V[memory_viz.py\nvisualize_collection]
-    end
-
-    subgraph ChromaDB Embedded - ~/.claude/memory/chroma
-        G[(global\npreferences · patterns · style)]
-        PR[(project_name\ndecisions · context · goals)]
-        SE[(session_id\nephemeral)]
-    end
-
-    subgraph Observability
-        LOG[errors.log]
-        STATS[stats.json]
-        VIZ[ChromaViz 3D browser]
-    end
-
-    H1 -->|2s timeout, fail silent| S
-    H2 -->|report on failure| W
-    H2 --> P
-    SK --> S & W & P & V
-
-    S --> G & PR & SE
-    W --> G & PR & SE
-    P -->|age · dedupe · conflict| G & PR
-    V --> VIZ
-
-    W -->|on failure| LOG
-    S & W -->|latency · counts| STATS
-```
-
-**Tier override rule:** project > global. More specific always wins on conflict.
-**Speed contract:** every hook script must return in < 2s or be killed. The prompt never waits.
-**Escape hatch:** `CLAUDE_MEMORY=off` disables all hooks instantly.
+- [ ] **Vector store:** LanceDB (embedded, TypeScript-native, no server) vs ChromaDB (Python server, ChromaViz-compatible)
