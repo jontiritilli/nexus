@@ -23,9 +23,9 @@ export const rememberTool = {
         },
         type: {
           type: 'string',
-          enum: ['preference', 'pattern', 'context', 'style'],
+          enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description:
-            'preference = how Jon likes things done; pattern = recurring decisions; context = project/role background; style = communication/coding style.',
+            'preference = how Jon likes things done; pattern = recurring decisions; context = project/role background; style = communication/coding style; decision = one-time architectural or strategic choices with rationale (never ages out).',
         },
         tags: {
           type: 'array',
@@ -47,7 +47,7 @@ export const rememberTool = {
 
   handler: async (args: any) => {
     try {
-      const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style'];
+      const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style', 'decision'];
       if (!validTypes.includes(args.type)) {
         return {
           content: [{ type: 'text', text: `Invalid type "${args.type}". Must be one of: ${validTypes.join(', ')}` }],

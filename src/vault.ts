@@ -3,10 +3,20 @@ import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
-import { upsertEmbedding, removeEmbedding, memoryEmbedText, searchSimilar } from './embeddings.js';
+import {
+  upsertEmbedding,
+  removeEmbedding,
+  memoryEmbedText,
+  searchSimilar,
+} from './embeddings.js';
 import { generateCanvas } from './canvas.js';
 
-export type MemoryType = 'preference' | 'pattern' | 'context' | 'style';
+export type MemoryType =
+  | 'preference'
+  | 'pattern'
+  | 'context'
+  | 'style'
+  | 'decision';
 export type Tier = 'global' | 'project';
 
 export interface Memory {
@@ -28,12 +38,19 @@ export interface VaultConfig {
   vaultPath: string;
 }
 
-const TYPE_DIRS: MemoryType[] = ['preference', 'pattern', 'context', 'style'];
+const TYPE_DIRS: MemoryType[] = [
+  'preference',
+  'pattern',
+  'context',
+  'style',
+  'decision',
+];
 const TYPE_TO_SUBDIR: Record<MemoryType, string> = {
   preference: 'preferences',
   pattern: 'patterns',
   context: 'context',
   style: 'style',
+  decision: 'decisions',
 };
 
 const CONFIG_PATH = join(homedir(), '.nexus', 'config.json');
@@ -69,7 +86,7 @@ function slugify(text: string): string {
 }
 
 function typePrefix(type: MemoryType): string {
-  return { preference: 'pref', pattern: 'pat', context: 'ctx', style: 'style' }[type];
+  return { preference: 'pref', pattern: 'pat', context: 'ctx', style: 'style', decision: 'dec' }[type];
 }
 
 export function generateId(content: string, type: MemoryType): string {
@@ -77,7 +94,12 @@ export function generateId(content: string, type: MemoryType): string {
   return `${typePrefix(type)}-${slugify(words)}`;
 }
 
-function tierDir(vaultPath: string, tier: Tier, project: string, type: MemoryType): string {
+function tierDir(
+  vaultPath: string,
+  tier: Tier,
+  project: string,
+  type: MemoryType,
+): string {
   if (tier === 'project' && project) {
     return join(vaultPath, 'projects', slugify(project), TYPE_TO_SUBDIR[type]);
   }
@@ -86,11 +108,16 @@ function tierDir(vaultPath: string, tier: Tier, project: string, type: MemoryTyp
 
 export async function ensureVaultStructure(vaultPath: string): Promise<void> {
   for (const type of TYPE_DIRS) {
-    await mkdir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]), { recursive: true });
+    await mkdir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]), {
+      recursive: true,
+    });
   }
 }
 
-export async function initVault(): Promise<{ vaultPath: string; created: boolean }> {
+export async function initVault(): Promise<{
+  vaultPath: string;
+  created: boolean;
+}> {
   const config = await loadConfig();
   const vaultPath = config.vaultPath.replace(/^~/, homedir());
   const isNew = !existsSync(vaultPath);
@@ -102,7 +129,13 @@ export async function initVault(): Promise<{ vaultPath: string; created: boolean
   return { vaultPath, created: isNew };
 }
 
-function memoryFilePath(vaultPath: string, type: MemoryType, id: string, tier: Tier = 'global', project = ''): string {
+function memoryFilePath(
+  vaultPath: string,
+  type: MemoryType,
+  id: string,
+  tier: Tier = 'global',
+  project = '',
+): string {
   return join(tierDir(vaultPath, tier, project, type), `${id}.md`);
 }
 
@@ -124,9 +157,12 @@ export async function saveMemory(params: {
   const vaultPath = await getVaultPath();
   const tier = params.tier ?? 'global';
   const project = params.project ?? '';
-  await mkdir(tierDir(vaultPath, tier, project, params.type), { recursive: true });
+  await mkdir(tierDir(vaultPath, tier, project, params.type), {
+    recursive: true,
+  });
 
-  const id = params.id || generateId(params.title || params.content, params.type);
+  const id =
+    params.id || generateId(params.title || params.content, params.type);
   const now = today();
 
   const frontmatter = {
@@ -142,13 +178,24 @@ export async function saveMemory(params: {
     weight: params.weight ?? 0.5,
   };
 
-  const fileContent = matter.stringify('\n' + params.content.trim(), frontmatter);
+  const fileContent = matter.stringify(
+    '\n' + params.content.trim(),
+    frontmatter,
+  );
   const filePath = memoryFilePath(vaultPath, params.type, id, tier, project);
   await writeFile(filePath, fileContent, 'utf-8');
   updateCanvas(vaultPath).catch(() => {});
 
-  const memory: Memory = { ...frontmatter, content: params.content.trim(), filePath };
-  upsertEmbedding(vaultPath, id, memoryEmbedText(memory), { type: memory.type, tier: memory.tier, project: memory.project }).catch(() => {});
+  const memory: Memory = {
+    ...frontmatter,
+    content: params.content.trim(),
+    filePath,
+  };
+  upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
+    type: memory.type,
+    tier: memory.tier,
+    project: memory.project,
+  }).catch(() => {});
   return memory;
 }
 
@@ -158,7 +205,11 @@ async function touchMemory(m: Memory): Promise<void> {
     const parsed = matter(raw);
     parsed.data.last_accessed = today();
     parsed.data.access_count = (parsed.data.access_count ?? 0) + 1;
-    await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+    await writeFile(
+      m.filePath,
+      matter.stringify(parsed.content, parsed.data),
+      'utf-8',
+    );
   } catch {
     // non-fatal
   }
@@ -167,7 +218,7 @@ async function touchMemory(m: Memory): Promise<void> {
 export async function getMemory(id: string): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
   const all = await readAllMemories(vaultPath);
-  const m = all.find(m => m.id === id) ?? null;
+  const m = all.find((m) => m.id === id) ?? null;
   if (m) touchMemory(m).catch(() => {});
   return m;
 }
@@ -185,7 +236,11 @@ export async function deleteMemory(id: string): Promise<boolean> {
 async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   const memories: Memory[] = [];
 
-  async function scanDir(dir: string, defaultTier: Tier, defaultProject: string) {
+  async function scanDir(
+    dir: string,
+    defaultTier: Tier,
+    defaultProject: string,
+  ) {
     try {
       const files = await readdir(dir);
       for (const file of files) {
@@ -219,7 +274,11 @@ async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   }
 
   for (const type of TYPE_DIRS) {
-    await scanDir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]), 'global', '');
+    await scanDir(
+      join(vaultPath, 'global', TYPE_TO_SUBDIR[type]),
+      'global',
+      '',
+    );
   }
 
   try {
@@ -227,7 +286,11 @@ async function readAllMemories(vaultPath: string): Promise<Memory[]> {
     const projects = await readdir(projectsDir);
     for (const proj of projects) {
       for (const type of TYPE_DIRS) {
-        await scanDir(join(projectsDir, proj, TYPE_TO_SUBDIR[type]), 'project', proj);
+        await scanDir(
+          join(projectsDir, proj, TYPE_TO_SUBDIR[type]),
+          'project',
+          proj,
+        );
       }
     }
   } catch {
@@ -246,11 +309,14 @@ export async function listMemories(filter?: {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
-  if (filter?.type) memories = memories.filter(m => m.type === filter.type);
-  if (filter?.tier) memories = memories.filter(m => m.tier === filter.tier);
-  if (filter?.project) memories = memories.filter(m => m.project === filter.project);
+  if (filter?.type) memories = memories.filter((m) => m.type === filter.type);
+  if (filter?.tier) memories = memories.filter((m) => m.tier === filter.tier);
+  if (filter?.project)
+    memories = memories.filter((m) => m.project === filter.project);
   if (filter?.tags?.length) {
-    memories = memories.filter(m => filter.tags!.some(tag => m.tags.includes(tag)));
+    memories = memories.filter((m) =>
+      filter.tags!.some((tag) => m.tags.includes(tag)),
+    );
   }
 
   return memories.sort((a, b) => b.weight - a.weight);
@@ -258,33 +324,36 @@ export async function listMemories(filter?: {
 
 export async function searchMemories(
   query: string,
-  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number }
+  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number },
 ): Promise<Array<Memory & { score: number }>> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
-  if (opts?.type) memories = memories.filter(m => m.type === opts.type);
-  if (opts?.tier) memories = memories.filter(m => m.tier === opts.tier);
-  if (opts?.project) memories = memories.filter(m => m.project === opts.project);
+  if (opts?.type) memories = memories.filter((m) => m.type === opts.type);
+  if (opts?.tier) memories = memories.filter((m) => m.tier === opts.tier);
+  if (opts?.project)
+    memories = memories.filter((m) => m.project === opts.project);
 
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
 
-  const scored = memories.map(m => {
-    const haystack = [m.id, m.content, m.tags.join(' '), m.type].join(' ').toLowerCase();
+  const scored = memories.map((m) => {
+    const haystack = [m.id, m.content, m.tags.join(' '), m.type]
+      .join(' ')
+      .toLowerCase();
     let score = 0;
     for (const term of terms) {
       const count = (haystack.match(new RegExp(term, 'g')) || []).length;
       score += count;
       if (m.id.includes(term)) score += 2;
-      if (m.tags.some(t => t.toLowerCase().includes(term))) score += 3;
+      if (m.tags.some((t) => t.toLowerCase().includes(term))) score += 3;
     }
     score *= (0.5 + m.weight) * (tierBoost[m.tier] ?? 1);
     return { ...m, score };
   });
 
   const results = scored
-    .filter(m => m.score > 0)
+    .filter((m) => m.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, opts?.limit ?? 5);
 
@@ -314,8 +383,8 @@ export async function pruneMemories(opts?: {
   }
   for (const group of byId.values()) {
     if (group.length > 1) {
-      const g = group.find(m => m.tier === 'global');
-      const p = group.find(m => m.tier === 'project');
+      const g = group.find((m) => m.tier === 'global');
+      const p = group.find((m) => m.tier === 'project');
       if (g && p) conflicts.push([g.id, p.id]);
     }
   }
@@ -323,8 +392,14 @@ export async function pruneMemories(opts?: {
   // Age out: unused, old, low weight
   for (const m of memories) {
     const lastDate = m.last_accessed || m.created;
-    const ageDays = lastDate ? (now - new Date(lastDate).getTime()) / 86400000 : Infinity;
-    if (ageDays > maxAgeDays && m.access_count <= minAccessCount && m.weight < 0.4) {
+    const ageDays = lastDate
+      ? (now - new Date(lastDate).getTime()) / 86400000
+      : Infinity;
+    if (
+      ageDays > maxAgeDays &&
+      m.access_count <= minAccessCount &&
+      m.weight < 0.4
+    ) {
       removed.push(m.id);
       if (!opts?.dryRun) {
         await unlink(m.filePath).catch(() => {});
@@ -333,11 +408,13 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  if (!opts?.dryRun && removed.length > 0) updateCanvas(vaultPath).catch(() => {});
+  if (!opts?.dryRun && removed.length > 0)
+    updateCanvas(vaultPath).catch(() => {});
   return { removed, conflicts };
 }
 
 function updateCanvas(_vaultPath: string): Promise<void> {
-  return generateCanvas().then(() => {}).catch(() => {});
+  return generateCanvas()
+    .then(() => {})
+    .catch(() => {});
 }
-

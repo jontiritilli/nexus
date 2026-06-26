@@ -15,7 +15,7 @@ export const similarTool = {
         },
         type: {
           type: 'string',
-          enum: ['preference', 'pattern', 'context', 'style'],
+          enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Optionally filter to a specific memory type.',
         },
         limit: {
@@ -30,7 +30,7 @@ export const similarTool = {
   handler: async (args: any) => {
     try {
       const vaultPath = await getVaultPath();
-      const limit = args.limit ?? 5;
+      const limit = Math.max(1, Math.min(Number(args.limit ?? 5), 25));
 
       const [memories, queryVec] = await Promise.all([
         listMemories({ type: args.type as MemoryType | undefined }),
@@ -53,7 +53,7 @@ export const similarTool = {
         };
       }
 
-      const memMap = new Map(memories.map(m => [m.id, m]));
+      const memMap = new Map(memories.map((m) => [m.id, m]));
       const scored = hits
         .map(({ id, score }) => {
           const m = memMap.get(id);
@@ -62,8 +62,8 @@ export const similarTool = {
         .filter(Boolean) as Array<any>;
 
       const lines = scored.map(
-        m =>
-          `### ${m.id} (${m.type}, score: ${m.score.toFixed(3)})\nTags: ${m.tags.join(', ') || 'none'}\n\n${m.content}`
+        (m) =>
+          `### ${m.id} (${m.type}, score: ${m.score.toFixed(3)})\nTags: ${m.tags.join(', ') || 'none'}\n\n${m.content}`,
       );
 
       return {
@@ -76,7 +76,9 @@ export const similarTool = {
       };
     } catch (err: any) {
       return {
-        content: [{ type: 'text', text: `Error in similar_memories: ${err.message}` }],
+        content: [
+          { type: 'text', text: `Error in similar_memories: ${err.message}` },
+        ],
         isError: true,
       };
     }

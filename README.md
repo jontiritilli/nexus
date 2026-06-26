@@ -118,15 +118,17 @@ Memories are organized into two tiers. Global memories apply everywhere; project
 │   ├── preferences/
 │   ├── patterns/
 │   ├── context/
-│   └── style/
+│   ├── style/
+│   └── decisions/
 ├── projects/
 │   └── {repo-slug}/
 │       ├── preferences/
 │       ├── patterns/
 │       ├── context/
-│       └── style/
-├── _index.md          # auto-generated, Obsidian-readable
-└── _embeddings.json   # semantic vector index
+│       ├── style/
+│       └── decisions/
+├── Claude Brain.canvas  # auto-generated Obsidian canvas
+└── _lancedb/            # LanceDB vector index (binary, not human-edited)
 ```
 
 Each memory is a plain Markdown file:
@@ -158,6 +160,7 @@ Prefers concise responses with no trailing summaries.
 | `pattern` | Recurring decisions, validated approaches |
 | `context` | Role, project background, goals, external references |
 | `style` | Communication or coding style notes |
+| `decision` | One-time architectural or strategic choices with rationale — never ages out |
 
 ---
 

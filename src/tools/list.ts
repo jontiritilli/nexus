@@ -9,7 +9,7 @@ export const listTool = {
       properties: {
         type: {
           type: 'string',
-          enum: ['preference', 'pattern', 'context', 'style'],
+          enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Filter by memory type.',
         },
         tags: {

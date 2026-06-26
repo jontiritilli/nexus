@@ -14,7 +14,7 @@ export const recallTool = {
         },
         type: {
           type: 'string',
-          enum: ['preference', 'pattern', 'context', 'style'],
+          enum: ['preference', 'pattern', 'context', 'style', 'decision'],
           description: 'Optionally filter to a specific memory type.',
         },
         limit: {
