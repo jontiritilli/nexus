@@ -22,7 +22,7 @@ flowchart LR
 
     subgraph Storage
         MD[Markdown files\n~/obsidian/nexus]
-        IDX[_embeddings.json\nvector index]
+        VEC[(LanceDB\nvector index)]
     end
 
     VIZ[Obsidian\ngraph + editor]
@@ -34,7 +34,7 @@ flowchart LR
     MCP --> VAULT
     VAULT --> MD
     VAULT --> EMB
-    EMB --> IDX
+    EMB --> VEC
     MD --> VIZ
 ```
 
@@ -42,7 +42,33 @@ flowchart LR
 
 ---
 
+## Requirements
+
+| Requirement | Version | Notes |
+|---|---|---|
+| **Node.js** | >= 18.0.0 | Required. Install via [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm) |
+| **pnpm** | any | Preferred. `npm install -g pnpm`. npm/yarn also work. |
+| **Claude Code** | any | For MCP registration. `npm install -g @anthropic-ai/claude-code` |
+| **Obsidian** | any | Optional — for Canvas visualization |
+| **Python** | — | **Not required.** `@xenova/transformers` runs entirely in Node via ONNX. |
+
+LanceDB ships with prebuilt native binaries for macOS (arm64 + x86_64), Linux (x86_64), and Windows. No native compilation needed on supported platforms.
+
+---
+
 ## Installation
+
+This is a **private repository**. You need SSH access to `github.com:jontiritilli` before cloning.
+
+Verify SSH access first:
+
+```sh
+ssh -T git@github.com   # should print: Hi jontiritilli! You've successfully authenticated...
+```
+
+If that fails, [add your SSH key to GitHub](https://docs.github.com/en/authentication/connecting-to-your-account-with-ssh/adding-a-new-ssh-key-to-your-github-account) first.
+
+### Clone and build
 
 ```sh
 git clone git@github.com:jontiritilli/nexus.git
@@ -50,6 +76,13 @@ cd nexus
 pnpm install
 pnpm build
 pnpm link --global        # puts `nexus` on PATH
+```
+
+Verify the install:
+
+```sh
+nexus --version   # 1.0.0
+which nexus       # should point to your global pnpm bin
 ```
 
 ### Initialize the vault
