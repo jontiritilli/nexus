@@ -49,7 +49,7 @@ export async function saveEpisode(params: {
   await mkdir(dir, { recursive: true });
 
   const id = params.id || generateEpisodeId(params.title);
-  const now = new Date().toISOString().split('T')[0];
+  const now = new Date().toISOString();
 
   const frontmatter = {
     id,
