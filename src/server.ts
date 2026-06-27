@@ -8,10 +8,11 @@ import { getTool } from './tools/get.js';
 import { listTool } from './tools/list.js';
 import { forgetTool } from './tools/forget.js';
 import { similarTool } from './tools/similar.js';
+import { feedbackTool } from './tools/feedback.js';
 import { episodeSaveTool } from './tools/episode-save.js';
 import { episodeListTool } from './tools/episode-list.js';
 
-const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, similarTool, episodeSaveTool, episodeListTool];
+const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, similarTool, feedbackTool, episodeSaveTool, episodeListTool];
 
 export async function startMcpServer(): Promise<void> {
   const server = new Server(
