@@ -27,6 +27,7 @@ export interface Memory {
   tags: string[];
   created: string;
   last_accessed: string;
+  last_decayed: string;
   access_count: number;
   confidence: number;
   weight: number;
@@ -172,6 +173,7 @@ export async function saveMemory(params: {
     tags: params.tags || [],
     created: ts,
     last_accessed: ts,
+    last_decayed: ts,
     access_count: 0,
     confidence: params.confidence ?? 1.0,
     weight: params.weight ?? 0.5,
@@ -200,12 +202,39 @@ export async function saveMemory(params: {
   return memory;
 }
 
-async function touchMemory(m: Memory): Promise<void> {
+// Auto-reinforcement constants
+// Boost weight when a memory resurfaces after a significant idle gap AND has
+// an established access history. The history floor filters vacation-return noise:
+// a memory that's only been seen twice shouldn't self-reinforce just because
+// time passed. The cap prevents pinning at max weight indefinitely.
+const REINFORCE_BOOST = 0.01;
+const REINFORCE_GAP_HOURS = 48;   // must have been idle for 2+ days
+const REINFORCE_MIN_ACCESSES = 5; // must have an established access history
+const REINFORCE_WEIGHT_CAP = 0.85;
+
+export async function touchMemory(m: Memory): Promise<void> {
   try {
     const raw = await readFile(m.filePath, 'utf-8');
     const parsed = matter(raw);
+    const prevAccessed = parsed.data.last_accessed as string | undefined;
+    const prevCount = (parsed.data.access_count ?? 0) as number;
+
     parsed.data.last_accessed = now();
-    parsed.data.access_count = (parsed.data.access_count ?? 0) + 1;
+    parsed.data.access_count = prevCount + 1;
+
+    // Decisions are permanent — exempt from reinforcement (and decay).
+    if (m.type !== 'decision') {
+      const hoursSinceLast = prevAccessed
+        ? (Date.now() - new Date(prevAccessed).getTime()) / 3600000
+        : Infinity;
+      if (hoursSinceLast > REINFORCE_GAP_HOURS && prevCount >= REINFORCE_MIN_ACCESSES) {
+        parsed.data.weight = Math.min(
+          REINFORCE_WEIGHT_CAP,
+          Math.round(((parsed.data.weight ?? 0.5) + REINFORCE_BOOST) * 10000) / 10000,
+        );
+      }
+    }
+
     await writeFile(
       m.filePath,
       matter.stringify(parsed.content, parsed.data),
@@ -227,6 +256,7 @@ export function parseMemoryFile(filePath: string, raw: string, fallbackId?: stri
     tags: d.tags || [],
     created: d.created || '',
     last_accessed: d.last_accessed || d.created || '',
+    last_decayed: d.last_decayed || d.created || '',
     access_count: d.access_count ?? 0,
     confidence: d.confidence ?? 1.0,
     weight: d.weight ?? 0.5,
@@ -516,3 +546,64 @@ async function updateWikilinks(vaultPath: string, saved: Memory): Promise<void> 
   }
 }
 
+export type FeedbackOutcome = 'helpful' | 'wrong' | 'stale';
+
+export async function applyFeedback(id: string, outcome: FeedbackOutcome): Promise<Memory | null> {
+  const m = await getMemory(id);
+  if (!m) return null;
+
+  const raw = await readFile(m.filePath, 'utf-8');
+  const parsed = matter(raw);
+
+  if (outcome === 'helpful') {
+    parsed.data.weight = Math.min(1.0, (parsed.data.weight ?? 0.5) + 0.05);
+  } else if (outcome === 'wrong') {
+    parsed.data.confidence = Math.max(0, (parsed.data.confidence ?? 1.0) - 0.2);
+    parsed.data.weight = Math.max(0.1, (parsed.data.weight ?? 0.5) - 0.1);
+  } else if (outcome === 'stale') {
+    parsed.data.confidence = Math.max(0, (parsed.data.confidence ?? 1.0) - 0.3);
+  }
+
+  await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+  invalidateCache();
+  return parseMemoryFile(m.filePath, matter.stringify(parsed.content, parsed.data), id);
+}
+
+const DECAY_RATE = 0.995; // per day; weight-0.5 hits prune floor (~0.4) in ~45 days of no access
+const MIN_DECAY_INTERVAL_HOURS = 20; // skip if decayed less than this many hours ago
+
+export async function decayAllMemories(opts?: { dryRun?: boolean }): Promise<{ decayed: number; skipped: number }> {
+  const vaultPath = await getVaultPath();
+  const memories = await readAllMemories(vaultPath);
+  const nowMs = Date.now();
+  let decayed = 0;
+  let skipped = 0;
+
+  for (const m of memories) {
+    if (m.type === 'decision') { skipped++; continue; }
+
+    const lastDecayed = m.last_decayed ? new Date(m.last_decayed).getTime() : new Date(m.created).getTime();
+    const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
+    if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) { skipped++; continue; }
+
+    const daysSinceDecay = hoursSinceDecay / 24;
+    const newWeight = Math.max(0.1, m.weight * Math.pow(DECAY_RATE, daysSinceDecay));
+
+    if (!opts?.dryRun) {
+      try {
+        const raw = await readFile(m.filePath, 'utf-8');
+        const parsed = matter(raw);
+        parsed.data.weight = Math.round(newWeight * 10000) / 10000;
+        parsed.data.last_decayed = new Date(nowMs).toISOString();
+        await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+      } catch {
+        skipped++;
+        continue;
+      }
+    }
+    decayed++;
+  }
+
+  if (!opts?.dryRun && decayed > 0) invalidateCache();
+  return { decayed, skipped };
+}

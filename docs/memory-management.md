@@ -1,0 +1,107 @@
+# Memory Management
+
+## Weight lifecycle
+
+Weight is a float between 0.0 and 1.0. It controls how strongly a memory surfaces in search results and whether it auto-injects into every session.
+
+### 1. Initial weight
+
+Set at save time. Default is `0.5`.
+
+```sh
+nexus add "Always use integration tests" --type pattern --weight 0.9   # nearly permanent
+nexus add "Considering switching to Bun" --type context --weight 0.3   # tentative, prune-eligible
+```
+
+### 2. Decay (automatic, passive)
+
+The Stop hook runs `nexus decay` after every Claude turn. Rate: **0.995 per day** compounded. Skips memories touched within the past 20 hours, so most turns are no-ops — only idle periods produce real decay.
+
+| Starting weight | Days to fall below 0.5 (no access) |
+|---|---|
+| 0.9 | ~80 days |
+| 0.7 | ~40 days |
+| 0.5 | Already there |
+
+`decision` memories are exempt from decay and never age out.
+
+### 3. Auto-reinforcement (automatic, on access)
+
+When a memory is retrieved after a **48-hour idle gap** and has **≥ 5 prior accesses**, its weight increases by **+0.01**, capped at **0.85**.
+
+Both conditions must hold:
+- **48h gap** — filters same-conversation noise; repeated access in a single session counts once
+- **≥ 5 prior accesses** — requires an established access history; prevents vacation-return inflation (a large time gap alone is not a relevance signal — everything that surfaces the first session after a long absence would otherwise get a boost)
+
+At the cap, decay and reinforcement roughly balance for memories accessed every other day. A memory that stops surfacing still drifts down via decay. `decision` memories are exempt.
+
+### 4. Manual feedback
+
+```sh
+nexus feedback <id> helpful   # weight +0.05 (max 1.0)
+nexus feedback <id> wrong     # weight -0.1, confidence -0.2
+nexus feedback <id> stale     # confidence -0.3
+```
+
+Or via the MCP tool `mcp__nexus__feedback_memory`.
+
+### 5. Prune floor
+
+`nexus prune` removes memories that meet **all three** conditions simultaneously:
+
+| Field | Threshold |
+|---|---|
+| Days since `last_accessed` | > 90 days |
+| `access_count` | = 0 |
+| `weight` | < 0.4 |
+
+Any one strong dimension (high weight, recent access, or non-zero access count) keeps a memory alive.
+
+---
+
+## How search ranks results
+
+Keyword search scores by term frequency across content, tags, and ID — then applies multipliers:
+
+| Multiplier | Formula | Effect |
+|---|---|---|
+| Weight | `0.5 + weight` | Range 0.5–1.5× |
+| Recency | `1 + 1/(days_since_access + 1)` | Recently accessed memories score slightly higher |
+| Tier boost | 1.5× for project memories when project filter is active | More specific context wins |
+
+Tags are the highest-signal field: a tag match scores **3×** vs 1× for a content match.
+
+---
+
+## Context injection
+
+The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injection logic:
+
+1. **Keyword search** — up to 5 results matching the prompt text
+2. **Always-on pool** — top 3 memories by weight (≥ 0.7), not already in keyword results
+3. **Deduplication** — same memory never appears twice
+4. **Total** — typically 6–8 items
+
+`--semantic` adds vector similarity search but requires ~1s model load (excluded from the hook due to the 2s timeout).
+
+---
+
+## Prune vs decay vs reflect
+
+| Operation | What it does | When to run |
+|---|---|---|
+| `nexus decay` | Reduces weight by 0.995^days for idle memories | Automatic via Stop hook |
+| `nexus prune` | Deletes memories below all three thresholds | Manually, every few months |
+| `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite stale | Manually, when vault feels noisy |
+
+---
+
+## Confidence
+
+`confidence` (0.0–1.0) signals how certain a memory is. Below 0.5, the memory is excluded from search results entirely.
+
+```sh
+nexus add "Considering switching to Bun" --type context --weight 0.3 --confidence 0.4
+```
+
+Use low confidence for tentative beliefs. Manual feedback (`helpful`, `wrong`, `stale`) adjusts confidence over time.
