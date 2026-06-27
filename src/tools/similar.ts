@@ -1,4 +1,4 @@
-import { getVaultPath, parseMemoryFile } from '../vault.js';
+import { getVaultPath, parseMemoryFile, touchMemory } from '../vault.js';
 import { readFile } from 'fs/promises';
 import { embed, searchSimilar } from '../embeddings.js';
 
@@ -71,6 +71,7 @@ export const similarTool = {
           const m = parseMemoryFile(hit.filePath, raw, hit.id);
           if (m.confidence >= 0.5) {
             scored.push({ ...m, score: hit.score });
+            touchMemory(m).catch(() => {});
           }
         } catch {
           // file gone or corrupted — skip

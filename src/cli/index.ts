@@ -9,6 +9,8 @@ import {
   getMemory,
   deleteMemory,
   pruneMemories,
+  applyFeedback,
+  decayAllMemories,
   loadConfig,
   saveConfig,
   getVaultPath,
@@ -289,7 +291,8 @@ export function runCli() {
       '--project <project>',
       'Include project-scoped memories alongside global',
     )
-    .option('-n, --limit <n>', 'Max results', '12')
+    .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
+    .option('--high-weight-cap <n>', 'Max always-on high-weight memories to inject', '3')
     .action(async (query: string | undefined, opts) => {
       let resolvedQuery = query?.trim() || '';
 
@@ -311,6 +314,7 @@ export function runCli() {
       }
 
       const limit = parseInt(opts.limit);
+      const highWeightCap = parseInt(opts.highWeightCap || '3');
 
       // Keyword search when query is meaningful
       const allMemories: any[] = [];
@@ -341,19 +345,23 @@ export function runCli() {
         }
       }
 
-      // Always include high-weight memories not surfaced by search
+      // Always include top N high-weight memories not surfaced by search
+      // listMemories() returns sorted by weight DESC, so first N >= threshold = highest weight
       const topMems = await listMemories(
         opts.project ? { project: opts.project } : undefined,
       );
       const globalTopMems = opts.project ? await listMemories() : topMems;
+      let hwCount = 0;
       for (const m of globalTopMems) {
+        if (hwCount >= highWeightCap) break;
         if (m.weight >= 0.7 && !seen.has(m.id)) {
           allMemories.push(m);
           seen.add(m.id);
+          hwCount++;
         }
       }
       if (opts.project) {
-        for (const m of topMems) {
+        for (const m of topMems.slice(0, highWeightCap)) {
           if (!seen.has(m.id)) {
             allMemories.push(m);
             seen.add(m.id);
@@ -507,6 +515,35 @@ export function runCli() {
         );
         for (const [a, b] of conflicts) console.log(`  ${a} vs ${b}`);
       }
+    });
+
+  program
+    .command('decay')
+    .description('Apply time-based weight decay to all memories')
+    .option('--dry-run', 'Preview without writing changes')
+    .action(async (opts) => {
+      const { decayed, skipped } = await decayAllMemories({ dryRun: opts.dryRun });
+      if (opts.dryRun) {
+        console.log(`[dry-run] Would decay ${decayed} memories (${skipped} skipped).`);
+      } else if (decayed > 0) {
+        console.log(`Decayed ${decayed} memories (${skipped} skipped).`);
+      }
+    });
+
+  program
+    .command('feedback <id> <outcome>')
+    .description('Apply feedback to a memory: helpful | wrong | stale')
+    .action(async (id, outcome) => {
+      if (!['helpful', 'wrong', 'stale'].includes(outcome)) {
+        console.error('Outcome must be one of: helpful, wrong, stale');
+        process.exit(1);
+      }
+      const updated = await applyFeedback(id, outcome as 'helpful' | 'wrong' | 'stale');
+      if (!updated) {
+        console.error(`Memory not found: ${id}`);
+        process.exit(1);
+      }
+      console.log(`${id} (${outcome}) → weight: ${updated.weight.toFixed(3)}, confidence: ${updated.confidence.toFixed(3)}`);
     });
 
   program
