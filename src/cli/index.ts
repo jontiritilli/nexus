@@ -28,6 +28,7 @@ import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks } from '../setup.js';
+import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 
 const BANNER = `
 \x1b[36m __   __     ______     __  __     __  __     ______
@@ -294,6 +295,7 @@ export function runCli() {
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
     .option('--high-weight-cap <n>', 'Max always-on high-weight memories to inject', '3')
     .action(async (query: string | undefined, opts) => {
+      const startMs = Date.now();
       let resolvedQuery = query?.trim() || '';
 
       if (opts.hook) {
@@ -371,8 +373,7 @@ export function runCli() {
 
       if (allMemories.length === 0) return;
 
-      const typeOrder = [
-        'preference',
+      const typeOrder = [        'preference',
         'pattern',
         'context',
         'style',
@@ -420,6 +421,14 @@ export function runCli() {
         for (const item of items) lines.push(`- ${item}`);
       }
       process.stdout.write(lines.join('\n') + '\n');
+
+      recordInjection({
+        ts: new Date().toISOString(),
+        durationMs: Date.now() - startMs,
+        memoryCount: allMemories.length,
+        estimatedTokens: Math.round(lines.join('\n').length / 4),
+        memoryIds: allMemories.map((m: any) => m.id),
+      }).catch(() => {});
     });
 
   program
@@ -561,6 +570,58 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+    });
+
+  program
+    .command('metrics')
+    .description('Show injection token overhead stats')
+    .option('--json', 'Output raw JSON')
+    .action(async (opts) => {
+      const records = await readMetrics();
+      if (records.length === 0) {
+        console.log('No injection metrics recorded yet. Metrics are captured each time the context hook fires.');
+        return;
+      }
+
+      const s = summarize(records);
+
+      if (opts.json) {
+        console.log(JSON.stringify(s, null, 2));
+        return;
+      }
+
+      console.log('\nInjection metrics\n');
+      console.log(`  Total turns recorded   : ${s.totalTurns}`);
+      console.log(`  Total tokens injected  : ${s.totalTokens.toLocaleString()}`);
+      console.log(`  Avg tokens / turn      : ${s.avgTokensPerTurn.toLocaleString()}`);
+      console.log(`  Avg memories / turn    : ${s.avgMemoriesPerTurn}`);
+      console.log(`  Avg hook duration      : ${s.avgDurationMs}ms`);
+
+      if (s.dailyTokens.length > 0) {
+        const spark = sparkline(s.dailyTokens.map((d) => d.tokens));
+        const first = s.dailyTokens[0].date;
+        const last = s.dailyTokens[s.dailyTokens.length - 1].date;
+        console.log(`\nDaily tokens (${first} → ${last})`);
+        console.log(`  ${spark}`);
+      }
+
+      if (s.sessions.length > 0) {
+        console.log('\nRecent sessions (by day)');
+        for (const sess of s.sessions) {
+          console.log(
+            `  ${sess.date}  ${String(sess.turns).padStart(3)} turns  ${sess.totalTokens.toLocaleString().padStart(7)} tokens  (~${sess.avgTokens}/turn)`,
+          );
+        }
+      }
+
+      if (s.topMemories.length > 0) {
+        console.log('\nTop injected memories');
+        for (const { id, count } of s.topMemories) {
+          console.log(`  ${id.padEnd(45)} ${count}×`);
+        }
+      }
+
+      console.log('');
     });
 
   program
