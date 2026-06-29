@@ -27,7 +27,7 @@ import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { exportVault, importVault } from '../export.js';
-import { injectClaudeHooks } from '../setup.js';
+import { injectClaudeHooks, configureGitHooks } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 
 const BANNER = `
@@ -102,6 +102,13 @@ export function runCli() {
       for (const label of injected) console.log(`  ✓ Injected hook: ${label}`);
       for (const label of skipped)
         console.log(`  · Skipped (already present): ${label}`);
+
+      const gitResult = configureGitHooks(process.cwd());
+      if (gitResult.alreadySet) {
+        console.log('  · Skipped (already present): git core.hooksPath → .githooks');
+      } else if (gitResult.configured) {
+        console.log('  ✓ Configured git core.hooksPath → .githooks (auto-rebuild on merge/checkout)');
+      }
 
       console.log('\nNext step — register the MCP server:');
       console.log('  claude mcp add nexus -- nexus --mcp');
