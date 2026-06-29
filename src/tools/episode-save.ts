@@ -37,11 +37,18 @@ export const episodeSaveTool = {
 
   handler: async (args: any) => {
     try {
+      const rawTags = args.tags;
+      const tags: string[] = Array.isArray(rawTags)
+        ? rawTags.filter((t: unknown): t is string => typeof t === 'string')
+        : typeof rawTags === 'string'
+        ? rawTags.split(',').map((t: string) => t.trim()).filter(Boolean)
+        : [];
+
       const episode = await saveEpisode({
         title: args.title,
         summary: args.summary,
         project: args.project,
-        tags: args.tags,
+        tags,
         memoryIds: args.memory_ids,
       });
       return {

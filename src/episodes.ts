@@ -113,7 +113,7 @@ export async function listEpisodes(filter?: {
           id: d.id || file.replace('.md', ''),
           title: d.title || '',
           project: d.project || '',
-          tags: d.tags || [],
+          tags: Array.isArray(d.tags) ? d.tags : (d.tags ? String(d.tags).split(',').map((t: string) => t.trim()).filter(Boolean) : []),
           created: d.created || '',
           summary: parsed.content.trim(),
           memoryIds: d.memory_ids || [],
