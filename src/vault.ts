@@ -298,6 +298,43 @@ export async function deleteMemory(id: string): Promise<boolean> {
   return true;
 }
 
+export async function updateMemory(
+  id: string,
+  patch: {
+    content?: string;
+    tags?: string[];
+    weight?: number;
+    confidence?: number;
+  },
+): Promise<Memory | null> {
+  const m = await getMemory(id);
+  if (!m) return null;
+
+  const vaultPath = await getVaultPath();
+  const raw = await readFile(m.filePath, 'utf-8');
+  const parsed = matter(raw);
+
+  if (patch.tags !== undefined) parsed.data.tags = patch.tags;
+  if (patch.weight !== undefined) parsed.data.weight = patch.weight;
+  if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
+  parsed.data.last_accessed = now();
+
+  const newContent = patch.content !== undefined ? patch.content : parsed.content.trim();
+  await writeFile(m.filePath, matter.stringify('\n' + newContent.trim(), parsed.data), 'utf-8');
+  invalidateCache();
+
+  const updated = parseMemoryFile(m.filePath, matter.stringify('\n' + newContent.trim(), parsed.data), id);
+  if (patch.content !== undefined) {
+    upsertEmbedding(vaultPath, id, memoryEmbedText(updated), {
+      type: updated.type,
+      tier: updated.tier,
+      project: updated.project,
+      filePath: updated.filePath,
+    }).catch(() => {});
+  }
+  return updated;
+}
+
 // In-memory cache with TTL to avoid repeated full vault scans
 let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null = null;
 const CACHE_TTL_MS = 10_000; // 10 seconds

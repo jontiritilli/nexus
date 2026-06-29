@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, readdir } from 'fs/promises';
+import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
 import { join } from 'path';
 import matter from 'gray-matter';
 import { getVaultPath } from './vault.js';
@@ -141,4 +141,11 @@ export async function getEpisode(id: string): Promise<Episode | null> {
 
 export async function recentEpisodes(limit = 3): Promise<Episode[]> {
   return listEpisodes({ limit });
+}
+
+export async function deleteEpisode(id: string): Promise<boolean> {
+  const episode = await getEpisode(id);
+  if (!episode) return false;
+  await unlink(episode.filePath);
+  return true;
 }

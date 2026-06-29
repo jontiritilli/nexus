@@ -7,12 +7,14 @@ import { recallTool } from './tools/recall.js';
 import { getTool } from './tools/get.js';
 import { listTool } from './tools/list.js';
 import { forgetTool } from './tools/forget.js';
+import { updateTool } from './tools/update.js';
 import { similarTool } from './tools/similar.js';
 import { feedbackTool } from './tools/feedback.js';
 import { episodeSaveTool } from './tools/episode-save.js';
 import { episodeListTool } from './tools/episode-list.js';
+import { episodeDeleteTool } from './tools/episode-delete.js';
 
-const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, similarTool, feedbackTool, episodeSaveTool, episodeListTool];
+const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, updateTool, similarTool, feedbackTool, episodeSaveTool, episodeListTool, episodeDeleteTool];
 
 export async function startMcpServer(): Promise<void> {
   const server = new Server(
