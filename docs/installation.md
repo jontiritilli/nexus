@@ -87,6 +87,7 @@ The harness describes a file-based memory system at `.claude/projects/.../memory
 | Operation | Tool |
 |---|---|
 | Save a memory | `mcp__nexus__save_memory` |
+| Update a memory | `mcp__nexus__update_memory` |
 | Search by keyword | `mcp__nexus__search_memories` |
 | Semantic search | `mcp__nexus__similar_memories` |
 | Get by ID | `mcp__nexus__get_memory` |
@@ -94,6 +95,7 @@ The harness describes a file-based memory system at `.claude/projects/.../memory
 | Delete a memory | `mcp__nexus__delete_memory` |
 | Save an episode | `mcp__nexus__save_episode` |
 | List episodes | `mcp__nexus__list_episodes` |
+| Delete an episode | `mcp__nexus__delete_episode` |
 
 Do not write to MEMORY.md, do not create files under `.claude/projects/.../memory/`.
 

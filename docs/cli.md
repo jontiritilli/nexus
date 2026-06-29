@@ -97,6 +97,8 @@ nexus episode get ep-2026-06-nexus-phase-2-impl
 
 ```sh
 nexus status                          # memory counts by tier/project
+nexus metrics                         # injection token overhead stats (turns, avg tokens, sparkline)
+nexus metrics --json                  # machine-readable output
 nexus decay                           # apply time-based weight decay (normally run by Stop hook)
 nexus decay --dry-run                 # preview without writing
 nexus prune                           # remove unused low-weight memories; report conflicts

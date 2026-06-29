@@ -7,6 +7,7 @@ Available to Claude Code (and any MCP client) once registered with `claude mcp a
 | Tool | Description |
 |---|---|
 | `save_memory` | Save a memory. Accepts `content`, `type`, `tier`, `project`, `tags`, `weight`, `confidence`, `title`. |
+| `update_memory` | Patch an existing memory in place. Accepts `id` + any of `content`, `tags`, `weight`, `confidence`. Preserves `id`, `created`, and access history. Type and tier cannot be changed. |
 | `search_memories` | Keyword search. Optional `type`, `tier`, `project`, `limit` filters. |
 | `similar_memories` | Semantic vector search using local embeddings. Optional `type`, `tier`, `project`, `limit`. |
 | `get_memory` | Fetch a memory by ID. Uses LanceDB fast path (O(1) via filePath) before falling back to vault scan. |
@@ -20,6 +21,7 @@ Available to Claude Code (and any MCP client) once registered with `claude mcp a
 |---|---|
 | `save_episode` | Record a work episode. Accepts `title`, `summary`, `project`, `tags`, `memory_ids`. |
 | `list_episodes` | List recent episodes. Optional `project`, `tags`, `limit`, `year_month` filters. |
+| `delete_episode` | Remove an episode by ID (e.g. `ep-2026-06-...`). Episodes live in a separate `episodes/YYYY-MM/` namespace — use this tool, not `delete_memory`. |
 
 ---
 
