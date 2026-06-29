@@ -17,6 +17,11 @@ export interface HookInjectionResult {
   skipped: string[];
 }
 
+export interface GitHookResult {
+  configured: boolean;
+  alreadySet: boolean;
+}
+
 function hasHookCommand(groups: any[], command: string): boolean {
   for (const group of groups) {
     for (const h of group.hooks ?? []) {
@@ -67,4 +72,13 @@ export async function injectClaudeHooks(): Promise<HookInjectionResult> {
   await writeFile(CLAUDE_SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf-8');
 
   return result;
+}
+
+export function configureGitHooks(repoRoot: string): GitHookResult {
+  const check = spawnSync('git', ['-C', repoRoot, 'config', 'core.hooksPath'], { encoding: 'utf-8' });
+  const current = check.stdout?.trim();
+  if (current === '.githooks') return { configured: false, alreadySet: true };
+
+  const set = spawnSync('git', ['-C', repoRoot, 'config', 'core.hooksPath', '.githooks'], { encoding: 'utf-8' });
+  return { configured: set.status === 0, alreadySet: false };
 }
