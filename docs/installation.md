@@ -133,7 +133,14 @@ Don't wait to be asked. If something learned during a session would be useful in
 
 ## Searching before saving
 
-Before saving a new memory, search for existing ones on the same topic. Update or replace stale memories rather than creating duplicates.
+Before saving a new memory:
+
+1. Run `mcp__nexus__similar_memories` with the proposed content as the query.
+2. If any results come back, note the matches.
+3. If the merge direction is clear from context, merge and report what you did. Only ask for confirmation if the merge decision is genuinely ambiguous.
+4. If no matches, save immediately without prompting.
+
+Update or replace stale memories rather than creating duplicates.
 ```
 
 ---
