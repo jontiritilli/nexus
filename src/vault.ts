@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';import { join, dirname } from 'path';
+import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';import { join, dirname, basename } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
@@ -594,14 +594,21 @@ async function updateWikilinks(vaultPath: string, saved: Memory): Promise<void> 
 
   const idToMemory = new Map(all.map((m) => [m.id, m]));
 
+  // Derive the Obsidian-resolvable stem from a memory id.
+  // UUID-id memories live at e.g. slug-shortid.md — use the filename, not the UUID.
+  function stemOf(id: string): string {
+    const m = idToMemory.get(id);
+    return m ? basename(m.filePath, '.md') : id;
+  }
+
   // Update the newly saved file
   const relatedIds = getRelated(saved);
-  await setWikilinkSection(saved.filePath, relatedIds);
+  await setWikilinkSection(saved.filePath, relatedIds.map(stemOf));
 
   // Update only files that actually contain `saved` as a related memory
   for (const relId of relatedIds) {
     const m = idToMemory.get(relId);
-    if (m) await setWikilinkSection(m.filePath, getRelated(m));
+    if (m) await setWikilinkSection(m.filePath, getRelated(m).map(stemOf));
   }
 }
 
