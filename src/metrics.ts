@@ -12,6 +12,9 @@ export interface InjectionRecord {
   memoryCount: number;
   estimatedTokens: number;
   memoryIds: string[];
+  embedMs?: number;
+  searchMs?: number;
+  semantic?: boolean;
 }
 
 export interface SessionSummary {
