@@ -24,7 +24,7 @@ flowchart LR
 
     VIZ[Obsidian\ngraph + editor]
 
-    H1 -->|2s timeout| CLI
+    H1 -->|30s budget| CLI
     H2 --> CLI
     HS --> CLI
     Claude -->|tool call| MCP
@@ -93,11 +93,13 @@ Prefers concise responses with no trailing summaries.
 
 | Hook | Command | Purpose |
 |---|---|---|
-| `UserPromptSubmit` | `nexus context --hook` | Injects up to 8 relevant memories before each prompt |
-| `Stop` | `nexus decay` | Applies time-based weight decay after each turn |
+| `UserPromptSubmit` | `nexus context --hook --semantic` | Injects up to 8 relevant memories before each prompt (keyword + vector) |
+| `Stop` | `nexus-stop.sh` | Decay weights + extract memories from transcript (background) |
 | `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Injects recent work episodes at session start |
 
 All hooks fail silently — a Nexus error never blocks Claude.
+
+The default UserPromptSubmit timeout is 30s with a 10,000 character output cap (per Claude Code hook documentation). Semantic search fits comfortably within this budget; p95 injection latency including vector search is tracked in `~/.nexus/metrics.jsonl`.
 
 ## Memory types
 
