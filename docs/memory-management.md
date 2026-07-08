@@ -82,7 +82,13 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 3. **Deduplication** — same memory never appears twice
 4. **Total** — typically 6–8 items
 
-`--semantic` adds vector similarity search but requires ~1s model load (excluded from the hook due to the 2s timeout).
+`--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits.
+
+Injection flow:
+1. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`
+2. **Semantic pool** — up to 5 vector-similarity hits, deduplicated against keyword results, also filtered to `confidence >= 0.5`, ordered by similarity score
+3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
+4. **Deduplication** — same memory never appears twice
 
 ---
 
@@ -94,6 +100,16 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 | `nexus extract` | Extracts new memories and episodes from session transcript | Automatic via Stop hook (background) |
 | `nexus prune` | Deletes memories below all three thresholds | Manually, every few months |
 | `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite stale | Manually, when vault feels noisy |
+
+### Reflect batching
+
+`nexus reflect` groups memories by type (so likely-redundant memories land in the same batch), then packs groups into batches with an estimated budget of ~30k tokens per prompt (`content.length / 4`). A type larger than the budget splits into multiple batches, sorted by tags then created date so near-duplicates stay adjacent.
+
+One Claude call runs per batch. The resulting plans are concatenated into a single unified diff shown for review before any changes are applied.
+
+**Truncation handling:** if a batch response ends with `stop_reason: max_tokens`, that batch's plan is discarded and a warning is printed. Other batches still apply. Use `nexus reflect --type <type>` to narrow scope and avoid oversized batches.
+
+**Model:** `nexus reflect` uses `claude-sonnet-4-6` by default. Override with `NEXUS_REFLECT_MODEL=<model>` or `reflectModel` in `~/.nexus/config.json`.
 
 ---
 

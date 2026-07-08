@@ -1,0 +1,25 @@
+import type { Memory } from './vault.js';
+
+/**
+ * Merges vector-similarity hits into the results set.
+ * Iterates hits in order (highest similarity first), skipping:
+ *   - ids already in `seen` (keyword results or high-weight pool)
+ *   - memories with confidence < 0.5
+ * Mutates `seen` with every id it accepts.
+ */
+export function mergeSemanticHits(
+  hits: Array<{ id: string; score: number }>,
+  memMap: Map<string, Memory>,
+  seen: Set<string>,
+): Memory[] {
+  const result: Memory[] = [];
+  for (const { id } of hits) {
+    if (seen.has(id)) continue;
+    const m = memMap.get(id);
+    if (!m) continue;
+    if (m.confidence < 0.5) continue;
+    result.push(m);
+    seen.add(id);
+  }
+  return result;
+}

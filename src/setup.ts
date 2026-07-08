@@ -33,6 +33,28 @@ function hasHookCommand(groups: any[], command: string): boolean {
   return false;
 }
 
+/**
+ * Remove stale nexus context --hook entries (without --semantic) from a
+ * UserPromptSubmit hook group list. Preserves entries that already have
+ * the current --semantic flag so the function stays idempotent.
+ *
+ * Matches on path pattern (`/nexus` or the resolved nexusBin) rather than
+ * exact binary path, so the migration survives installs at different locations.
+ */
+export function removeStaleContextHooks(groups: any[], nexusBin: string): any[] {
+  return groups.filter((group) => {
+    const stale = (group.hooks ?? []).some(
+      (h: any) =>
+        h.type === 'command' &&
+        typeof h.command === 'string' &&
+        h.command.includes('context --hook') &&
+        !h.command.includes('--semantic') &&
+        (h.command.includes('/nexus') || h.command.startsWith(nexusBin) || h.command.includes(' nexus ')),
+    );
+    return !stale;
+  });
+}
+
 function buildStopHookScript(nexusBin: string): string {
   return `#!/usr/bin/env bash
 # nexus-stop.sh — Stop hook: decay weights and extract memories from transcript.
@@ -69,9 +91,10 @@ async function ensureStopHookScript(nexusBin: string): Promise<boolean> {
   return true;
 }
 
-export async function injectClaudeHooks(): Promise<HookInjectionResult> {
+export async function injectClaudeHooks(opts?: { settingsPath?: string }): Promise<HookInjectionResult> {
   const result: HookInjectionResult = { injected: [], skipped: [] };
   const nexusBin = resolveNexusBin();
+  const resolvedSettingsPath = opts?.settingsPath ?? CLAUDE_SETTINGS_PATH;
 
   // Write (or update) the stop hook shell script
   const stopHookWritten = await ensureStopHookScript(nexusBin);
@@ -82,8 +105,8 @@ export async function injectClaudeHooks(): Promise<HookInjectionResult> {
   }
 
   let settings: any = {};
-  if (existsSync(CLAUDE_SETTINGS_PATH)) {
-    settings = JSON.parse(await readFile(CLAUDE_SETTINGS_PATH, 'utf-8'));
+  if (existsSync(resolvedSettingsPath)) {
+    settings = JSON.parse(await readFile(resolvedSettingsPath, 'utf-8'));
   }
 
   if (!settings.hooks) settings.hooks = {};
@@ -91,7 +114,7 @@ export async function injectClaudeHooks(): Promise<HookInjectionResult> {
   const hookDefs = [
     {
       event: 'UserPromptSubmit',
-      command: `${nexusBin} context --hook`,
+      command: `${nexusBin} context --hook --semantic`,
       label: 'UserPromptSubmit → memory context injection',
     },
     {
@@ -107,7 +130,17 @@ export async function injectClaudeHooks(): Promise<HookInjectionResult> {
   ];
 
   for (const def of hookDefs) {
-    const existing: any[] = settings.hooks[def.event] ?? [];
+    let existing: any[] = settings.hooks[def.event] ?? [];
+
+    // Migrate stale UserPromptSubmit entries (context --hook without --semantic)
+    if (def.event === 'UserPromptSubmit') {
+      const cleaned = removeStaleContextHooks(existing, nexusBin);
+      if (cleaned.length !== existing.length) {
+        settings.hooks[def.event] = cleaned;
+      }
+      existing = settings.hooks[def.event] ?? [];
+    }
+
     if (hasHookCommand(existing, def.command)) {
       result.skipped.push(def.label);
       continue;
@@ -120,7 +153,7 @@ export async function injectClaudeHooks(): Promise<HookInjectionResult> {
   }
 
   await mkdir(join(homedir(), '.claude'), { recursive: true });
-  await writeFile(CLAUDE_SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf-8');
+  await writeFile(resolvedSettingsPath, JSON.stringify(settings, null, 2), 'utf-8');
 
   return result;
 }
@@ -132,4 +165,16 @@ export function configureGitHooks(repoRoot: string): GitHookResult {
 
   const set = spawnSync('git', ['-C', repoRoot, 'config', 'core.hooksPath', '.githooks'], { encoding: 'utf-8' });
   return { configured: set.status === 0, alreadySet: false };
+}
+
+export async function checkTokExtraction(): Promise<boolean> {
+  try {
+    const which = spawnSync('which', ['tok'], { encoding: 'utf-8' });
+    if (!which.stdout?.trim()) return false;
+    const status = spawnSync('tok', ['memory', 'status'], { encoding: 'utf-8' });
+    const output = (status.stdout ?? '').toLowerCase();
+    return output.includes('extraction: true') || output.includes('extraction: on') || output.includes('extract: true');
+  } catch {
+    return false;
+  }
 }

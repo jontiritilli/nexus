@@ -28,8 +28,9 @@ import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { extract } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
-import { injectClaudeHooks, configureGitHooks } from '../setup.js';
+import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
+import { mergeSemanticHits } from '../context.js';
 
 const BANNER = `
 \x1b[36m __   __     ______     __  __     __  __     ______
@@ -109,6 +110,16 @@ export function runCli() {
         console.log('  · Skipped (already present): git core.hooksPath → .githooks');
       } else if (gitResult.configured) {
         console.log('  ✓ Configured git core.hooksPath → .githooks (auto-rebuild on merge/checkout)');
+      }
+
+      // Warn if a competing memory extractor (tok) is enabled
+      try {
+        const tokExtracting = await checkTokExtraction();
+        if (tokExtracting) {
+          console.warn('\nWarning: tok memory extraction is enabled. Run `tok memory extraction false` to disable it — Nexus should own memory extraction. See docs/decisions/memory-ownership.md.');
+        }
+      } catch {
+        // silent — tok not installed or check failed
       }
 
       console.log('\nNext step — register the MCP server:');
@@ -329,6 +340,9 @@ export function runCli() {
       // Keyword search when query is meaningful
       const allMemories: any[] = [];
       const seen = new Set<string>();
+      let embedMs: number | undefined;
+      let searchMs: number | undefined;
+      let semanticRan = false;
 
       if (resolvedQuery.length >= 3) {
         const kwResults = await searchMemories(resolvedQuery, { limit });
@@ -340,18 +354,19 @@ export function runCli() {
         if (opts.semantic) {
           const vaultPath = await getVaultPath();
           const allMems = await listMemories();
+
+          const embedStart = Date.now();
           const queryVec = await embed(resolvedQuery);
+          embedMs = Date.now() - embedStart;
+
+          const searchStart = Date.now();
           const hits = await searchSimilar(vaultPath, queryVec, { limit });
+          searchMs = Date.now() - searchStart;
+
           const memMap = new Map(allMems.map((m) => [m.id, m]));
-          for (const { id } of hits) {
-            if (!seen.has(id)) {
-              const m = memMap.get(id);
-              if (m) {
-                allMemories.push(m);
-                seen.add(id);
-              }
-            }
-          }
+          const semanticHits = mergeSemanticHits(hits, memMap, seen);
+          for (const m of semanticHits) allMemories.push(m);
+          semanticRan = true;
         }
       }
 
@@ -436,6 +451,9 @@ export function runCli() {
         memoryCount: allMemories.length,
         estimatedTokens: Math.round(lines.join('\n').length / 4),
         memoryIds: allMemories.map((m: any) => m.id),
+        ...(embedMs !== undefined ? { embedMs } : {}),
+        ...(searchMs !== undefined ? { searchMs } : {}),
+        semantic: semanticRan,
       }).catch(() => {});
     });
 

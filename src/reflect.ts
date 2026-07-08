@@ -1,6 +1,13 @@
-import { readFile, writeFile } from 'fs/promises';
-import { execSync, spawnSync } from 'child_process';
-import { listMemories, getVaultPath, type Memory } from './vault.js';
+import { spawnSync } from 'child_process';
+import { listMemories, type Memory } from './vault.js';
+import { callClaude } from './llm.js';
+
+const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
+const BATCH_BUDGET_TOKENS = 30_000;
+
+function resolveReflectModel(): string {
+  return process.env.NEXUS_REFLECT_MODEL || DEFAULT_REFLECT_MODEL;
+}
 
 interface ConsolidationResult {
   merges: Array<{ ids: string[]; newContent: string; reason: string }>;
@@ -42,28 +49,57 @@ MEMORIES:
 ${list}`;
 }
 
-function callClaude(prompt: string): string | null {
-  try {
-    const result = spawnSync(
-      'claude',
-      ['-p', prompt, '--output-format', 'text'],
-      { encoding: 'utf-8', timeout: 60000, maxBuffer: 1024 * 1024 * 5 },
-    );
-    if (result.status !== 0) return null;
-    return result.stdout.trim();
-  } catch {
-    return null;
-  }
-}
-
 function parseJson(raw: string): ConsolidationResult | null {
   try {
-    // strip markdown code fences if present
     const cleaned = raw.replace(/^```[a-z]*\n?/m, '').replace(/```$/m, '').trim();
     return JSON.parse(cleaned);
   } catch {
     return null;
   }
+}
+
+export function groupByType(memories: Memory[]): Map<string, Memory[]> {
+  const groups = new Map<string, Memory[]>();
+  for (const m of memories) {
+    const arr = groups.get(m.type) ?? [];
+    arr.push(m);
+    groups.set(m.type, arr);
+  }
+  return groups;
+}
+
+export function packBatches(memories: Memory[], budgetTokens: number): Memory[][] {
+  const sorted = [...memories].sort((a, b) => {
+    const tagsA = a.tags.join(',');
+    const tagsB = b.tags.join(',');
+    if (tagsA !== tagsB) return tagsA.localeCompare(tagsB);
+    return (a.created || '').localeCompare(b.created || '');
+  });
+
+  const batches: Memory[][] = [];
+  let current: Memory[] = [];
+  let currentTokens = 0;
+
+  for (const m of sorted) {
+    const tokens = Math.ceil(m.content.length / 4);
+    if (current.length > 0 && currentTokens + tokens > budgetTokens) {
+      batches.push(current);
+      current = [];
+      currentTokens = 0;
+    }
+    current.push(m);
+    currentTokens += tokens;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+export function mergePlans(plans: ConsolidationResult[]): ConsolidationResult {
+  return {
+    merges: plans.flatMap((p) => p.merges),
+    deletions: plans.flatMap((p) => p.deletions),
+    updates: plans.flatMap((p) => p.updates),
+  };
 }
 
 export async function reflect(opts?: {
@@ -76,7 +112,6 @@ export async function reflect(opts?: {
   updates: number;
   skipped: boolean;
 }> {
-  const vaultPath = await getVaultPath();
   const memories = await listMemories(opts?.type ? { type: opts.type as any } : undefined);
 
   if (memories.length === 0) {
@@ -84,35 +119,65 @@ export async function reflect(opts?: {
     return { merges: 0, deletions: 0, updates: 0, skipped: false };
   }
 
-  console.log(`Analyzing ${memories.length} memories via Claude...`);
-  const prompt = buildReflectPrompt(memories);
-  const raw = callClaude(prompt);
+  const model = resolveReflectModel();
 
-  if (!raw) {
-    console.error(
-      'Claude CLI call failed. Is `claude` installed and authenticated? Try: claude --version',
-    );
-    return { merges: 0, deletions: 0, updates: 0, skipped: true };
+  // Group by type so likely-redundant memories land in the same batch
+  const typeGroups = groupByType(memories);
+  const allBatches: Memory[][] = [];
+  for (const [, group] of typeGroups) {
+    const batches = packBatches(group, BATCH_BUDGET_TOKENS);
+    allBatches.push(...batches);
   }
 
-  if (opts?.verbose) {
-    console.log('\nClaude response:\n', raw, '\n');
+  const totalBatches = allBatches.length;
+  console.log(`Analyzing ${memories.length} memories in ${totalBatches} batch(es) via Claude (${model})...`);
+
+  const plans: ConsolidationResult[] = [];
+  for (let i = 0; i < allBatches.length; i++) {
+    const batch = allBatches[i];
+    console.log(`  Batch ${i + 1}/${totalBatches}: ${batch.length} memories`);
+
+    const response = await callClaude({
+      model,
+      prompt: buildReflectPrompt(batch),
+      maxTokens: 8192,
+    });
+
+    if (!response) {
+      console.warn(`  Batch ${i + 1} failed — skipping (check ANTHROPIC_API_KEY)`);
+      continue;
+    }
+
+    if (response.stopReason === 'max_tokens') {
+      console.warn(
+        `  Batch ${i + 1} response was truncated (max_tokens). Skipping — re-run with --type to narrow scope.`,
+      );
+      continue;
+    }
+
+    if (opts?.verbose) {
+      console.log(`\n  Batch ${i + 1} response:\n`, response.text, '\n');
+    }
+
+    const plan = parseJson(response.text);
+    if (!plan) {
+      console.error(`  Could not parse batch ${i + 1} response as JSON — skipping`);
+      if (opts?.verbose) console.error(response.text.slice(0, 500));
+      continue;
+    }
+
+    plans.push(plan);
   }
 
-  const plan = parseJson(raw);
-  if (!plan) {
-    console.error('Could not parse Claude response as JSON. Raw output:');
-    console.error(raw.slice(0, 500));
-    return { merges: 0, deletions: 0, updates: 0, skipped: true };
-  }
-
+  const plan = mergePlans(plans);
   const totalOps = plan.merges.length + plan.deletions.length + plan.updates.length;
+
   if (totalOps === 0) {
     console.log('Nothing to consolidate — vault looks clean.');
     return { merges: 0, deletions: 0, updates: 0, skipped: false };
   }
 
-  // Print the diff for human review
+  // Print the unified plan for human review
   console.log('\n=== Reflect Plan ===\n');
 
   if (plan.merges.length) {
