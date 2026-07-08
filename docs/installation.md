@@ -49,11 +49,13 @@ nexus init --vault ~/path/to/vault  # custom vault path
 
 `init` creates the vault directory structure, writes `~/.nexus/config.json`, and injects three hooks into `~/.claude/settings.json`:
 
-| Hook | Command |
-|---|---|
-| `UserPromptSubmit` | `nexus context --hook` |
-| `Stop` | `nexus decay` |
-| `SessionStart` | `nexus episode list -n 3 --verbose --hook` |
+| Hook | Command | What it does |
+|---|---|---|
+| `UserPromptSubmit` | `nexus context --hook` | Injects relevant memories into every prompt |
+| `Stop` | `nexus-stop.sh` | Runs decay inline; extracts memories from transcript in background |
+| `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Surfaces recent episodes at session start |
+
+The Stop hook runs `nexus decay` (fast, inline) then `nexus extract --hook` (calls Claude, background). Extract reads the session transcript, identifies new memories and episodes worth saving, deduplicates via vector similarity before writing, and logs results to `~/.nexus/extract.log`.
 
 All hooks are idempotent — re-running `init` skips hooks that are already present.
 
@@ -133,7 +135,14 @@ Don't wait to be asked. If something learned during a session would be useful in
 
 ## Searching before saving
 
-Before saving a new memory, search for existing ones on the same topic. Update or replace stale memories rather than creating duplicates.
+Before saving a new memory:
+
+1. Run `mcp__nexus__similar_memories` with the proposed content as the query.
+2. If any results come back, note the matches.
+3. If the merge direction is clear from context, merge and report what you did. Only ask for confirmation if the merge decision is genuinely ambiguous.
+4. If no matches, save immediately without prompting.
+
+Update or replace stale memories rather than creating duplicates.
 ```
 
 ---

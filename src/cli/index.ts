@@ -26,6 +26,7 @@ import {
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
+import { extract } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
@@ -724,6 +725,44 @@ export function runCli() {
         type: opts.type,
         verbose: opts.verbose,
       });
+    });
+
+  program
+    .command('extract')
+    .description('Extract memories and episode from transcript (used by Stop hook)')
+    .option('--hook', 'Read Stop event JSON from stdin')
+    .option('--transcript <path>', 'Path to transcript JSONL file')
+    .option('--session-id <id>', 'Session ID')
+    .option('--cwd <path>', 'Working directory for project detection')
+    .action(async (opts) => {
+      let transcriptPath: string | undefined;
+      let sessionId: string | undefined;
+      let cwd: string | undefined;
+
+      if (opts.hook) {
+        const raw = await new Promise<string>((resolve) => {
+          let buf = '';
+          process.stdin.setEncoding('utf-8');
+          process.stdin.on('data', (chunk: string) => { buf += chunk; });
+          process.stdin.on('end', () => resolve(buf));
+        });
+        try {
+          const event = JSON.parse(raw) as { transcript_path?: string; session_id?: string; cwd?: string };
+          transcriptPath = event.transcript_path;
+          sessionId = event.session_id;
+          cwd = event.cwd;
+        } catch {
+          process.exit(0);
+        }
+      } else {
+        transcriptPath = opts.transcript;
+        sessionId = opts.sessionId;
+        cwd = opts.cwd;
+      }
+
+      if (!transcriptPath) process.exit(0);
+
+      await extract({ transcriptPath, sessionId, cwd });
     });
 
   const episode = program
