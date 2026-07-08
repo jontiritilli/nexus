@@ -49,11 +49,13 @@ nexus init --vault ~/path/to/vault  # custom vault path
 
 `init` creates the vault directory structure, writes `~/.nexus/config.json`, and injects three hooks into `~/.claude/settings.json`:
 
-| Hook | Command |
-|---|---|
-| `UserPromptSubmit` | `nexus context --hook` |
-| `Stop` | `nexus decay` |
-| `SessionStart` | `nexus episode list -n 3 --verbose --hook` |
+| Hook | Command | What it does |
+|---|---|---|
+| `UserPromptSubmit` | `nexus context --hook` | Injects relevant memories into every prompt |
+| `Stop` | `nexus-stop.sh` | Runs decay inline; extracts memories from transcript in background |
+| `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Surfaces recent episodes at session start |
+
+The Stop hook runs `nexus decay` (fast, inline) then `nexus extract --hook` (calls Claude, background). Extract reads the session transcript, identifies new memories and episodes worth saving, deduplicates via vector similarity before writing, and logs results to `~/.nexus/extract.log`.
 
 All hooks are idempotent — re-running `init` skips hooks that are already present.
 
