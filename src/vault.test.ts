@@ -21,26 +21,15 @@ async function setupVault(): Promise<string> {
 // We test via a sub-module that uses NEXUS_VAULT_PATH env var.
 
 describe('generateId', () => {
-  it('produces stable kebab-case IDs', async () => {
+  it('returns a valid UUID v4', async () => {
     const { generateId } = await import('./vault.js');
-    const id = generateId('Prefer concise responses', 'preference');
-    expect(id).toBe('pref-prefer-concise-responses');
+    const id = generateId();
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 
-  it('uses correct prefix per type', async () => {
+  it('returns unique values on each call', async () => {
     const { generateId } = await import('./vault.js');
-    expect(generateId('test', 'pattern')).toMatch(/^pat-/);
-    expect(generateId('test', 'context')).toMatch(/^ctx-/);
-    expect(generateId('test', 'style')).toMatch(/^style-/);
-    expect(generateId('test', 'decision')).toMatch(/^dec-/);
-  });
-
-  it('truncates long content to 50 chars in slug', async () => {
-    const { generateId } = await import('./vault.js');
-    const long = 'a'.repeat(60);
-    const id = generateId(long, 'preference');
-    // prefix + '-' + slug (max 50 chars)
-    expect(id.length).toBeLessThanOrEqual(5 + 1 + 50);
+    expect(generateId()).not.toBe(generateId());
   });
 });
 

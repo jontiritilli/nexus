@@ -86,11 +86,12 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 
 ---
 
-## Prune vs decay vs reflect
+## Prune vs decay vs extract vs reflect
 
 | Operation | What it does | When to run |
 |---|---|---|
 | `nexus decay` | Reduces weight by 0.995^days for idle memories | Automatic via Stop hook |
+| `nexus extract` | Extracts new memories and episodes from session transcript | Automatic via Stop hook (background) |
 | `nexus prune` | Deletes memories below all three thresholds | Manually, every few months |
 | `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite stale | Manually, when vault feels noisy |
 
@@ -105,3 +106,14 @@ nexus add "Considering switching to Bun" --type context --weight 0.3 --confidenc
 ```
 
 Use low confidence for tentative beliefs. Manual feedback (`helpful`, `wrong`, `stale`) adjusts confidence over time.
+
+Confidence also controls the prune horizon: `horizon = floor(90 * confidence)`. A memory saved with confidence 0.6 ages out in 54 days instead of 90. `decision` memories are exempt.
+
+Auto-extracted memories (`source: extract`) receive confidence scores based on signal strength:
+
+| Signal | Confidence |
+|---|---|
+| Explicit correction or stated preference | 1.0 |
+| Pattern clearly observed or confirmed | 0.8 |
+| Inferred from behavior, observed once | 0.6 |
+| Tentative or uncertain | 0.5 |

@@ -1,5 +1,5 @@
-import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
-import { join, dirname } from 'path';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
@@ -33,6 +33,9 @@ export interface Memory {
   weight: number;
   content: string;
   filePath: string;
+  title?: string;
+  source?: 'manual' | 'extract';
+  session_id?: string;
 }
 
 export interface VaultConfig {
@@ -86,13 +89,13 @@ function slugify(text: string): string {
     .replace(/-$/, '');
 }
 
-function typePrefix(type: MemoryType): string {
-  return { preference: 'pref', pattern: 'pat', context: 'ctx', style: 'style', decision: 'dec' }[type];
+
+export function generateId(): string {
+  return randomUUID();
 }
 
-export function generateId(content: string, type: MemoryType): string {
-  const words = content.trim().split(/\s+/).slice(0, 6).join(' ');
-  return `${typePrefix(type)}-${slugify(words)}`;
+function memoryFilePath(vaultPath: string, type: MemoryType, id: string, tier: Tier, project: string, filename?: string): string {
+  return join(tierDir(vaultPath, tier, project, type), `${filename ?? id}.md`);
 }
 
 function tierDir(
@@ -129,15 +132,7 @@ export async function initVault(): Promise<{
   return { vaultPath, created: isNew };
 }
 
-function memoryFilePath(
-  vaultPath: string,
-  type: MemoryType,
-  id: string,
-  tier: Tier = 'global',
-  project = '',
-): string {
-  return join(tierDir(vaultPath, tier, project, type), `${id}.md`);
-}
+
 
 function now(): string {
   return new Date().toISOString();
@@ -153,6 +148,8 @@ export async function saveMemory(params: {
   weight?: number;
   confidence?: number;
   title?: string;
+  source?: 'manual' | 'extract';
+  session_id?: string;
 }): Promise<Memory> {
   const vaultPath = await getVaultPath();
   const tier = params.tier ?? 'global';
@@ -161,11 +158,13 @@ export async function saveMemory(params: {
     recursive: true,
   });
 
-  const id =
-    params.id || generateId(params.title || params.content, params.type);
+  const id = params.id ?? generateId();
+  const filename = params.title
+    ? `${slugify(params.title)}-${id.slice(0, 8)}`
+    : id;
   const ts = now();
 
-  const frontmatter = {
+  const frontmatter: Record<string, unknown> = {
     id,
     type: params.type,
     tier,
@@ -178,19 +177,35 @@ export async function saveMemory(params: {
     confidence: params.confidence ?? 1.0,
     weight: params.weight ?? 0.5,
   };
+  if (params.title) frontmatter.title = params.title;
+  if (params.source) frontmatter.source = params.source;
+  if (params.session_id) frontmatter.session_id = params.session_id;
 
   const fileContent = matter.stringify(
     '\n' + params.content.trim(),
     frontmatter,
   );
-  const filePath = memoryFilePath(vaultPath, params.type, id, tier, project);
+  const filePath = memoryFilePath(vaultPath, params.type, id, tier, project, filename);
   await writeFile(filePath, fileContent, 'utf-8');
   invalidateCache();
 
   const memory: Memory = {
-    ...frontmatter,
+    id,
+    type: params.type,
+    tier,
+    project,
+    tags: params.tags || [],
+    created: ts,
+    last_accessed: ts,
+    last_decayed: ts,
+    access_count: 0,
+    confidence: params.confidence ?? 1.0,
+    weight: params.weight ?? 0.5,
     content: params.content.trim(),
     filePath,
+    ...(params.title ? { title: params.title } : {}),
+    ...(params.source ? { source: params.source } : {}),
+    ...(params.session_id ? { session_id: params.session_id } : {}),
   };
   upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
     type: memory.type,
@@ -262,6 +277,9 @@ export function parseMemoryFile(filePath: string, raw: string, fallbackId?: stri
     weight: d.weight ?? 0.5,
     content: parsed.content.trim(),
     filePath,
+    ...(d.title ? { title: d.title as string } : {}),
+    ...(d.source ? { source: d.source as 'manual' | 'extract' } : {}),
+    ...(d.session_id ? { session_id: d.session_id as string } : {}),
   };
 }
 
@@ -507,15 +525,18 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  // Age out: unused, old, low weight (decisions never age out)
+  // Age out: unused, old, low weight (decisions never age out).
+  // Horizon is confidence-weighted: horizon = floor(maxAgeDays * confidence).
+  // A memory saved with confidence 0.6 ages out in 54 days instead of 90.
   for (const m of memories) {
     if (m.type === 'decision') continue;
     const lastDate = m.last_accessed || m.created;
     const ageDays = lastDate
       ? (now - new Date(lastDate).getTime()) / 86400000
       : Infinity;
+    const horizon = Math.floor(maxAgeDays * Math.min(1, Math.max(0.1, m.confidence)));
     if (
-      ageDays > maxAgeDays &&
+      ageDays > horizon &&
       m.access_count <= minAccessCount &&
       m.weight < 0.4
     ) {
