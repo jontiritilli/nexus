@@ -52,15 +52,15 @@ nexus delete pref-concise-responses
 ## Context injection
 
 ```sh
-nexus context "testing strategy"       # manual context lookup
-nexus context --hook                   # used by UserPromptSubmit hook (reads query from stdin JSON)
-nexus context --semantic               # also run vector similarity (slower)
-nexus context --project riskonnect     # include project-scoped memories
-nexus context -n 10                    # override keyword result limit (default: 5)
-nexus context --high-weight-cap 5      # override always-on pool size (default: 3)
+nexus context "testing strategy"           # manual context lookup
+nexus context --hook --semantic            # used by UserPromptSubmit hook (reads query from stdin JSON)
+nexus context --semantic                   # run keyword + vector similarity search
+nexus context --project riskonnect         # include project-scoped memories
+nexus context -n 10                        # override keyword/semantic result limit (default: 5)
+nexus context --high-weight-cap 5          # override always-on pool size (default: 3)
 ```
 
-The hook injects up to 5 keyword-relevant memories + 3 top-weight always-on memories, deduplicated. Total injection is typically 6–8 items.
+The hook injects up to 5 keyword-relevant memories + up to 5 vector-similarity memories + 3 top-weight always-on memories, all deduplicated and filtered to `confidence >= 0.5`. Total injection is typically 6–10 items.
 
 ---
 
@@ -105,8 +105,9 @@ nexus prune                           # remove unused low-weight memories; repor
 nexus prune --dry-run
 nexus prune --max-age 60              # custom age threshold in days (default: 90)
 nexus reflect                         # consolidate via Claude: merge duplicates, prune stale
-nexus reflect --dry-run
-nexus reflect --type preference       # reflect on one type only
+nexus reflect --dry-run               # preview the plan without applying changes
+nexus reflect --type preference       # reflect on one type only (reduces batch count)
+nexus reflect --verbose               # print raw Claude responses per batch
 nexus export ./backup                 # export all memories + episodes
 nexus import ./backup                 # import from export (skip conflicts)
 nexus import ./backup --merge         # overwrite on conflict
