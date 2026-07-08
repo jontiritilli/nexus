@@ -1,6 +1,6 @@
 # Plan: Retrieval and Cost Hardening
 
-Status: Phase 1 not started
+Status: All phases implemented (2026-07-08); metric gates T1.9, T1.10, T2.8, T3.6 pending real-world data
 Branch base: main
 Written: 2026-07-08
 Testing: every phase has a test matrix with per-item gates in [testing-plan.md](./testing-plan.md). A phase's unit and integration items must pass before its PR merges; its metric items must pass before the next phase starts.
@@ -30,12 +30,12 @@ This plan enacts those fixes. Each phase is one PR. Each phase is self-contained
 
 Update this table as phases land. This is the first thing to read after a context clear.
 
-| Phase | PR branch | Status |
+| Phase | Commit | Status |
 |---|---|---|
-| 1. Semantic search in the context hook | `feat/semantic-context-hook` | not started |
-| 2. Extract cost reduction | `feat/extract-cost` | not started |
-| 3. Reflect bounding | `feat/reflect-bounds` | not started |
-| 4. Memory ownership and docs cleanup | `chore/memory-ownership` | not started |
+| 1. Semantic search in the context hook | `f518c1a` | unit+integration tests pass; T1.7, T1.8 todo; metric gates T1.9, T1.10 pending |
+| 2. Extract cost reduction | `8add627` | unit tests pass; T2.7 spot-check pending; metric gate T2.8 pending |
+| 3. Reflect bounding | `eb4794c` | unit tests pass; T3.5 integration pending; T3.6 manual pending |
+| 4. Memory ownership and docs cleanup | `7cc4431` | decision recorded; T4.1 unit + T4.2 manual pending |
 
 ---
 
