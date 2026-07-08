@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'fs/promises';
-import { execSync, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
+import Anthropic from '@anthropic-ai/sdk';
 import { listMemories, getVaultPath, type Memory } from './vault.js';
 
 interface ConsolidationResult {
@@ -42,16 +43,19 @@ MEMORIES:
 ${list}`;
 }
 
-function callClaude(prompt: string): string | null {
+async function callClaude(prompt: string): Promise<string | null> {
   try {
-    const result = spawnSync(
-      'claude',
-      ['-p', prompt, '--output-format', 'text'],
-      { encoding: 'utf-8', timeout: 60000, maxBuffer: 1024 * 1024 * 5 },
-    );
-    if (result.status !== 0) return null;
-    return result.stdout.trim();
-  } catch {
+    const client = new Anthropic();
+    const response = await client.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    const block = response.content[0];
+    if (!block || block.type !== 'text') return null;
+    return block.text.trim();
+  } catch (e) {
+    console.error(`Claude SDK error: ${e}`);
     return null;
   }
 }
@@ -86,7 +90,7 @@ export async function reflect(opts?: {
 
   console.log(`Analyzing ${memories.length} memories via Claude...`);
   const prompt = buildReflectPrompt(memories);
-  const raw = callClaude(prompt);
+  const raw = await callClaude(prompt);
 
   if (!raw) {
     console.error(

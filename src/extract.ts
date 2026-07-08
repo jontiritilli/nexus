@@ -1,7 +1,7 @@
 import { readFile, appendFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
-import { spawnSync } from 'child_process';
+import Anthropic from '@anthropic-ai/sdk';
 import {
   saveMemory,
   getVaultPath,
@@ -192,16 +192,19 @@ Respond ONLY with valid JSON matching this schema exactly:
 If no episode should be saved, set "episode" to null.`;
 }
 
-function callClaude(prompt: string): string | null {
+async function callClaude(prompt: string): Promise<string | null> {
   try {
-    const result = spawnSync(
-      'claude',
-      ['-p', prompt, '--output-format', 'text'],
-      { encoding: 'utf-8', timeout: 90000, maxBuffer: 1024 * 1024 * 5 },
-    );
-    if (result.status !== 0) return null;
-    return result.stdout.trim();
-  } catch {
+    const client = new Anthropic();
+    const response = await client.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    const block = response.content[0];
+    if (!block || block.type !== 'text') return null;
+    return block.text.trim();
+  } catch (e) {
+    await log(`Claude SDK error: ${e}`);
     return null;
   }
 }
@@ -270,7 +273,7 @@ export async function extract(opts: {
   const prompt = buildExtractionPrompt(turns, existingSummary);
   await log(`Extracting from ${turns.length} new turns (session: ${opts.sessionId ?? 'unknown'})`);
 
-  const raw = callClaude(prompt);
+  const raw = await callClaude(prompt);
   if (!raw) {
     await log('Claude call failed');
     return;
