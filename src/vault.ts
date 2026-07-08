@@ -75,6 +75,7 @@ export async function saveConfig(config: VaultConfig): Promise<void> {
 }
 
 export async function getVaultPath(): Promise<string> {
+  if (process.env.NEXUS_VAULT_PATH) return process.env.NEXUS_VAULT_PATH;
   const config = await loadConfig();
   return config.vaultPath.replace(/^~/, homedir());
 }

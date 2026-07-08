@@ -1,7 +1,6 @@
-import { readFile, appendFile, mkdir } from 'fs/promises';
+import { readFile, appendFile, writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
-import { spawnSync } from 'child_process';
 import {
   saveMemory,
   getVaultPath,
@@ -11,10 +10,22 @@ import {
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
 import { embed, searchSimilar } from './embeddings.js';
+import { callClaude } from './llm.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
+const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
 const STATE_PATH = join(homedir(), '.nexus', 'extract-state.json');
 const SIMILARITY_THRESHOLD = 0.85;
+const EXTRACT_METRICS_CAP = 1000;
+
+const DEFAULT_EXTRACT_MODEL = 'claude-haiku-4-5';
+
+function resolveExtractModel(): string {
+  return (
+    process.env.NEXUS_EXTRACT_MODEL ||
+    DEFAULT_EXTRACT_MODEL
+  );
+}
 
 // The Stop event payload Claude Code writes to stdin
 interface StopEvent {
@@ -77,8 +88,31 @@ async function loadState(): Promise<ExtractState> {
 async function saveState(state: ExtractState): Promise<void> {
   try {
     await mkdir(join(homedir(), '.nexus'), { recursive: true });
-    const { writeFile } = await import('fs/promises');
     await writeFile(STATE_PATH, JSON.stringify(state, null, 2), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
+
+async function logUsage(record: {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  ts: string;
+}): Promise<void> {
+  try {
+    await mkdir(join(homedir(), '.nexus'), { recursive: true });
+    let lines: string[] = [];
+    try {
+      const raw = await readFile(METRICS_PATH, 'utf-8');
+      lines = raw.trim().split('\n').filter(Boolean);
+    } catch {
+      // file doesn't exist yet
+    }
+    lines.push(JSON.stringify(record));
+    if (lines.length > EXTRACT_METRICS_CAP) lines = lines.slice(lines.length - EXTRACT_METRICS_CAP);
+    await writeFile(METRICS_PATH, lines.join('\n') + '\n', 'utf-8');
   } catch {
     // non-fatal
   }
@@ -119,7 +153,6 @@ function readTranscriptTurns(
 }
 
 function deriveProjectFromCwd(cwd: string): { project: string; tier: Tier } {
-  // Map known project directories to project names
   const devDir = join(homedir(), 'dev');
   if (cwd.startsWith(devDir)) {
     const rel = cwd.slice(devDir.length + 1).split('/')[0];
@@ -128,28 +161,10 @@ function deriveProjectFromCwd(cwd: string): { project: string; tier: Tier } {
   return { project: '', tier: 'global' };
 }
 
-function buildExtractionPrompt(
-  turns: Array<{ role: 'user' | 'assistant'; text: string }>,
-  existingMemories: Array<{ id: string; title?: string; content: string }>,
-): string {
-  const convo = turns
-    .map((t) => `${t.role.toUpperCase()}: ${t.text}`)
-    .join('\n\n');
-
-  const existing = existingMemories
-    .slice(0, 60)
-    .map((m) => `- ${m.id}: ${(m.title || m.content.split('\n')[0]).slice(0, 80)}`)
-    .join('\n');
-
-  return `You are analyzing a Claude Code session transcript to extract durable memories and an episode summary.
-
-EXISTING MEMORIES (do not duplicate these):
-${existing || '(none yet)'}
-
-CONVERSATION:
-${convo}
-
-Your task: identify information from this conversation worth preserving for future sessions.
+// Static block — eligible for prompt caching once it grows past the minimum prefix.
+// Note: at ~500 tokens this is below Haiku's 2048-token cache threshold; the split
+// is structurally correct and caching will engage automatically as the prompt grows.
+export const EXTRACTION_SYSTEM_PROMPT = `You are analyzing a Claude Code session transcript to extract durable memories and an episode summary.
 
 MEMORY TYPES:
 - preference: how the user likes things done; explicit corrections ("don't do X", "always do Y")
@@ -190,26 +205,34 @@ Respond ONLY with valid JSON matching this schema exactly:
 }
 
 If no episode should be saved, set "episode" to null.`;
+
+export function buildExtractionUserMessage(
+  turns: Array<{ role: 'user' | 'assistant'; text: string }>,
+  existingMemories: Array<{ id: string; title?: string; content: string }>,
+): string {
+  const existing = existingMemories
+    .slice(0, 60)
+    .map((m) => `- ${m.id}: ${(m.title || m.content.split('\n')[0]).slice(0, 80)}`)
+    .join('\n');
+
+  const convo = turns
+    .map((t) => `${t.role.toUpperCase()}: ${t.text}`)
+    .join('\n\n');
+
+  return `EXISTING MEMORIES (do not duplicate these):
+${existing || '(none yet)'}
+
+CONVERSATION:
+${convo}`;
 }
 
-function callClaude(prompt: string): string | null {
-  try {
-    const result = spawnSync(
-      'claude',
-      ['-p', prompt, '--output-format', 'text'],
-      { encoding: 'utf-8', timeout: 90000, maxBuffer: 1024 * 1024 * 5 },
-    );
-    if (result.status !== 0) return null;
-    return result.stdout.trim();
-  } catch {
-    return null;
-  }
-}
-
-function parseResult(raw: string): ExtractionResult | null {
+export function parseResult(raw: string): ExtractionResult | null {
   try {
     const cleaned = raw.replace(/^```[a-z]*\n?/m, '').replace(/```$/m, '').trim();
-    return JSON.parse(cleaned) as ExtractionResult;
+    const parsed = JSON.parse(cleaned) as ExtractionResult;
+    // Validate shape
+    if (!Array.isArray(parsed.memories)) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -240,10 +263,8 @@ export async function extract(opts: {
   const { project, tier } = deriveProjectFromCwd(opts.cwd || process.cwd());
   const vaultPath = await getVaultPath();
 
-  // Load state to find where we left off
   const state = await loadState();
 
-  // Read transcript
   let lines: string[];
   try {
     const raw = await readFile(opts.transcriptPath, 'utf-8');
@@ -259,7 +280,6 @@ export async function extract(opts: {
     return;
   }
 
-  // Load existing memories for context (titles/ids to avoid duplicates)
   const existing = await listMemories();
   const existingSummary = existing.map((m) => ({
     id: m.id,
@@ -267,18 +287,36 @@ export async function extract(opts: {
     content: m.content,
   }));
 
-  const prompt = buildExtractionPrompt(turns, existingSummary);
-  await log(`Extracting from ${turns.length} new turns (session: ${opts.sessionId ?? 'unknown'})`);
+  const model = resolveExtractModel();
+  const userMessage = buildExtractionUserMessage(turns, existingSummary);
+  await log(`Extracting from ${turns.length} new turns (session: ${opts.sessionId ?? 'unknown'}, model: ${model})`);
 
-  const raw = callClaude(prompt);
-  if (!raw) {
-    await log('Claude call failed');
+  const response = await callClaude({
+    model,
+    system: EXTRACTION_SYSTEM_PROMPT,
+    prompt: userMessage,
+    maxTokens: 4096,
+  });
+
+  if (!response) {
+    await log('Claude SDK call failed. Check ANTHROPIC_API_KEY.');
     return;
   }
 
-  const result = parseResult(raw);
+  // Log usage
+  const usageRecord = {
+    model,
+    inputTokens: response.usage.inputTokens,
+    outputTokens: response.usage.outputTokens,
+    cacheReadTokens: response.usage.cacheReadTokens,
+    ts: new Date().toISOString(),
+  };
+  await log(`Usage: input=${usageRecord.inputTokens} output=${usageRecord.outputTokens} cacheRead=${usageRecord.cacheReadTokens}`);
+  await logUsage(usageRecord);
+
+  const result = parseResult(response.text);
   if (!result) {
-    await log(`Failed to parse Claude response: ${raw.slice(0, 200)}`);
+    await log(`Failed to parse Claude response: ${response.text.slice(0, 200)}`);
     return;
   }
 
@@ -288,7 +326,6 @@ export async function extract(opts: {
   for (const m of result.memories ?? []) {
     if (!m.content || !m.type || !m.title) { skipped++; continue; }
 
-    // Dedup check via vector similarity
     const existingId = await isSimilarToExisting(vaultPath, m.content, SIMILARITY_THRESHOLD);
     if (existingId) {
       await log(`Skipped "${m.title}" — similar to existing ${existingId}`);
@@ -332,6 +369,5 @@ export async function extract(opts: {
 
   await log(`Done: ${saved} saved, ${skipped} skipped`);
 
-  // Advance state so next run only processes new turns
   if (lastUuid) await saveState({ lastUuid });
 }
