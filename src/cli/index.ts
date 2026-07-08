@@ -169,13 +169,42 @@ export function runCli() {
     .option('-v, --verbose', 'Show full content')
     .option('--why', 'Show score breakdown for each result')
     .action(async (query, opts) => {
-      const results = await searchMemories(query, {
-        type: opts.type as MemoryType | undefined,
-        tier: opts.tier as Tier | undefined,
+      const limit = parseInt(opts.limit);
+      const typeFilter = opts.type as MemoryType | undefined;
+      const tierFilter = opts.tier as Tier | undefined;
+
+      const kwResults = await searchMemories(query, {
+        type: typeFilter,
+        tier: tierFilter,
         project: opts.project,
-        limit: parseInt(opts.limit),
+        limit,
         explain: opts.why,
       });
+
+      const seen = new Set<string>(kwResults.map((m) => m.id));
+      const results: Array<(typeof kwResults)[number] & { _source?: string }> = kwResults.map(
+        (m) => ({ ...m, _source: 'keyword' }),
+      );
+
+      // Vector pass — same path the hook uses
+      try {
+        const vaultPath = await getVaultPath();
+        const allMems = await listMemories();
+        const queryVec = await embed(query);
+        const hits = await searchSimilar(vaultPath, queryVec, { limit });
+        const memMap = new Map(allMems.map((m) => [m.id, m]));
+        const semanticHits = mergeSemanticHits(hits, memMap, seen);
+        for (const m of semanticHits) {
+          // Apply the same type/tier/project filters the keyword pass used
+          if (typeFilter && m.type !== typeFilter) continue;
+          if (tierFilter && m.tier !== tierFilter) continue;
+          if (opts.project && m.project !== opts.project) continue;
+          results.push({ ...m, score: 0, _source: 'semantic' });
+        }
+      } catch {
+        // Index not built or unavailable — keyword-only results
+      }
+
       if (results.length === 0) {
         console.log(`No memories found for: "${query}"`);
         return;
@@ -183,6 +212,9 @@ export function runCli() {
       console.log(`${results.length} results for "${query}":`);
       for (const m of results) {
         printMemory(m, opts.verbose);
+        if (m._source === 'semantic') {
+          console.log('    [vector]');
+        }
         if (opts.why && (m as any).scoreBreakdown) {
           const b = (m as any).scoreBreakdown;
           console.log(
