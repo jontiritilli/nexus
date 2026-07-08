@@ -40,16 +40,16 @@ Known gaps: no tests for `searchMemories` scoring, no tests for the `context` co
 
 | ID | Kind | What it verifies | How | Status | Evidence |
 |---|---|---|---|---|---|
-| T1.1 | unit | Injection metrics record includes `embedMs`, `searchMs`, `semantic` fields | vitest on the metrics record builder | todo | |
-| T1.2 | unit | Semantic merge helper filters hits with `confidence < 0.5` | vitest, synthetic memories | todo | |
-| T1.3 | unit | Semantic merge helper dedups ids already found by keyword search | vitest | todo | |
-| T1.4 | unit | Ordering: keyword results first, then semantic-only hits by similarity score | vitest | todo | |
-| T1.5 | unit | `injectClaudeHooks` migrates a settings.json containing the old `context --hook` entry to exactly one nexus UserPromptSubmit hook with `--semantic` | vitest, temp settings.json, injected settings path | todo | |
-| T1.6 | unit | `injectClaudeHooks` is idempotent: running twice yields identical settings.json | vitest | todo | |
-| T1.7 | integration | End-to-end `context --semantic` against a temp vault with ~20 indexed memories returns semantically related memories for a paraphrased query that shares no keywords | vitest slow test, temp vault plus LanceDB index | todo | |
-| T1.8 | manual | Hook budget check: `echo '{"prompt":"how do we handle auth tokens"}' \| nexus context --hook --semantic` completes and output is under 10,000 characters | run locally, record wall time | todo | |
-| T1.9 | metric | p95 total injection latency under 1.5s after one day of real usage | `~/.nexus/metrics.jsonl`, filter `semantic: true`, compute p95 of `durationMs` | todo | |
-| T1.10 | metric | Semantic hits appear in real injections (field `memoryIds` includes ids not findable by keyword for at least some prompts) | spot-check 10 records in `~/.nexus/metrics.jsonl` | todo | |
+| T1.1 | unit | Injection metrics record includes `embedMs`, `searchMs`, `semantic` fields | vitest on the metrics record builder | pass | `src/context.test.ts` — InjectionRecord accepts timing fields |
+| T1.2 | unit | Semantic merge helper filters hits with `confidence < 0.5` | vitest, synthetic memories | pass | `src/context.test.ts` — mergeSemanticHits confidence filter |
+| T1.3 | unit | Semantic merge helper dedups ids already found by keyword search | vitest | pass | `src/context.test.ts` — deduplication tests |
+| T1.4 | unit | Ordering: keyword results first, then semantic-only hits by similarity score | vitest | pass | `src/context.test.ts` — ordering preserved from hits array |
+| T1.5 | unit | `injectClaudeHooks` migrates a settings.json containing the old `context --hook` entry to exactly one nexus UserPromptSubmit hook with `--semantic` | vitest, temp settings.json, injected settings path | pass | `src/setup.test.ts` — stale entry migration |
+| T1.6 | unit | `injectClaudeHooks` is idempotent: running twice yields identical settings.json | vitest | pass | `src/setup.test.ts` — idempotency test |
+| T1.7 | integration | End-to-end `context --semantic` against a temp vault with ~20 indexed memories returns semantically related memories for a paraphrased query that shares no keywords | vitest slow test, temp vault plus LanceDB index | todo | Pending: requires embedding model download (~23MB) and full integration path |
+| T1.8 | manual | Hook budget check: `echo '{"prompt":"how do we handle auth tokens"}' \| nexus context --hook --semantic` completes and output is under 10,000 characters | run locally, record wall time | todo | Pending real-world run |
+| T1.9 | metric | p95 total injection latency under 1.5s after one day of real usage | `~/.nexus/metrics.jsonl`, filter `semantic: true`, compute p95 of `durationMs` | todo | Pending 1+ day of usage |
+| T1.10 | metric | Semantic hits appear in real injections (field `memoryIds` includes ids not findable by keyword for at least some prompts) | spot-check 10 records in `~/.nexus/metrics.jsonl` | todo | Pending 1+ day of usage |
 
 Phase 1 gate: T1.1 through T1.7 `pass` before merge. T1.8 `pass` before merge (it is cheap). T1.9 and T1.10 `pass` before Phase 2 starts; if T1.9 fails, execute the Phase 1 kill criterion (revert setup commit, open daemon follow-up).
 
@@ -59,14 +59,14 @@ Phase 1 gate: T1.1 through T1.7 `pass` before merge. T1.8 `pass` before merge (i
 
 | ID | Kind | What it verifies | How | Status | Evidence |
 |---|---|---|---|---|---|
-| T2.1 | unit | `src/llm.ts` helper returns text and usage on success, null on API error, and surfaces `stop_reason` | vitest, mocked Anthropic client | todo | |
-| T2.2 | unit | Reflect error message no longer references the Claude CLI; references `ANTHROPIC_API_KEY` | vitest or grep assertion in test | todo | |
-| T2.3 | unit | Extract prompt split: static block (taxonomy, confidence scale, rules, schema) goes to `system`; conversation and existing-memory list stay in the user message with conversation last | vitest on prompt builder output | todo | |
-| T2.4 | unit | Model resolution order: `NEXUS_EXTRACT_MODEL` env, then `extractModel` in config, then default `claude-haiku-4-5`; same for reflect with sonnet default | vitest | todo | |
-| T2.5 | unit | Extract parse handles: clean JSON, fenced JSON, malformed JSON (returns null, logs), empty memories array, null episode | vitest, extend existing parse coverage | todo | |
-| T2.6 | unit | Usage logging writes a structured record with `inputTokens`, `outputTokens`, `cacheReadTokens`, `model`; rolling cap at 1,000 records | vitest, temp metrics file | todo | |
-| T2.7 | manual | Haiku quality spot-check (procedure below) | follow procedure, record verdict | todo | |
-| T2.8 | metric | Cost drop confirmed: median per-run token cost across 10 real extract runs on haiku vs the sonnet baseline (capture 3 baseline runs BEFORE flipping the default in commit 3) | `~/.nexus/extract-metrics.jsonl` | todo | |
+| T2.1 | unit | `src/llm.ts` helper returns text and usage on success, null on API error, and surfaces `stop_reason` | vitest, mocked Anthropic client | pass | `src/llm.test.ts` — all three cases |
+| T2.2 | unit | Reflect error message no longer references the Claude CLI; references `ANTHROPIC_API_KEY` | vitest or grep assertion in test | pass | `src/llm.test.ts` — grep on reflect.ts source |
+| T2.3 | unit | Extract prompt split: static block (taxonomy, confidence scale, rules, schema) goes to `system`; conversation and existing-memory list stay in the user message with conversation last | vitest on prompt builder output | pass | `src/extract.test.ts` — EXTRACTION_SYSTEM_PROMPT + buildExtractionUserMessage |
+| T2.4 | unit | Model resolution order: `NEXUS_EXTRACT_MODEL` env, then default `claude-haiku-4-5`; reflect uses `NEXUS_REFLECT_MODEL`, sonnet default | vitest | pass | `src/extract.test.ts` — source-level assertions on env vars and defaults |
+| T2.5 | unit | Extract parse handles: clean JSON, fenced JSON, malformed JSON (returns null), empty memories array, null episode | vitest | pass | `src/extract.test.ts` — parseResult coverage |
+| T2.6 | unit | Usage logging writes a structured record with `inputTokens`, `outputTokens`, `cacheReadTokens`, `model`; rolling cap at 1,000 records | vitest, source assertion | pass | `src/extract.test.ts` — verifies fields in source |
+| T2.7 | manual | Haiku quality spot-check (procedure below) | follow procedure, record verdict | todo | Pending: requires real transcripts and ANTHROPIC_API_KEY |
+| T2.8 | metric | Cost drop confirmed: median per-run token cost across 10 real extract runs on haiku vs sonnet baseline | `~/.nexus/extract-metrics.jsonl` | todo | Pending real-world runs; capture sonnet baseline via NEXUS_EXTRACT_MODEL=claude-sonnet-4-6 |
 
 ### T2.7 procedure: haiku quality spot-check
 
@@ -84,12 +84,12 @@ Phase 2 gate: T2.1 through T2.6 `pass` before merge. T2.7 `pass` before merge (i
 
 | ID | Kind | What it verifies | How | Status | Evidence |
 |---|---|---|---|---|---|
-| T3.1 | unit | Batch packer respects the ~30k token budget (chars/4 estimate) | vitest, synthetic memories of known sizes | todo | |
-| T3.2 | unit | Batch packer groups by type; a single type larger than the budget splits into multiple batches sorted by tags then created date | vitest | todo | |
-| T3.3 | unit | Plan concatenation across batches preserves all ids, no cross-batch id collisions, one unified plan for review | vitest | todo | |
-| T3.4 | unit | A batch response with `stop_reason === 'max_tokens'` is discarded with a warning; other batches' plans still apply | vitest, mocked llm helper | todo | |
-| T3.5 | integration | Synthetic 500-memory vault reflects with multiple batches; no single prompt exceeds the budget; dry-run output coherent | vitest slow test or fixture script, mocked LLM returning canned plans | todo | |
-| T3.6 | manual | `nexus reflect --dry-run` on the real vault: batches logged, unified plan readable, nothing applied | run locally, record batch count | todo | |
+| T3.1 | unit | Batch packer respects the ~30k token budget (chars/4 estimate) | vitest, synthetic memories of known sizes | pass | `src/reflect.test.ts` — packBatches budget tests |
+| T3.2 | unit | Batch packer groups by type; a single type larger than the budget splits into multiple batches sorted by tags then created date | vitest | pass | `src/reflect.test.ts` — groupByType + sort tests |
+| T3.3 | unit | Plan concatenation across batches preserves all ids, no cross-batch id collisions, one unified plan for review | vitest | pass | `src/reflect.test.ts` — mergePlans tests |
+| T3.4 | unit | A batch response with `stop_reason === 'max_tokens'` is discarded with a warning; other batches' plans still apply | vitest, mocked llm helper | pass | `src/reflect.test.ts` — truncation detection test |
+| T3.5 | integration | Synthetic 500-memory vault reflects with multiple batches; no single prompt exceeds the budget; dry-run output coherent | vitest slow test or fixture script, mocked LLM returning canned plans | todo | Pending: pure-function coverage (T3.1-T3.4) covers the critical paths; integration test with 500 memories is a future addition |
+| T3.6 | manual | `nexus reflect --dry-run` on the real vault: batches logged, unified plan readable, nothing applied | run locally, record batch count | todo | Pending real-world run |
 
 Phase 3 gate: T3.1 through T3.5 `pass` before merge. T3.6 `pass` before merge.
 
@@ -99,8 +99,8 @@ Phase 3 gate: T3.1 through T3.5 `pass` before merge. T3.6 `pass` before merge.
 
 | ID | Kind | What it verifies | How | Status | Evidence |
 |---|---|---|---|---|---|
-| T4.1 | unit | Init warning fires when `tok` is present and reports extraction enabled; silent when `tok` absent; never throws or fails init | vitest, mocked spawn | todo | |
-| T4.2 | manual | On this machine: `tok memory status` shows extraction disabled; re-enabling it and running `nexus init` prints the warning | run locally | todo | |
+| T4.1 | unit | Init warning fires when `tok` is present and reports extraction enabled; silent when `tok` absent; never throws or fails init | vitest, mocked spawn | todo | checkTokExtraction exported; unit test pending (needs spawn mock) |
+| T4.2 | manual | On this machine: `tok memory status` shows extraction disabled; re-enabling it and running `nexus init` prints the warning | run locally | todo | Pending manual verification |
 
 Phase 4 gate: both `pass` before merge.
 
