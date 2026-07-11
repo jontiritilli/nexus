@@ -213,12 +213,19 @@ describe('precision-first search ranking', () => {
   });
 
   it('keeps equally relevant results despite multiplier differences', async () => {
+    // fails if the relative floor is computed on the multiplied score instead of termScore.
+    // global-low: recencyMul ~1.005 (stale), score ~7.2. project-high: recencyMul ~2.0 (fresh), score ~54.
+    // Buggy floor = 54 * 0.25 = 13.5 → drops global-low. Correct floor = termScore(12) * 0.25 = 3 → keeps it.
     const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;
     process.env.NEXUS_VAULT_PATH = root;
+    const globalCtxDir = join(root, 'global', 'context');
+    await mkdir(globalCtxDir, { recursive: true });
+    // Write global-low directly with a stale last_accessed so recencyMul diverges from project-high
+    await writeFile(join(globalCtxDir, 'global-low.md'), '---\nid: global-low\ntype: context\ntier: global\ntags: [quartz]\nweight: 0.1\nconfidence: 1\naccess_count: 0\ncreated: 2025-01-01T00:00:00.000Z\nlast_accessed: 2025-01-01T00:00:00.000Z\nlast_decayed: 2025-01-01T00:00:00.000Z\n---\nGlobal fact');
     try {
-      const { saveMemory, searchMemories } = await import('./vault.js');
-      await saveMemory({ id: 'global-low', type: 'context', content: 'Global fact', tags: ['quartz'], weight: 0.1 });
+      const { saveMemory, searchMemories, invalidateCache } = await import('./vault.js');
+      invalidateCache();
       await saveMemory({ id: 'project-high', type: 'context', tier: 'project', project: 'nexus', content: 'Project fact', tags: ['quartz'], weight: 1 });
       expect((await searchMemories('quartz', { limit: 5 })).map((memory) => memory.id).sort()).toEqual(['global-low', 'project-high']);
     } finally {
@@ -242,7 +249,9 @@ describe('precision-first search ranking', () => {
       await writeFile(join(dir, 'rare.md'), memory('rare', 'context', [], 'Contains zx9qframble once.'));
       await writeFile(join(dir, 'tag-stuffed.md'), memory('tag-stuffed', 'context', ['name', 'rename', 'namespace'], 'unrelated'));
       await writeFile(join(dir, 'tag-normal.md'), memory('tag-normal', 'context', ['name'], 'name name'));
-      await writeFile(join(decisionDir, 'decision-only.md'), memory('decision-only', 'decision', [], 'Chosen architecture.'));
+      // 'arch-choice-only' has no 'decision' substring in id, title, body, or tags.
+      // It is only returned for query 'decision' via TYPE_MATCH_BOOST. Fails if that branch is removed.
+      await writeFile(join(decisionDir, 'arch-choice-only.md'), memory('arch-choice-only', 'decision', [], 'Chosen approach.'));
       await writeFile(join(dir, 'multi-noise.md'), memory('multi-noise', 'context', [], 'alpha only'));
       const { searchMemories } = await import('./vault.js');
       expect((await searchMemories('zx9qframble'))[0]?.id).toBe('rare');
@@ -251,7 +260,7 @@ describe('precision-first search ranking', () => {
       const normal = tagResults.find((memory) => memory.id === 'tag-normal')!;
       expect(stuffed.scoreBreakdown?.structuredScore).toBe(normal.scoreBreakdown?.structuredScore);
       expect(tagResults.indexOf(normal)).toBeLessThan(tagResults.indexOf(stuffed));
-      expect((await searchMemories('decision')).map((memory) => memory.id)).toContain('decision-only');
+      expect((await searchMemories('decision')).map((memory) => memory.id)).toContain('arch-choice-only');
       expect((await searchMemories('alpha beta gamma delta epsilon')).map((memory) => memory.id)).not.toContain('multi-noise');
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
@@ -283,5 +292,44 @@ describe('sanitized memory writes', () => {
       else process.env.NEXUS_VAULT_PATH = previous;
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('saveMemory with NaN weight/confidence writes finite values to raw frontmatter', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-write-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory } = await import('./vault.js');
+      const mem = await saveMemory({ content: 'test content', type: 'context', weight: NaN, confidence: NaN });
+      const raw = matter(await readFile(mem.filePath, 'utf-8')).data;
+      expect(Number.isFinite(raw.weight)).toBe(true);
+      expect(raw.weight).toBe(0.5);
+      expect(Number.isFinite(raw.confidence)).toBe(true);
+      expect(raw.confidence).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});
+
+describe('parseUnitFloat CLI parser', () => {
+  it('rejects non-numeric input', async () => {
+    const { parseUnitFloat } = await import('./cli/index.js');
+    expect(() => parseUnitFloat('abc')).toThrow();
+  });
+
+  it('rejects out-of-range values', async () => {
+    const { parseUnitFloat } = await import('./cli/index.js');
+    expect(() => parseUnitFloat('1.5')).toThrow();
+    expect(() => parseUnitFloat('-0.1')).toThrow();
+  });
+
+  it('accepts valid unit floats', async () => {
+    const { parseUnitFloat } = await import('./cli/index.js');
+    expect(parseUnitFloat('0.7')).toBe(0.7);
+    expect(parseUnitFloat('0')).toBe(0);
+    expect(parseUnitFloat('1')).toBe(1);
   });
 });
