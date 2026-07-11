@@ -283,6 +283,8 @@ export function parseMemoryFile(
 ): Memory {
   const parsed = matter(raw);
   const d = parsed.data;
+  const finiteNumber = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   return {
     id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
     type: (d.type || 'preference') as MemoryType,
@@ -292,9 +294,9 @@ export function parseMemoryFile(
     created: d.created || '',
     last_accessed: d.last_accessed || d.created || '',
     last_decayed: d.last_decayed || d.created || '',
-    access_count: d.access_count ?? 0,
-    confidence: d.confidence ?? 1.0,
-    weight: d.weight ?? 0.5,
+    access_count: finiteNumber(d.access_count, 0),
+    confidence: finiteNumber(d.confidence, 1.0),
+    weight: finiteNumber(d.weight, 0.5),
     content: parsed.content.trim(),
     filePath,
     ...(d.title ? { title: d.title as string } : {}),
