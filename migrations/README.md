@@ -30,7 +30,7 @@ Apply only after reviewing and approving the preview:
 pnpm tsx migrations/2026-07-retrieval-integrity-cleanup.ts --apply
 ```
 
-The `clusters` array is a curated manifest of duplicate memories discovered during the retrieval-integrity investigation. `richest` retains the largest stripped body; `newest` retains the most recently modified original file. The script merges content and metadata, deletes losing files, strips legacy wiki-link sections, flags large memories, and rebuilds LanceDB.
+The `clusters` array is a curated manifest of duplicate memories discovered during the retrieval-integrity investigation. `richest` retains the largest stripped body; `newest` retains the most recently modified original file. The script merges content and metadata (including a union of all member tags, keeper's order first), deletes losing files, strips legacy wiki-link sections, flags large memories, and rebuilds LanceDB. Missing cluster members and single-member clusters are reported as skip lines rather than silently dropped.
 
 ## Prompt for an AI agent
 
