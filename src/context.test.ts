@@ -90,6 +90,18 @@ describe('mergeSemanticHits - ordering (T1.4)', () => {
   });
 });
 
+describe('mergeSemanticHits - relevance floor', () => {
+  it('excludes low-similarity vector noise', () => {
+    const mem = makeMemory('noise', 0.9);
+    const result = mergeSemanticHits(
+      [{ id: 'noise', score: 0.33 }],
+      new Map([['noise', mem]]),
+      new Set(),
+    );
+    expect(result).toEqual([]);
+  });
+});
+
 // T1.1: InjectionRecord type includes embedMs, searchMs, semantic fields
 describe('InjectionRecord fields (T1.1)', () => {
   it('InjectionRecord accepts optional timing and semantic fields', async () => {

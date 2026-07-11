@@ -133,3 +133,53 @@ describe('decay timestamp integrity', () => {
     }
   });
 });
+
+describe('precision-first search ranking', () => {
+  it('ranks structured identity matches above long incidental content', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, searchMemories } = await import('./vault.js');
+      await saveMemory({ id: 'identity', type: 'context', content: "The user's full name is Jon Tiritilli.", tags: ['name', 'identity'] });
+      await saveMemory({ id: 'filler', type: 'context', content: Array(30).fill('moduleNameMapper users/jon.tiritilli/branch name helper').join(' '), tags: ['architecture'] });
+      const results = await searchMemories('user name');
+      expect(results[0]?.id).toBe('identity');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('returns no keyword results for an unrelated query', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, searchMemories } = await import('./vault.js');
+      await saveMemory({ id: 'identity-only', type: 'context', content: 'The user prefers concise answers.', tags: ['communication'] });
+      expect(await searchMemories('kubernetes ingress')).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores conversational stop words in identity questions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, searchMemories } = await import('./vault.js');
+      await saveMemory({ id: 'identity-question', type: 'context', content: "The user's full name is Jon Tiritilli.", tags: ['name', 'identity'] });
+      await saveMemory({ id: 'incidental-question', type: 'context', content: 'What is my architecture and how is it configured?', tags: ['architecture'] });
+      expect((await searchMemories('what is my name'))[0]?.id).toBe('identity-question');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
