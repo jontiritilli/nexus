@@ -1,8 +1,8 @@
-import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import matter from 'gray-matter';
 import { rebuildIndex } from '../src/embeddings.js';
-import { finiteNumber, getVaultPath, listMemories, walkMarkdownFiles } from '../src/vault.js';
+import { finiteNumber, getVaultPath, listMemories, walkMarkdownFiles, writeMemoryFile } from '../src/vault.js';
 
 /**
  * One-time, vault-specific migration.
@@ -58,21 +58,48 @@ if (snapshots.has(artifact)) deletes.add(artifact);
 
 const merges: Array<{ keeper: Snapshot; losers: Snapshot[]; content: string; data: Record<string, unknown> }> = [];
 for (const cluster of clusters) {
-  const members = cluster.members
-    .map((relative) => snapshots.get(join(vaultPath, relative)))
+  const resolved = cluster.members.map((relative) => ({ relative, snapshot: snapshots.get(join(vaultPath, relative)) }));
+  for (const { relative, snapshot } of resolved) {
+    if (!snapshot) console.log(`skipped (missing): ${relative}`);
+  }
+  const members = resolved
+    .map(({ snapshot }) => snapshot)
     .filter((member): member is Snapshot => member !== undefined);
-  if (members.length < 2) continue;
+  if (members.length < 2) {
+    console.log(`cluster skipped (fewer than 2 members present): ${cluster.members[0]}`);
+    continue;
+  }
   const keeper = [...members].sort((a, b) =>
     cluster.policy === 'newest' ? b.mtime - a.mtime : b.bodyBytes - a.bodyBytes,
   )[0];
   const losers = members.filter((member) => member !== keeper);
   losers.forEach((loser) => deletes.add(loser.path));
-  const additions = losers.map((loser) => loser.stripped.trim()).filter((body) => body && !keeper.stripped.includes(body));
+  let merged = keeper.stripped.trim();
+  for (const loser of losers) {
+    const body = loser.stripped.trim();
+    if (body && !merged.includes(body)) merged = `${merged}\n\n${body}`;
+  }
   const data = { ...keeper.parsed.data };
-  data.weight = Math.max(...members.map((member) => finiteNumber(member.parsed.data.weight, 0.5)));
-  data.confidence = Math.max(...members.map((member) => finiteNumber(member.parsed.data.confidence, 1)));
+  const presentNumbers = (field: string) => members
+    .map((member) => member.parsed.data[field])
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const weights = presentNumbers('weight');
+  const confidences = presentNumbers('confidence');
+  data.weight = weights.length ? Math.max(...weights) : finiteNumber(keeper.parsed.data.weight, 0.5);
+  data.confidence = confidences.length ? Math.max(...confidences) : finiteNumber(keeper.parsed.data.confidence, 1);
   data.access_count = members.reduce((sum, member) => sum + finiteNumber(member.parsed.data.access_count, 0), 0);
-  merges.push({ keeper, losers, content: [keeper.stripped.trim(), ...additions].join('\n\n').trim(), data });
+  const tags: string[] = [];
+  const seenTags = new Set<string>();
+  for (const member of members) {
+    const memberTags = Array.isArray(member.parsed.data.tags) ? member.parsed.data.tags : [];
+    for (const tag of memberTags) {
+      if (typeof tag !== 'string' || seenTags.has(tag.toLowerCase())) continue;
+      seenTags.add(tag.toLowerCase());
+      tags.push(tag);
+    }
+  }
+  data.tags = tags;
+  merges.push({ keeper, losers, content: merged, data });
 }
 
 const mergeKeepers = new Set(merges.map((merge) => merge.keeper.path));
@@ -88,13 +115,17 @@ for (const memory of large) console.log(`large memory (${memory.bodyBytes} bytes
 
 if (!apply) {
   console.log('dry run only; pass --apply to write changes');
-  process.exit(0);
+} else {
+  for (const strip of strips) await writeMemoryFile(strip.path, strip.stripped, strip.parsed.data);
+  for (const merge of merges) await writeMemoryFile(merge.keeper.path, merge.content, merge.data);
+  await Promise.all([...deletes].map((path) => unlink(path)));
+  try {
+    const memories = await listMemories();
+    await rebuildIndex(vaultPath, memories);
+    console.log(`rebuilt embedding index for ${memories.length} memories`);
+    console.log('cleanup applied');
+  } catch (error) {
+    console.error(`files updated but index rebuild failed: ${error}. Run the index rebuild manually before relying on semantic search.`);
+    process.exitCode = 1;
+  }
 }
-
-for (const strip of strips) await writeFile(strip.path, matter.stringify(strip.stripped, strip.parsed.data), 'utf-8');
-for (const merge of merges) await writeFile(merge.keeper.path, matter.stringify(merge.content, merge.data), 'utf-8');
-await Promise.all([...deletes].map((path) => unlink(path)));
-const memories = await listMemories();
-await rebuildIndex(vaultPath, memories);
-console.log(`rebuilt embedding index for ${memories.length} memories`);
-console.log('cleanup applied');
