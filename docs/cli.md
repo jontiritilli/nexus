@@ -11,6 +11,8 @@ nexus add "Auth rewrite is driven by compliance req" --type context \
 
 Flags: `-t/--type`, `--tier global|project`, `--project <name>`, `--tags <a,b>`, `--title <slug>`, `--weight 0-1`, `--confidence 0-1`
 
+`--weight` and `--confidence` reject non-numeric and out-of-range values at parse time — nothing is written and a clear error is printed instead of silently coercing to a default.
+
 ---
 
 ## Search

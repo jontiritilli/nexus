@@ -14,7 +14,7 @@
     "clean": "rm -rf dist",
     "prebuild": "rm -rf dist",
     "postbuild": "chmod +x dist/index.js",
-    "type-check": "tsc --noEmit",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.migrations.json",
     "test": "vitest run",
     "test:watch": "vitest"
   },

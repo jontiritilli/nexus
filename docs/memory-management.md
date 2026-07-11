@@ -61,15 +61,29 @@ Any one strong dimension (high weight, recent access, or non-zero access count) 
 
 ## How search ranks results
 
-Keyword search scores by term frequency across content, tags, and ID — then applies multipliers:
+Keyword search builds a `termScore` from additive boosts across fields, then multiplies by three factors:
+
+**Additive field boosts (per matching search term)**
+
+| Field | Boost | Notes |
+|---|---|---|
+| Tag (exact match) | +12 | Highest signal — intent is explicit |
+| Tag (substring match) | +4 | |
+| ID or title | +4 | |
+| Type (`type:decision` etc.) | +2 | Only when term matches the type name exactly |
+| Body content | +1 per occurrence, cap 3 | Prevents body-stuffing |
+
+**Score multipliers applied to `termScore`**
 
 | Multiplier | Formula | Effect |
 |---|---|---|
 | Weight | `0.5 + weight` | Range 0.5–1.5× |
-| Recency | `1 + 1/(days_since_access + 1)` | Recently accessed memories score slightly higher |
-| Tier boost | 1.5× for project memories when project filter is active | More specific context wins |
+| Tier | 1.5× for `project`-tier memories, 1.0× for `global` | Always applied — not conditional on filters |
+| Recency | `1 + 1/(days_since_access + 1)` | ~2.0× just accessed, ~1.0× after a year |
 
-Tags are the highest-signal field: a tag match scores **3×** vs 1× for a content match.
+**Relevance floor**
+
+After ranking, any result whose `termScore` is below 25% of the top result's `termScore` is dropped. This prevents low-signal tail results from appearing when a strong primary match exists, without suppressing equally-relevant results that happen to score lower due to weight or recency differences.
 
 ---
 
@@ -110,6 +124,14 @@ One Claude call runs per batch. The resulting plans are concatenated into a sing
 **Truncation handling:** if a batch response ends with `stop_reason: max_tokens`, that batch's plan is discarded and a warning is printed. Other batches still apply. Use `nexus reflect --type <type>` to narrow scope and avoid oversized batches.
 
 **Model:** `nexus reflect` uses `claude-sonnet-4-6` by default. Override with `NEXUS_REFLECT_MODEL=<model>` or `reflectModel` in `~/.nexus/config.json`.
+
+---
+
+## Input validation and sanitization
+
+`weight` and `confidence` are both clamped to the range 0.0–1.0.
+
+The CLI (`--weight`, `--confidence`) rejects non-numeric or out-of-range values at parse time with a clear error — nothing is written. The MCP `save_memory` tool returns a tool error on bad input. As a last line of defense, `saveMemory` in the vault coerces any non-finite value (NaN, Infinity, undefined) to its default (weight: 0.5, confidence: 1.0) before writing to disk.
 
 ---
 
