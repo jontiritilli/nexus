@@ -283,6 +283,8 @@ export function parseMemoryFile(
 ): Memory {
   const parsed = matter(raw);
   const d = parsed.data;
+  const finiteNumber = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   return {
     id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
     type: (d.type || 'preference') as MemoryType,
@@ -292,9 +294,9 @@ export function parseMemoryFile(
     created: d.created || '',
     last_accessed: d.last_accessed || d.created || '',
     last_decayed: d.last_decayed || d.created || '',
-    access_count: d.access_count ?? 0,
-    confidence: d.confidence ?? 1.0,
-    weight: d.weight ?? 0.5,
+    access_count: finiteNumber(d.access_count, 0),
+    confidence: finiteNumber(d.confidence, 1.0),
+    weight: finiteNumber(d.weight, 0.5),
     content: parsed.content.trim(),
     filePath,
     ...(d.title ? { title: d.title as string } : {}),
@@ -492,6 +494,8 @@ export async function searchMemories(
       score: number;
       scoreBreakdown?: {
         termScore: number;
+        bodyScore: number;
+        structuredScore: number;
         weightMul: number;
         tierMul: number;
         recencyMul: number;
@@ -507,24 +511,41 @@ export async function searchMemories(
   if (opts?.project)
     memories = memories.filter((m) => m.project === opts.project);
 
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const stopWords = new Set(['a', 'an', 'and', 'are', 'do', 'does', 'for', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'the', 'to', 'what', 'who']);
+  const terms = query.toLowerCase().split(/\s+/).filter((term) => term && !stopWords.has(term));
   const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
   const now = Date.now();
 
   const scored = memories
     .filter((m) => m.confidence >= 0.5)
     .map((m) => {
-      const haystack = [m.id, m.content, m.tags.join(' '), m.type]
-        .join(' ')
-        .toLowerCase();
+      const body = m.content.toLowerCase();
+      const id = m.id.toLowerCase();
+      const title = m.title?.toLowerCase() ?? '';
       let termScore = 0;
+      let bodyScore = 0;
+      let structuredScore = 0;
+      let structuredHit = false;
       for (const term of terms) {
         const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const count = (haystack.match(new RegExp(escaped, 'g')) || []).length;
-        termScore += count;
-        if (m.id.includes(term)) termScore += 2;
-        if (m.tags.some((t) => t.toLowerCase().includes(term))) termScore += 3;
+        const count = (body.match(new RegExp(escaped, 'g')) || []).length;
+        bodyScore += Math.min(count, 3);
+        if (id.includes(term) || title.includes(term)) {
+          structuredScore += 4;
+          structuredHit = true;
+        }
+        for (const tag of m.tags) {
+          const normalized = tag.toLowerCase();
+          if (normalized === term) {
+            structuredScore += 12;
+            structuredHit = true;
+          } else if (normalized.includes(term)) {
+            structuredScore += 4;
+            structuredHit = true;
+          }
+        }
       }
+      termScore = bodyScore + structuredScore;
       const weightMul = 0.5 + m.weight;
       const tierMul = tierBoost[m.tier] ?? 1;
       const lastDate = m.last_accessed || m.created;
@@ -535,17 +556,20 @@ export async function searchMemories(
       const score = termScore * weightMul * tierMul * recencyMul;
       const result: Memory & { score: number; scoreBreakdown?: any } = {
         ...m,
-        score,
+        score: termScore >= 2 || structuredHit ? score : 0,
       };
       if (opts?.explain) {
-        result.scoreBreakdown = { termScore, weightMul, tierMul, recencyMul };
+        result.scoreBreakdown = { termScore, bodyScore, structuredScore, weightMul, tierMul, recencyMul };
       }
       return result;
     });
 
-  const results = scored
+  const ranked = scored
     .filter((m) => m.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score);
+  const relevanceFloor = (ranked[0]?.score ?? 0) * 0.25;
+  const results = ranked
+    .filter((m) => m.score >= relevanceFloor)
     .slice(0, opts?.limit ?? 5);
 
   for (const m of results) touchMemory(m).catch(() => {});
@@ -664,6 +688,24 @@ export async function decayAllMemories(opts?: {
     const lastDecayed = m.last_decayed
       ? new Date(m.last_decayed).getTime()
       : new Date(m.created).getTime();
+    if (!Number.isFinite(lastDecayed)) {
+      if (!opts?.dryRun) {
+        try {
+          const raw = await readFile(m.filePath, 'utf-8');
+          const parsed = matter(raw);
+          parsed.data.last_decayed = new Date(nowMs).toISOString();
+          await writeFile(
+            m.filePath,
+            matter.stringify(parsed.content, parsed.data),
+            'utf-8',
+          );
+        } catch {
+          // Count malformed or unreadable memories as skipped below.
+        }
+      }
+      skipped++;
+      continue;
+    }
     const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
     if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) {
       skipped++;
@@ -675,6 +717,10 @@ export async function decayAllMemories(opts?: {
       0.1,
       m.weight * Math.pow(DECAY_RATE, daysSinceDecay),
     );
+    if (!Number.isFinite(newWeight)) {
+      skipped++;
+      continue;
+    }
 
     if (!opts?.dryRun) {
       try {

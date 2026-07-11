@@ -11,9 +11,11 @@ export function mergeSemanticHits(
   hits: Array<{ id: string; score: number }>,
   memMap: Map<string, Memory>,
   seen: Set<string>,
+  minScore = 0.5,
 ): Memory[] {
   const result: Memory[] = [];
-  for (const { id } of hits) {
+  for (const { id, score } of hits) {
+    if (score < minScore) continue;
     if (seen.has(id)) continue;
     const m = memMap.get(id);
     if (!m) continue;
