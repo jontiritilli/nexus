@@ -666,6 +666,24 @@ export async function decayAllMemories(opts?: {
     const lastDecayed = m.last_decayed
       ? new Date(m.last_decayed).getTime()
       : new Date(m.created).getTime();
+    if (!Number.isFinite(lastDecayed)) {
+      if (!opts?.dryRun) {
+        try {
+          const raw = await readFile(m.filePath, 'utf-8');
+          const parsed = matter(raw);
+          parsed.data.last_decayed = new Date(nowMs).toISOString();
+          await writeFile(
+            m.filePath,
+            matter.stringify(parsed.content, parsed.data),
+            'utf-8',
+          );
+        } catch {
+          // Count malformed or unreadable memories as skipped below.
+        }
+      }
+      skipped++;
+      continue;
+    }
     const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
     if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) {
       skipped++;
@@ -677,6 +695,10 @@ export async function decayAllMemories(opts?: {
       0.1,
       m.weight * Math.pow(DECAY_RATE, daysSinceDecay),
     );
+    if (!Number.isFinite(newWeight)) {
+      skipped++;
+      continue;
+    }
 
     if (!opts?.dryRun) {
       try {

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { writeFile, mkdir } from 'fs/promises';
+import matter from 'gray-matter';
 
 // We need to mock the vault path before importing vault functions
 let tempVault: string;
@@ -82,5 +83,53 @@ describe('recency boost', () => {
     expect(recencyBoost(0)).toBeCloseTo(2.0);
     expect(recencyBoost(1)).toBeCloseTo(1.5);
     expect(recencyBoost(365)).toBeLessThan(1.003);
+  });
+});
+
+describe('decay timestamp integrity', () => {
+  it('backfills last_decayed without changing weight when timestamps are missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-decay-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'global', 'context');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'missing-dates.md');
+    await writeFile(file, '---\nid: missing-dates\ntype: context\nweight: 0.7\n---\ncontent');
+
+    try {
+      const { decayAllMemories } = await import('./vault.js');
+      const result = await decayAllMemories();
+      const parsed = matter(await readFile(file, 'utf-8'));
+      expect(result.skipped).toBe(1);
+      expect(parsed.data.weight).toBe(0.7);
+      expect(Number.isFinite(parsed.data.weight)).toBe(true);
+      expect(Number.isFinite(new Date(parsed.data.last_decayed).getTime())).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('decays a memory with valid old timestamps', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-decay-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'global', 'context');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'valid-dates.md');
+    await writeFile(file, '---\nid: valid-dates\ntype: context\ncreated: 2020-01-01T00:00:00.000Z\nlast_decayed: 2020-01-01T00:00:00.000Z\nweight: 0.7\n---\ncontent');
+
+    try {
+      const { decayAllMemories } = await import('./vault.js');
+      await decayAllMemories();
+      const weight = matter(await readFile(file, 'utf-8')).data.weight;
+      expect(weight).toBeLessThan(0.7);
+      expect(weight).toBeGreaterThanOrEqual(0.1);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
