@@ -85,6 +85,14 @@ export const rememberTool = {
             .map((t) => t.trim())
             .filter(Boolean)
         : [];
+      for (const [field, value] of [['weight', args.weight], ['confidence', args.confidence]] as const) {
+        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) {
+          return {
+            content: [{ type: 'text', text: `Invalid ${field}: must be a number between 0 and 1` }],
+            isError: true,
+          };
+        }
+      }
       const memory = await saveMemory({
         content,
         type: args.type as MemoryType,
