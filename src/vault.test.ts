@@ -43,6 +43,26 @@ describe('memory type validation', () => {
   });
 });
 
+describe('numeric frontmatter parsing', () => {
+  it.each([
+    ['weight: .nan', 0.5],
+    ['weight: "heavy"', 0.5],
+    ['', 0.5],
+  ])('defaults invalid %s to a finite weight', async (weightLine, expected) => {
+    const { parseMemoryFile } = await import('./vault.js');
+    const raw = `---\nid: test\ntype: context\ntier: global\n${weightLine}\n---\nidentity memory`;
+    expect(parseMemoryFile('/tmp/test.md', raw).weight).toBe(expected);
+  });
+
+  it('defaults invalid confidence and access count', async () => {
+    const { parseMemoryFile } = await import('./vault.js');
+    const raw = '---\nid: test\ntype: context\nconfidence: .nan\naccess_count: nope\n---\ncontent';
+    const memory = parseMemoryFile('/tmp/test.md', raw);
+    expect(memory.confidence).toBe(1);
+    expect(memory.access_count).toBe(0);
+  });
+});
+
 describe('pruneMemories thresholds', () => {
   it('prunes only when all three conditions met', () => {
     // Logic test: a memory with weight >= 0.4 should NOT be pruned
