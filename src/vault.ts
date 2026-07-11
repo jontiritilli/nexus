@@ -157,6 +157,8 @@ export async function saveMemory(params: {
   source?: 'manual' | 'extract';
   session_id?: string;
 }): Promise<Memory> {
+  const weight = finiteNumber(params.weight, 0.5);
+  const confidence = finiteNumber(params.confidence, 1);
   const vaultPath = await getVaultPath();
   const tier = params.tier ?? 'global';
   const project = params.project ?? '';
@@ -180,17 +182,13 @@ export async function saveMemory(params: {
     last_accessed: ts,
     last_decayed: ts,
     access_count: 0,
-    confidence: params.confidence ?? 1.0,
-    weight: params.weight ?? 0.5,
+    confidence,
+    weight,
   };
   if (params.title) frontmatter.title = params.title;
   if (params.source) frontmatter.source = params.source;
   if (params.session_id) frontmatter.session_id = params.session_id;
 
-  const fileContent = matter.stringify(
-    '\n' + params.content.trim(),
-    frontmatter,
-  );
   const filePath = memoryFilePath(
     vaultPath,
     params.type,
@@ -199,7 +197,7 @@ export async function saveMemory(params: {
     project,
     filename,
   );
-  await writeFile(filePath, fileContent, 'utf-8');
+  await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
   invalidateCache();
 
   const memory: Memory = {
@@ -212,8 +210,8 @@ export async function saveMemory(params: {
     last_accessed: ts,
     last_decayed: ts,
     access_count: 0,
-    confidence: params.confidence ?? 1.0,
-    weight: params.weight ?? 0.5,
+    confidence,
+    weight,
     content: params.content.trim(),
     filePath,
     ...(params.title ? { title: params.title } : {}),
@@ -244,6 +242,7 @@ const TAG_EXACT_BOOST = 12;
 const TAG_SUBSTRING_BOOST = 4;
 const TYPE_MATCH_BOOST = 2;
 const RELATIVE_FLOOR = 0.25;
+const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'do', 'does', 'for', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'the', 'to', 'what', 'who']);
 
 export function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -265,7 +264,7 @@ function sanitizeFrontmatter(data: Record<string, unknown>): void {
   data.access_count = finiteNumber(data.access_count, 0);
 }
 
-async function writeMemoryFile(filePath: string, content: string, data: Record<string, unknown>): Promise<void> {
+export async function writeMemoryFile(filePath: string, content: string, data: Record<string, unknown>): Promise<void> {
   sanitizeFrontmatter(data);
   await writeFile(filePath, matter.stringify(content, data), 'utf-8');
 }
@@ -411,7 +410,7 @@ let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null =
   null;
 const CACHE_TTL_MS = 10_000; // 10 seconds
 
-function invalidateCache() {
+export function invalidateCache() {
   _memoryCache = null;
 }
 
@@ -432,6 +431,31 @@ export async function walkMarkdownFiles(dir: string): Promise<string[]> {
   return files;
 }
 
+export async function listMarkdownFiles(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir))
+      .filter((file) => file.endsWith('.md') && !file.startsWith('_'))
+      .map((file) => join(dir, file));
+  } catch {
+    return [];
+  }
+}
+
+export async function listCanonicalMemoryFiles(vaultPath: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const type of TYPE_DIRS) {
+    files.push(...await listMarkdownFiles(join(vaultPath, 'global', TYPE_TO_SUBDIR[type])));
+  }
+  try {
+    for (const project of await readdir(join(vaultPath, 'projects'))) {
+      for (const type of TYPE_DIRS) {
+        files.push(...await listMarkdownFiles(join(vaultPath, 'projects', project, TYPE_TO_SUBDIR[type])));
+      }
+    }
+  } catch { /* no projects */ }
+  return files;
+}
+
 export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   if (
     _memoryCache &&
@@ -449,11 +473,9 @@ export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
     defaultProject: string,
   ) {
     try {
-      const files = await readdir(dir);
-      for (const file of files) {
-        if (!file.endsWith('.md') || file.startsWith('_')) continue;
+      const files = await listMarkdownFiles(dir);
+      for (const filePath of files) {
         try {
-          const filePath = join(dir, file);
           const raw = await readFile(filePath, 'utf-8');
           const m = parseMemoryFile(filePath, raw);
           if (!m.tier || m.tier === 'global') m.tier = defaultTier;
@@ -550,8 +572,7 @@ export async function searchMemories(
   if (opts?.project)
     memories = memories.filter((m) => m.project === opts.project);
 
-  const stopWords = new Set(['a', 'an', 'and', 'are', 'do', 'does', 'for', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'the', 'to', 'what', 'who']);
-  const terms = query.toLowerCase().split(/\s+/).filter((term) => term && !stopWords.has(term));
+  const terms = query.toLowerCase().split(/\s+/).filter((term) => term && !STOP_WORDS.has(term));
   const termPatterns = terms.map((term) => ({
     term,
     pattern: new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
@@ -610,9 +631,9 @@ export async function searchMemories(
   const ranked = scored
     .filter((m) => m.score > 0)
     .sort((a, b) => b.score - a.score);
-  const relevanceFloor = ((ranked[0] as any)?.termScore ?? 0) * RELATIVE_FLOOR;
+  const relevanceFloor = (ranked[0]?.termScore ?? 0) * RELATIVE_FLOOR;
   const results = ranked
-    .filter((m) => (m as any).termScore >= relevanceFloor)
+    .filter((m) => m.termScore >= relevanceFloor)
     .slice(0, opts?.limit ?? 5);
 
   for (const m of results) touchMemory(m).catch(() => {});
@@ -750,10 +771,6 @@ export async function decayAllMemories(opts?: {
       0.1,
       m.weight * Math.pow(DECAY_RATE, daysSinceDecay),
     );
-    if (!Number.isFinite(newWeight)) {
-      skipped++;
-      continue;
-    }
 
     if (!opts?.dryRun) {
       try {

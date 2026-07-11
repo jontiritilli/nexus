@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { program } from 'commander';
+import { InvalidArgumentError, program } from 'commander';
 import { spawnSync } from 'child_process';
 import {
   initVault,
@@ -40,6 +40,14 @@ const BANNER = `
   \\/_/ \\/_/   \\/_____/   \\/_/\\/_/   \\/_____/   \\/_____/\x1b[0m
 \x1b[2m    cognitive memory vault · v${process.env.npm_package_version || '1.0.0'}\x1b[0m
 `;
+
+export function parseUnitFloat(value: string): number {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 1) {
+    throw new InvalidArgumentError('must be a number between 0 and 1');
+  }
+  return number;
+}
 
 function printBanner() {
   console.log(BANNER);
@@ -139,8 +147,8 @@ export function runCli() {
     .option('--project <project>', 'Project name (required when tier=project)')
     .option('--tags <tags>', 'Comma-separated tags')
     .option('--title <title>', 'Short title for ID generation')
-    .option('--weight <weight>', 'Importance 0-1', '0.5')
-    .option('--confidence <confidence>', 'Confidence 0-1', '1.0')
+    .option('--weight <weight>', 'Importance 0-1', parseUnitFloat, 0.5)
+    .option('--confidence <confidence>', 'Confidence 0-1', parseUnitFloat, 1.0)
     .action(async (content, opts) => {
       const memory = await saveMemory({
         content,
@@ -151,8 +159,8 @@ export function runCli() {
           ? opts.tags.split(',').map((t: string) => t.trim())
           : [],
         title: opts.title,
-        weight: parseFloat(opts.weight),
-        confidence: parseFloat(opts.confidence),
+        weight: opts.weight,
+        confidence: opts.confidence,
       });
       console.log(
         `Saved: ${memory.id} [${memory.tier}${memory.project ? `/${memory.project}` : ''}]`,
