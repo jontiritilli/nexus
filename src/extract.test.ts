@@ -137,6 +137,16 @@ describe('extract deduplication', () => {
     expect(result).toBeNull();
     expect(logMock).toHaveBeenCalledWith(expect.stringContaining('Dedup check failed, saving anyway'));
   });
+
+  it('preserves per-memory hit and miss results when checks run concurrently', async () => {
+    const { findBatchDuplicates } = await import('./extract.js');
+    const check = vi.fn()
+      .mockResolvedValueOnce({ id: 'existing', score: 0.95 })
+      .mockResolvedValueOnce(null);
+    const results = await findBatchDuplicates('/vault', [candidate, { content: 'new', tags: [] }], 0.9, check);
+    expect(results).toEqual([{ id: 'existing', score: 0.95 }, null]);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
 });
 
 // T2.6: Usage logging writes a structured record with required fields + rolling cap

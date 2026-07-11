@@ -17,6 +17,18 @@ async function setupVault(): Promise<string> {
   return dir;
 }
 
+async function removeTempVault(root: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await rm(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt === 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}
+
 // Direct testing of vault logic via the exported functions,
 // using environment-level override for vault path.
 // We test via a sub-module that uses NEXUS_VAULT_PATH env var.
@@ -107,7 +119,7 @@ describe('decay timestamp integrity', () => {
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
-      await rm(root, { recursive: true, force: true });
+      await removeTempVault(root);
     }
   });
 
@@ -129,7 +141,7 @@ describe('decay timestamp integrity', () => {
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
-      await rm(root, { recursive: true, force: true });
+      await removeTempVault(root);
     }
   });
 });
@@ -148,7 +160,7 @@ describe('precision-first search ranking', () => {
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
-      await rm(root, { recursive: true, force: true });
+      await removeTempVault(root);
     }
   });
 
@@ -163,7 +175,7 @@ describe('precision-first search ranking', () => {
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
-      await rm(root, { recursive: true, force: true });
+      await removeTempVault(root);
     }
   });
 
@@ -176,6 +188,96 @@ describe('precision-first search ranking', () => {
       await saveMemory({ id: 'identity-question', type: 'context', content: "The user's full name is Jon Tiritilli.", tags: ['name', 'identity'] });
       await saveMemory({ id: 'incidental-question', type: 'context', content: 'What is my architecture and how is it configured?', tags: ['architecture'] });
       expect((await searchMemories('what is my name'))[0]?.id).toBe('identity-question');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('returns exact-tag memories with invalid date strings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'global', 'context');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'invalid-date.md'), '---\nid: invalid-date\ntype: context\ntags: [identity]\nlast_accessed: yesterday\nweight: 0.5\nconfidence: 1\n---\nIdentity fact');
+    try {
+      const { searchMemories } = await import('./vault.js');
+      expect((await searchMemories('identity')).map((memory) => memory.id)).toContain('invalid-date');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('keeps equally relevant results despite multiplier differences', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, searchMemories } = await import('./vault.js');
+      await saveMemory({ id: 'global-low', type: 'context', content: 'Global fact', tags: ['quartz'], weight: 0.1 });
+      await saveMemory({ id: 'project-high', type: 'context', tier: 'project', project: 'nexus', content: 'Project fact', tags: ['quartz'], weight: 1 });
+      expect((await searchMemories('quartz', { limit: 5 })).map((memory) => memory.id).sort()).toEqual(['global-low', 'project-high']);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('supports rare single terms, caps tag boost, restores type scoring, and filters multi-term noise', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-search-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const dir = join(root, 'global', 'context');
+      const decisionDir = join(root, 'global', 'decisions');
+      await mkdir(dir, { recursive: true });
+      await mkdir(decisionDir, { recursive: true });
+      const memory = (id: string, type: string, tags: string[], content: string) =>
+        `---\nid: ${id}\ntype: ${type}\ntier: global\ntags: [${tags.join(', ')}]\nweight: 0.5\nconfidence: 1\n---\n${content}`;
+      await writeFile(join(dir, 'rare.md'), memory('rare', 'context', [], 'Contains zx9qframble once.'));
+      await writeFile(join(dir, 'tag-stuffed.md'), memory('tag-stuffed', 'context', ['name', 'rename', 'namespace'], 'unrelated'));
+      await writeFile(join(dir, 'tag-normal.md'), memory('tag-normal', 'context', ['name'], 'name name'));
+      await writeFile(join(decisionDir, 'decision-only.md'), memory('decision-only', 'decision', [], 'Chosen architecture.'));
+      await writeFile(join(dir, 'multi-noise.md'), memory('multi-noise', 'context', [], 'alpha only'));
+      const { searchMemories } = await import('./vault.js');
+      expect((await searchMemories('zx9qframble'))[0]?.id).toBe('rare');
+      const tagResults = await searchMemories('name', { explain: true, limit: 5 });
+      const stuffed = tagResults.find((memory) => memory.id === 'tag-stuffed')!;
+      const normal = tagResults.find((memory) => memory.id === 'tag-normal')!;
+      expect(stuffed.scoreBreakdown?.structuredScore).toBe(normal.scoreBreakdown?.structuredScore);
+      expect(tagResults.indexOf(normal)).toBeLessThan(tagResults.indexOf(stuffed));
+      expect((await searchMemories('decision')).map((memory) => memory.id)).toContain('decision-only');
+      expect((await searchMemories('alpha beta gamma delta epsilon')).map((memory) => memory.id)).not.toContain('multi-noise');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});
+
+describe('sanitized memory writes', () => {
+  it.each(['touch', 'feedback'])('heals NaN weight through %s writes', async (operation) => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-write-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'global', 'context');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `${operation}.md`);
+    await writeFile(file, `---\nid: ${operation}\ntype: context\nweight: .nan\nconfidence: 1\naccess_count: 0\ncreated: 2025-01-01T00:00:00.000Z\nlast_accessed: 2025-01-01T00:00:00.000Z\n---\ncontent`);
+    try {
+      const vault = await import('./vault.js');
+      if (operation === 'touch') {
+        await vault.touchMemory(vault.parseMemoryFile(file, await readFile(file, 'utf-8')));
+      } else {
+        await vault.applyFeedback(operation, 'helpful');
+      }
+      expect(Number.isFinite(matter(await readFile(file, 'utf-8')).data.weight)).toBe(true);
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;

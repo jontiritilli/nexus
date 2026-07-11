@@ -550,10 +550,13 @@ export function runCli() {
     .description('Migrate flat vault to tiered structure (global/project)')
     .option('--dry-run', 'Preview repairs without writing')
     .action(async (opts) => {
-      console.log('Migrating flat memories to global/ tier...');
-      const { migrated, skipped, repaired } = await migrate({ dryRun: opts.dryRun });
-      console.log(`Done. ${migrated} migrated, ${skipped} skipped.`);
-      console.log(`Repairs: ${Object.entries(repaired).map(([field, count]) => `${field}=${count}`).join(', ')}`);
+      const prefix = opts.dryRun ? '[dry-run] ' : '';
+      console.log(`${prefix}Migrating flat memories to global/ tier...`);
+      const { migrated, skipped, repaired, reindexed } = await migrate({ dryRun: opts.dryRun });
+      console.log(`${prefix}${opts.dryRun ? 'Would migrate' : 'Migrated'} ${migrated}, skipped ${skipped}.`);
+      console.log(`${prefix}Repairs: ${Object.entries(repaired).map(([field, count]) => `${field}=${count}`).join(', ')}`);
+      if (reindexed > 0) console.log(`Rebuilt vector index (${reindexed} memories).`);
+      if (opts.dryRun) console.log('Dry run: no files were written.');
     });
 
   program
