@@ -101,6 +101,44 @@ describe('parseResult (T2.5)', () => {
   });
 });
 
+describe('extract deduplication', () => {
+  const candidate = { content: 'A memory fact', tags: ['nexus', 'memory'] };
+
+  it('uses symmetric memory embedding text and skips above threshold', async () => {
+    const { isSimilarToExisting } = await import('./extract.js');
+    const embedMock = vi.fn(async () => [1, 0]);
+    const result = await isSimilarToExisting('/vault', candidate, 0.9, {
+      embed: embedMock,
+      searchSimilar: vi.fn(async () => [{ id: 'duplicate', score: 0.92, filePath: '' }]),
+      log: vi.fn(async () => {}),
+    });
+    expect(embedMock).toHaveBeenCalledWith('nexus memory\nA memory fact');
+    expect(result).toEqual({ id: 'duplicate', score: 0.92 });
+  });
+
+  it('allows candidates below the threshold', async () => {
+    const { isSimilarToExisting } = await import('./extract.js');
+    const result = await isSimilarToExisting('/vault', candidate, 0.9, {
+      embed: vi.fn(async () => [1, 0]),
+      searchSimilar: vi.fn(async () => [{ id: 'different', score: 0.89, filePath: '' }]),
+      log: vi.fn(async () => {}),
+    });
+    expect(result).toBeNull();
+  });
+
+  it('logs dedup failures and allows the save path to continue', async () => {
+    const { isSimilarToExisting } = await import('./extract.js');
+    const logMock = vi.fn(async () => {});
+    const result = await isSimilarToExisting('/vault', candidate, 0.9, {
+      embed: vi.fn(async () => { throw new Error('index unavailable'); }),
+      searchSimilar: vi.fn(),
+      log: logMock,
+    });
+    expect(result).toBeNull();
+    expect(logMock).toHaveBeenCalledWith(expect.stringContaining('Dedup check failed, saving anyway'));
+  });
+});
+
 // T2.6: Usage logging writes a structured record with required fields + rolling cap
 describe('logUsage / extract-metrics.jsonl (T2.6)', () => {
   let tempDir: string;
