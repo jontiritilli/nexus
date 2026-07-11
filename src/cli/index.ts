@@ -548,10 +548,12 @@ export function runCli() {
   program
     .command('migrate')
     .description('Migrate flat vault to tiered structure (global/project)')
-    .action(async () => {
+    .option('--dry-run', 'Preview repairs without writing')
+    .action(async (opts) => {
       console.log('Migrating flat memories to global/ tier...');
-      const { migrated, skipped } = await migrate();
+      const { migrated, skipped, repaired } = await migrate({ dryRun: opts.dryRun });
       console.log(`Done. ${migrated} migrated, ${skipped} skipped.`);
+      console.log(`Repairs: ${Object.entries(repaired).map(([field, count]) => `${field}=${count}`).join(', ')}`);
     });
 
   program
