@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -40,5 +40,30 @@ describe('repairMemories', () => {
     const summary = await repairMemories(root, true);
     expect(summary.weight).toBe(1);
     expect(await readFile(file, 'utf-8')).toBe(raw);
+  });
+});
+
+describe('migrate', () => {
+  it('reports flat-root repairs honestly and rebuilds after id backfill', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-migrate-'));
+    roots.push(root);
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'context');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'legacy.md'), '---\ntype: context\nweight: .nan\n---\nlegacy');
+    try {
+      const { migrate } = await import('./migrate.js');
+      const dry = await migrate({ dryRun: true });
+      const rebuild = vi.fn(async () => {});
+      const real = await migrate({ rebuild });
+      expect(dry.repaired.weight).toBe(real.repaired.weight);
+      expect(dry.repaired.id).toBe(real.repaired.id);
+      expect(rebuild).toHaveBeenCalledOnce();
+      expect(real.reindexed).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+    }
   });
 });
