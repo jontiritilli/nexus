@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, readdir, stat, unlink } from 'fs/promises';
 import { join } from 'path';
 import matter from 'gray-matter';
-import { finiteNumber, generateId, getVaultPath, readAllMemories, walkMarkdownFiles } from './vault.js';
+import { finiteNumber, generateId, getVaultPath, invalidateCache, listCanonicalMemoryFiles, listMarkdownFiles, readAllMemories } from './vault.js';
 import { rebuildIndex } from './embeddings.js';
 
 const TYPE_TO_SUBDIR: Record<string, string> = {
@@ -22,10 +22,7 @@ export interface RepairSummary {
 
 export async function repairMemories(vaultPath: string, dryRun = false, files?: string[]): Promise<RepairSummary> {
   const summary: RepairSummary = { weight: 0, confidence: 0, id: 0, created: 0, last_decayed: 0, last_accessed: 0 };
-  const targets = files ?? [
-    ...await walkMarkdownFiles(join(vaultPath, 'global')),
-    ...await walkMarkdownFiles(join(vaultPath, 'projects')),
-  ];
+  const targets = files ?? await listCanonicalMemoryFiles(vaultPath);
 
   for (const file of targets) {
     const raw = await readFile(file, 'utf-8');
@@ -74,6 +71,7 @@ export async function migrate(opts?: { dryRun?: boolean; rebuild?: typeof rebuil
       try {
         const raw = await readFile(oldPath, 'utf-8');
         const parsed = matter(raw);
+        parsed.data = { ...parsed.data };
         parsed.data.tier = 'global';
         parsed.data.project = '';
         if (!parsed.data.last_accessed) parsed.data.last_accessed = parsed.data.created || '';
@@ -89,17 +87,16 @@ export async function migrate(opts?: { dryRun?: boolean; rebuild?: typeof rebuil
       }
     }
   }
+  if (!opts?.dryRun && migrated > 0) invalidateCache();
 
-  const repairFiles = [
-    ...await walkMarkdownFiles(join(vaultPath, 'global')),
-    ...await walkMarkdownFiles(join(vaultPath, 'projects')),
-  ];
+  const repairFiles = await listCanonicalMemoryFiles(vaultPath);
   if (opts?.dryRun) {
     for (const subdir of Object.values(TYPE_TO_SUBDIR)) {
-      repairFiles.push(...await walkMarkdownFiles(join(vaultPath, subdir)));
+      repairFiles.push(...await listMarkdownFiles(join(vaultPath, subdir)));
     }
   }
   const repaired = await repairMemories(vaultPath, opts?.dryRun, repairFiles);
+  if (!opts?.dryRun) invalidateCache();
   let reindexed = 0;
   if (!opts?.dryRun && repaired.id > 0) {
     const memories = await readAllMemories(vaultPath);
