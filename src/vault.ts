@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';import { join, dirname, basename } from 'path';
+import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
+import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
@@ -90,12 +91,18 @@ function slugify(text: string): string {
     .replace(/-$/, '');
 }
 
-
 export function generateId(): string {
   return randomUUID();
 }
 
-function memoryFilePath(vaultPath: string, type: MemoryType, id: string, tier: Tier, project: string, filename?: string): string {
+function memoryFilePath(
+  vaultPath: string,
+  type: MemoryType,
+  id: string,
+  tier: Tier,
+  project: string,
+  filename?: string,
+): string {
   return join(tierDir(vaultPath, tier, project, type), `${filename ?? id}.md`);
 }
 
@@ -132,8 +139,6 @@ export async function initVault(): Promise<{
   }
   return { vaultPath, created: isNew };
 }
-
-
 
 function now(): string {
   return new Date().toISOString();
@@ -186,7 +191,14 @@ export async function saveMemory(params: {
     '\n' + params.content.trim(),
     frontmatter,
   );
-  const filePath = memoryFilePath(vaultPath, params.type, id, tier, project, filename);
+  const filePath = memoryFilePath(
+    vaultPath,
+    params.type,
+    id,
+    tier,
+    project,
+    filename,
+  );
   await writeFile(filePath, fileContent, 'utf-8');
   invalidateCache();
 
@@ -214,7 +226,6 @@ export async function saveMemory(params: {
     project: memory.project,
     filePath: memory.filePath,
   }).catch(() => {});
-  updateWikilinks(vaultPath, memory).catch(() => {});
   return memory;
 }
 
@@ -224,7 +235,7 @@ export async function saveMemory(params: {
 // a memory that's only been seen twice shouldn't self-reinforce just because
 // time passed. The cap prevents pinning at max weight indefinitely.
 const REINFORCE_BOOST = 0.01;
-const REINFORCE_GAP_HOURS = 48;   // must have been idle for 2+ days
+const REINFORCE_GAP_HOURS = 48; // must have been idle for 2+ days
 const REINFORCE_MIN_ACCESSES = 5; // must have an established access history
 const REINFORCE_WEIGHT_CAP = 0.85;
 
@@ -243,10 +254,14 @@ export async function touchMemory(m: Memory): Promise<void> {
       const hoursSinceLast = prevAccessed
         ? (Date.now() - new Date(prevAccessed).getTime()) / 3600000
         : Infinity;
-      if (hoursSinceLast > REINFORCE_GAP_HOURS && prevCount >= REINFORCE_MIN_ACCESSES) {
+      if (
+        hoursSinceLast > REINFORCE_GAP_HOURS &&
+        prevCount >= REINFORCE_MIN_ACCESSES
+      ) {
         parsed.data.weight = Math.min(
           REINFORCE_WEIGHT_CAP,
-          Math.round(((parsed.data.weight ?? 0.5) + REINFORCE_BOOST) * 10000) / 10000,
+          Math.round(((parsed.data.weight ?? 0.5) + REINFORCE_BOOST) * 10000) /
+            10000,
         );
       }
     }
@@ -261,7 +276,11 @@ export async function touchMemory(m: Memory): Promise<void> {
   }
 }
 
-export function parseMemoryFile(filePath: string, raw: string, fallbackId?: string): Memory {
+export function parseMemoryFile(
+  filePath: string,
+  raw: string,
+  fallbackId?: string,
+): Memory {
   const parsed = matter(raw);
   const d = parsed.data;
   return {
@@ -338,11 +357,20 @@ export async function updateMemory(
   if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
   parsed.data.last_accessed = now();
 
-  const newContent = patch.content !== undefined ? patch.content : parsed.content.trim();
-  await writeFile(m.filePath, matter.stringify('\n' + newContent.trim(), parsed.data), 'utf-8');
+  const newContent =
+    patch.content !== undefined ? patch.content : parsed.content.trim();
+  await writeFile(
+    m.filePath,
+    matter.stringify('\n' + newContent.trim(), parsed.data),
+    'utf-8',
+  );
   invalidateCache();
 
-  const updated = parseMemoryFile(m.filePath, matter.stringify('\n' + newContent.trim(), parsed.data), id);
+  const updated = parseMemoryFile(
+    m.filePath,
+    matter.stringify('\n' + newContent.trim(), parsed.data),
+    id,
+  );
   if (patch.content !== undefined) {
     upsertEmbedding(vaultPath, id, memoryEmbedText(updated), {
       type: updated.type,
@@ -355,7 +383,8 @@ export async function updateMemory(
 }
 
 // In-memory cache with TTL to avoid repeated full vault scans
-let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null = null;
+let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null =
+  null;
 const CACHE_TTL_MS = 10_000; // 10 seconds
 
 function invalidateCache() {
@@ -363,7 +392,11 @@ function invalidateCache() {
 }
 
 async function readAllMemories(vaultPath: string): Promise<Memory[]> {
-  if (_memoryCache && _memoryCache.vaultPath === vaultPath && Date.now() - _memoryCache.ts < CACHE_TTL_MS) {
+  if (
+    _memoryCache &&
+    _memoryCache.vaultPath === vaultPath &&
+    Date.now() - _memoryCache.ts < CACHE_TTL_MS
+  ) {
     return _memoryCache.memories;
   }
 
@@ -446,8 +479,26 @@ export async function listMemories(filter?: {
 
 export async function searchMemories(
   query: string,
-  opts?: { type?: MemoryType; tier?: Tier; project?: string; limit?: number; explain?: boolean },
-): Promise<Array<Memory & { score: number; scoreBreakdown?: { termScore: number; weightMul: number; tierMul: number; recencyMul: number } }>> {
+  opts?: {
+    type?: MemoryType;
+    tier?: Tier;
+    project?: string;
+    limit?: number;
+    explain?: boolean;
+  },
+): Promise<
+  Array<
+    Memory & {
+      score: number;
+      scoreBreakdown?: {
+        termScore: number;
+        weightMul: number;
+        tierMul: number;
+        recencyMul: number;
+      };
+    }
+  >
+> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
 
@@ -482,7 +533,10 @@ export async function searchMemories(
         : 365;
       const recencyMul = 1 + 1 / (daysSince + 1);
       const score = termScore * weightMul * tierMul * recencyMul;
-      const result: Memory & { score: number; scoreBreakdown?: any } = { ...m, score };
+      const result: Memory & { score: number; scoreBreakdown?: any } = {
+        ...m,
+        score,
+      };
       if (opts?.explain) {
         result.scoreBreakdown = { termScore, weightMul, tierMul, recencyMul };
       }
@@ -535,7 +589,9 @@ export async function pruneMemories(opts?: {
     const ageDays = lastDate
       ? (now - new Date(lastDate).getTime()) / 86400000
       : Infinity;
-    const horizon = Math.floor(maxAgeDays * Math.min(1, Math.max(0.1, m.confidence)));
+    const horizon = Math.floor(
+      maxAgeDays * Math.min(1, Math.max(0.1, m.confidence)),
+    );
     if (
       ageDays > horizon &&
       m.access_count <= minAccessCount &&
@@ -553,68 +609,12 @@ export async function pruneMemories(opts?: {
   return { removed, conflicts };
 }
 
-async function setWikilinkSection(filePath: string, relatedIds: string[]): Promise<void> {
-  try {
-    const raw = await readFile(filePath, 'utf-8');
-    const parsed = matter(raw);
-    // strip existing ## Related section
-    const body = parsed.content.replace(/\n## Related\n[\s\S]*$/, '').trimEnd();
-    const related = relatedIds.length
-      ? '\n\n## Related\n' + relatedIds.map((id) => `- [[${id}]]`).join('\n')
-      : '';
-    await writeFile(filePath, matter.stringify(body + related, parsed.data), 'utf-8');
-  } catch {
-    // non-fatal
-  }
-}
-
-async function updateWikilinks(vaultPath: string, saved: Memory): Promise<void> {
-  if (!saved.tags.length) return;
-  const all = await readAllMemories(vaultPath);
-
-  // Build tag→ids index once (O(n))
-  const tagIndex = new Map<string, Set<string>>();
-  for (const m of all) {
-    for (const tag of m.tags) {
-      const set = tagIndex.get(tag) || new Set();
-      set.add(m.id);
-      tagIndex.set(tag, set);
-    }
-  }
-
-  // Compute related set for a memory using the tag index (O(tags * ids per tag))
-  function getRelated(mem: Memory): string[] {
-    const related = new Set<string>();
-    for (const tag of mem.tags) {
-      const ids = tagIndex.get(tag);
-      if (ids) for (const id of ids) if (id !== mem.id) related.add(id);
-    }
-    return [...related];
-  }
-
-  const idToMemory = new Map(all.map((m) => [m.id, m]));
-
-  // Derive the Obsidian-resolvable stem from a memory id.
-  // UUID-id memories live at e.g. slug-shortid.md — use the filename, not the UUID.
-  function stemOf(id: string): string {
-    const m = idToMemory.get(id);
-    return m ? basename(m.filePath, '.md') : id;
-  }
-
-  // Update the newly saved file
-  const relatedIds = getRelated(saved);
-  await setWikilinkSection(saved.filePath, relatedIds.map(stemOf));
-
-  // Update only files that actually contain `saved` as a related memory
-  for (const relId of relatedIds) {
-    const m = idToMemory.get(relId);
-    if (m) await setWikilinkSection(m.filePath, getRelated(m).map(stemOf));
-  }
-}
-
 export type FeedbackOutcome = 'helpful' | 'wrong' | 'stale';
 
-export async function applyFeedback(id: string, outcome: FeedbackOutcome): Promise<Memory | null> {
+export async function applyFeedback(
+  id: string,
+  outcome: FeedbackOutcome,
+): Promise<Memory | null> {
   const m = await getMemory(id);
   if (!m) return null;
 
@@ -630,15 +630,25 @@ export async function applyFeedback(id: string, outcome: FeedbackOutcome): Promi
     parsed.data.confidence = Math.max(0, (parsed.data.confidence ?? 1.0) - 0.3);
   }
 
-  await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+  await writeFile(
+    m.filePath,
+    matter.stringify(parsed.content, parsed.data),
+    'utf-8',
+  );
   invalidateCache();
-  return parseMemoryFile(m.filePath, matter.stringify(parsed.content, parsed.data), id);
+  return parseMemoryFile(
+    m.filePath,
+    matter.stringify(parsed.content, parsed.data),
+    id,
+  );
 }
 
 const DECAY_RATE = 0.995; // per day; weight-0.5 hits prune floor (~0.4) in ~45 days of no access
 const MIN_DECAY_INTERVAL_HOURS = 20; // skip if decayed less than this many hours ago
 
-export async function decayAllMemories(opts?: { dryRun?: boolean }): Promise<{ decayed: number; skipped: number }> {
+export async function decayAllMemories(opts?: {
+  dryRun?: boolean;
+}): Promise<{ decayed: number; skipped: number }> {
   const vaultPath = await getVaultPath();
   const memories = await readAllMemories(vaultPath);
   const nowMs = Date.now();
@@ -646,14 +656,25 @@ export async function decayAllMemories(opts?: { dryRun?: boolean }): Promise<{ d
   let skipped = 0;
 
   for (const m of memories) {
-    if (m.type === 'decision') { skipped++; continue; }
+    if (m.type === 'decision') {
+      skipped++;
+      continue;
+    }
 
-    const lastDecayed = m.last_decayed ? new Date(m.last_decayed).getTime() : new Date(m.created).getTime();
+    const lastDecayed = m.last_decayed
+      ? new Date(m.last_decayed).getTime()
+      : new Date(m.created).getTime();
     const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
-    if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) { skipped++; continue; }
+    if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) {
+      skipped++;
+      continue;
+    }
 
     const daysSinceDecay = hoursSinceDecay / 24;
-    const newWeight = Math.max(0.1, m.weight * Math.pow(DECAY_RATE, daysSinceDecay));
+    const newWeight = Math.max(
+      0.1,
+      m.weight * Math.pow(DECAY_RATE, daysSinceDecay),
+    );
 
     if (!opts?.dryRun) {
       try {
@@ -661,7 +682,11 @@ export async function decayAllMemories(opts?: { dryRun?: boolean }): Promise<{ d
         const parsed = matter(raw);
         parsed.data.weight = Math.round(newWeight * 10000) / 10000;
         parsed.data.last_decayed = new Date(nowMs).toISOString();
-        await writeFile(m.filePath, matter.stringify(parsed.content, parsed.data), 'utf-8');
+        await writeFile(
+          m.filePath,
+          matter.stringify(parsed.content, parsed.data),
+          'utf-8',
+        );
       } catch {
         skipped++;
         continue;
