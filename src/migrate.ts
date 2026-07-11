@@ -1,8 +1,8 @@
 import { readFile, writeFile, mkdir, readdir, stat, unlink } from 'fs/promises';
 import { join } from 'path';
-import { randomUUID } from 'node:crypto';
 import matter from 'gray-matter';
-import { getVaultPath } from './vault.js';
+import { finiteNumber, generateId, getVaultPath, readAllMemories, walkMarkdownFiles } from './vault.js';
+import { rebuildIndex } from './embeddings.js';
 
 const TYPE_TO_SUBDIR: Record<string, string> = {
   preference: 'preferences',
@@ -20,41 +20,26 @@ export interface RepairSummary {
   last_accessed: number;
 }
 
-async function markdownFiles(dir: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const files: string[] = [];
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...await markdownFiles(path));
-    else if (entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('_')) files.push(path);
-  }
-  return files;
-}
-
-export async function repairMemories(vaultPath: string, dryRun = false): Promise<RepairSummary> {
+export async function repairMemories(vaultPath: string, dryRun = false, files?: string[]): Promise<RepairSummary> {
   const summary: RepairSummary = { weight: 0, confidence: 0, id: 0, created: 0, last_decayed: 0, last_accessed: 0 };
-  const files = [
-    ...await markdownFiles(join(vaultPath, 'global')),
-    ...await markdownFiles(join(vaultPath, 'projects')),
+  const targets = files ?? [
+    ...await walkMarkdownFiles(join(vaultPath, 'global')),
+    ...await walkMarkdownFiles(join(vaultPath, 'projects')),
   ];
 
-  for (const file of files) {
+  for (const file of targets) {
     const raw = await readFile(file, 'utf-8');
     const parsed = matter(raw);
+    parsed.data = { ...parsed.data };
     let changed = false;
     const repair = (field: keyof RepairSummary, value: unknown) => {
       parsed.data[field] = value;
       summary[field]++;
       changed = true;
     };
-    if (typeof parsed.data.weight !== 'number' || !Number.isFinite(parsed.data.weight)) repair('weight', 0.5);
-    if (typeof parsed.data.confidence !== 'number' || !Number.isFinite(parsed.data.confidence)) repair('confidence', 1);
-    if (!parsed.data.id) repair('id', randomUUID());
+    if (finiteNumber(parsed.data.weight, Number.NaN) !== parsed.data.weight) repair('weight', 0.5);
+    if (finiteNumber(parsed.data.confidence, Number.NaN) !== parsed.data.confidence) repair('confidence', 1);
+    if (!parsed.data.id) repair('id', generateId());
     const createdMs = new Date(parsed.data.created ?? '').getTime();
     if (!Number.isFinite(createdMs)) repair('created', (await stat(file)).mtime.toISOString());
     if (!parsed.data.last_decayed) repair('last_decayed', parsed.data.created);
@@ -64,7 +49,7 @@ export async function repairMemories(vaultPath: string, dryRun = false): Promise
   return summary;
 }
 
-export async function migrate(opts?: { dryRun?: boolean }): Promise<{ migrated: number; skipped: number; repaired: RepairSummary }> {
+export async function migrate(opts?: { dryRun?: boolean; rebuild?: typeof rebuildIndex }): Promise<{ migrated: number; skipped: number; repaired: RepairSummary; reindexed: number }> {
   const vaultPath = await getVaultPath();
   let migrated = 0;
   let skipped = 0;
@@ -105,6 +90,21 @@ export async function migrate(opts?: { dryRun?: boolean }): Promise<{ migrated: 
     }
   }
 
-  const repaired = await repairMemories(vaultPath, opts?.dryRun);
-  return { migrated, skipped, repaired };
+  const repairFiles = [
+    ...await walkMarkdownFiles(join(vaultPath, 'global')),
+    ...await walkMarkdownFiles(join(vaultPath, 'projects')),
+  ];
+  if (opts?.dryRun) {
+    for (const subdir of Object.values(TYPE_TO_SUBDIR)) {
+      repairFiles.push(...await walkMarkdownFiles(join(vaultPath, subdir)));
+    }
+  }
+  const repaired = await repairMemories(vaultPath, opts?.dryRun, repairFiles);
+  let reindexed = 0;
+  if (!opts?.dryRun && repaired.id > 0) {
+    const memories = await readAllMemories(vaultPath);
+    await (opts?.rebuild ?? rebuildIndex)(vaultPath, memories);
+    reindexed = memories.length;
+  }
+  return { migrated, skipped, repaired, reindexed };
 }

@@ -124,7 +124,7 @@ Tests (src/extract.test.ts exists; extend it): mock/stub the embedding layer (se
 
 `chore(vault): add cleanup script for legacy cruft and duplicate clusters`
 
-Add `scripts/vault-cleanup.ts` (runnable with `pnpm tsx scripts/vault-cleanup.ts --dry-run`; add a `tsx` devDependency check first, it is already used by `pnpm dev`). The script takes the vault path from the same config resolution the CLI uses. Actions:
+Add a dated migration, now located at `migrations/2026-07-retrieval-integrity-cleanup.ts` and runnable with `pnpm tsx migrations/2026-07-retrieval-integrity-cleanup.ts`. The script takes the vault path from the same config resolution the CLI uses. Actions:
 
 1. Delete `projects/nexus/context/temporary-wiki-link-live-test-9a3cb52e.md`.
 2. Strip `## Related` sections (the heading and its wikilink list through end-of-file or next heading) from all memory bodies. Rationale is recorded in the vault decision `vector-retrieval-replaces-generated-wiki-links-c5217fad`.
@@ -153,7 +153,7 @@ Tests: none required for a scripts/ utility, but it must pass `pnpm type-check`.
    - `node dist/index.js search "kubernetes ingress"` (or any term absent from the vault): must return no results rather than noise.
 4. `echo '{"prompt":"what is my name"}' | node dist/index.js context --hook`: output must include the Alex Example identity memory and must not include the Huckleberry architecture overview.
 5. `node dist/index.js decay --dry-run` (check flag support; if decay has no dry-run, run it, it is now safe): no NaN regressions afterward, re-run the grep from step 2.
-6. Run `scripts/vault-cleanup.ts --dry-run` and eyeball the merge plan. Do NOT `--apply` without the user reviewing the dry-run output.
+6. Run `migrations/2026-07-retrieval-integrity-cleanup.ts` without `--apply` and eyeball the merge plan. Do NOT `--apply` without the user reviewing the dry-run output.
 7. Push the branch and print a PR title and description (repo convention: conventional commits, branch style `fix/...`).
 
 ## Out of scope

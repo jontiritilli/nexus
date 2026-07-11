@@ -238,6 +238,37 @@ const REINFORCE_BOOST = 0.01;
 const REINFORCE_GAP_HOURS = 48; // must have been idle for 2+ days
 const REINFORCE_MIN_ACCESSES = 5; // must have an established access history
 const REINFORCE_WEIGHT_CAP = 0.85;
+const BODY_MATCH_CAP = 3;
+const ID_TITLE_BOOST = 4;
+const TAG_EXACT_BOOST = 12;
+const TAG_SUBSTRING_BOOST = 4;
+const TYPE_MATCH_BOOST = 2;
+const RELATIVE_FLOOR = 0.25;
+
+export function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function finiteDateMs(value: unknown): number | null {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value !== 'string' || !value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function sanitizeFrontmatter(data: Record<string, unknown>): void {
+  data.weight = finiteNumber(data.weight, 0.5);
+  data.confidence = finiteNumber(data.confidence, 1);
+  data.access_count = finiteNumber(data.access_count, 0);
+}
+
+async function writeMemoryFile(filePath: string, content: string, data: Record<string, unknown>): Promise<void> {
+  sanitizeFrontmatter(data);
+  await writeFile(filePath, matter.stringify(content, data), 'utf-8');
+}
 
 export async function touchMemory(m: Memory): Promise<void> {
   try {
@@ -251,8 +282,9 @@ export async function touchMemory(m: Memory): Promise<void> {
 
     // Decisions are permanent — exempt from reinforcement (and decay).
     if (m.type !== 'decision') {
-      const hoursSinceLast = prevAccessed
-        ? (Date.now() - new Date(prevAccessed).getTime()) / 3600000
+      const prevAccessedMs = finiteDateMs(prevAccessed);
+      const hoursSinceLast = prevAccessedMs !== null
+        ? (Date.now() - prevAccessedMs) / 3600000
         : Infinity;
       if (
         hoursSinceLast > REINFORCE_GAP_HOURS &&
@@ -260,17 +292,13 @@ export async function touchMemory(m: Memory): Promise<void> {
       ) {
         parsed.data.weight = Math.min(
           REINFORCE_WEIGHT_CAP,
-          Math.round(((parsed.data.weight ?? 0.5) + REINFORCE_BOOST) * 10000) /
+          Math.round((finiteNumber(parsed.data.weight, 0.5) + REINFORCE_BOOST) * 10000) /
             10000,
         );
       }
     }
 
-    await writeFile(
-      m.filePath,
-      matter.stringify(parsed.content, parsed.data),
-      'utf-8',
-    );
+    await writeMemoryFile(m.filePath, parsed.content, parsed.data);
   } catch {
     // non-fatal
   }
@@ -283,8 +311,6 @@ export function parseMemoryFile(
 ): Memory {
   const parsed = matter(raw);
   const d = parsed.data;
-  const finiteNumber = (value: unknown, fallback: number): number =>
-    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   return {
     id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
     type: (d.type || 'preference') as MemoryType,
@@ -361,11 +387,7 @@ export async function updateMemory(
 
   const newContent =
     patch.content !== undefined ? patch.content : parsed.content.trim();
-  await writeFile(
-    m.filePath,
-    matter.stringify('\n' + newContent.trim(), parsed.data),
-    'utf-8',
-  );
+  await writeMemoryFile(m.filePath, '\n' + newContent.trim(), parsed.data);
   invalidateCache();
 
   const updated = parseMemoryFile(
@@ -393,7 +415,24 @@ function invalidateCache() {
   _memoryCache = null;
 }
 
-async function readAllMemories(vaultPath: string): Promise<Memory[]> {
+export async function walkMarkdownFiles(dir: string): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('_')) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...await walkMarkdownFiles(path));
+    else if (entry.isFile() && entry.name.endsWith('.md')) files.push(path);
+  }
+  return files;
+}
+
+export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   if (
     _memoryCache &&
     _memoryCache.vaultPath === vaultPath &&
@@ -513,6 +552,10 @@ export async function searchMemories(
 
   const stopWords = new Set(['a', 'an', 'and', 'are', 'do', 'does', 'for', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'the', 'to', 'what', 'who']);
   const terms = query.toLowerCase().split(/\s+/).filter((term) => term && !stopWords.has(term));
+  const termPatterns = terms.map((term) => ({
+    term,
+    pattern: new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
+  }));
   const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
   const now = Date.now();
 
@@ -522,41 +565,41 @@ export async function searchMemories(
       const body = m.content.toLowerCase();
       const id = m.id.toLowerCase();
       const title = m.title?.toLowerCase() ?? '';
+      const tags = m.tags.map((tag) => tag.toLowerCase());
       let termScore = 0;
       let bodyScore = 0;
       let structuredScore = 0;
       let structuredHit = false;
-      for (const term of terms) {
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const count = (body.match(new RegExp(escaped, 'g')) || []).length;
-        bodyScore += Math.min(count, 3);
+      for (const { term, pattern } of termPatterns) {
+        const count = (body.match(pattern) || []).length;
+        bodyScore += Math.min(count, BODY_MATCH_CAP);
         if (id.includes(term) || title.includes(term)) {
-          structuredScore += 4;
+          structuredScore += ID_TITLE_BOOST;
           structuredHit = true;
         }
-        for (const tag of m.tags) {
-          const normalized = tag.toLowerCase();
-          if (normalized === term) {
-            structuredScore += 12;
-            structuredHit = true;
-          } else if (normalized.includes(term)) {
-            structuredScore += 4;
-            structuredHit = true;
-          }
+        if (tags.some((tag) => tag === term)) {
+          structuredScore += TAG_EXACT_BOOST;
+          structuredHit = true;
+        } else if (tags.some((tag) => tag.includes(term))) {
+          structuredScore += TAG_SUBSTRING_BOOST;
+          structuredHit = true;
+        }
+        if (m.type === term) {
+          structuredScore += TYPE_MATCH_BOOST;
+          structuredHit = true;
         }
       }
       termScore = bodyScore + structuredScore;
       const weightMul = 0.5 + m.weight;
       const tierMul = tierBoost[m.tier] ?? 1;
-      const lastDate = m.last_accessed || m.created;
-      const daysSince = lastDate
-        ? (now - new Date(lastDate).getTime()) / 86400000
-        : 365;
+      const lastDateMs = finiteDateMs(m.last_accessed) ?? finiteDateMs(m.created);
+      const daysSince = lastDateMs === null ? 365 : (now - lastDateMs) / 86400000;
       const recencyMul = 1 + 1 / (daysSince + 1);
       const score = termScore * weightMul * tierMul * recencyMul;
-      const result: Memory & { score: number; scoreBreakdown?: any } = {
+      const result: Memory & { score: number; termScore: number; scoreBreakdown?: any } = {
         ...m,
-        score: termScore >= 2 || structuredHit ? score : 0,
+        score: termScore >= Math.min(2, terms.length) || structuredHit ? score : 0,
+        termScore,
       };
       if (opts?.explain) {
         result.scoreBreakdown = { termScore, bodyScore, structuredScore, weightMul, tierMul, recencyMul };
@@ -567,9 +610,9 @@ export async function searchMemories(
   const ranked = scored
     .filter((m) => m.score > 0)
     .sort((a, b) => b.score - a.score);
-  const relevanceFloor = (ranked[0]?.score ?? 0) * 0.25;
+  const relevanceFloor = ((ranked[0] as any)?.termScore ?? 0) * RELATIVE_FLOOR;
   const results = ranked
-    .filter((m) => m.score >= relevanceFloor)
+    .filter((m) => (m as any).termScore >= relevanceFloor)
     .slice(0, opts?.limit ?? 5);
 
   for (const m of results) touchMemory(m).catch(() => {});
@@ -646,19 +689,15 @@ export async function applyFeedback(
   const parsed = matter(raw);
 
   if (outcome === 'helpful') {
-    parsed.data.weight = Math.min(1.0, (parsed.data.weight ?? 0.5) + 0.05);
+    parsed.data.weight = Math.min(1.0, finiteNumber(parsed.data.weight, 0.5) + 0.05);
   } else if (outcome === 'wrong') {
-    parsed.data.confidence = Math.max(0, (parsed.data.confidence ?? 1.0) - 0.2);
-    parsed.data.weight = Math.max(0.1, (parsed.data.weight ?? 0.5) - 0.1);
+    parsed.data.confidence = Math.max(0, finiteNumber(parsed.data.confidence, 1) - 0.2);
+    parsed.data.weight = Math.max(0.1, finiteNumber(parsed.data.weight, 0.5) - 0.1);
   } else if (outcome === 'stale') {
-    parsed.data.confidence = Math.max(0, (parsed.data.confidence ?? 1.0) - 0.3);
+    parsed.data.confidence = Math.max(0, finiteNumber(parsed.data.confidence, 1) - 0.3);
   }
 
-  await writeFile(
-    m.filePath,
-    matter.stringify(parsed.content, parsed.data),
-    'utf-8',
-  );
+  await writeMemoryFile(m.filePath, parsed.content, parsed.data);
   invalidateCache();
   return parseMemoryFile(
     m.filePath,
@@ -685,20 +724,14 @@ export async function decayAllMemories(opts?: {
       continue;
     }
 
-    const lastDecayed = m.last_decayed
-      ? new Date(m.last_decayed).getTime()
-      : new Date(m.created).getTime();
-    if (!Number.isFinite(lastDecayed)) {
+    const lastDecayed = finiteDateMs(m.last_decayed) ?? finiteDateMs(m.created);
+    if (lastDecayed === null) {
       if (!opts?.dryRun) {
         try {
           const raw = await readFile(m.filePath, 'utf-8');
           const parsed = matter(raw);
           parsed.data.last_decayed = new Date(nowMs).toISOString();
-          await writeFile(
-            m.filePath,
-            matter.stringify(parsed.content, parsed.data),
-            'utf-8',
-          );
+          await writeMemoryFile(m.filePath, parsed.content, parsed.data);
         } catch {
           // Count malformed or unreadable memories as skipped below.
         }
@@ -728,11 +761,7 @@ export async function decayAllMemories(opts?: {
         const parsed = matter(raw);
         parsed.data.weight = Math.round(newWeight * 10000) / 10000;
         parsed.data.last_decayed = new Date(nowMs).toISOString();
-        await writeFile(
-          m.filePath,
-          matter.stringify(parsed.content, parsed.data),
-          'utf-8',
-        );
+        await writeMemoryFile(m.filePath, parsed.content, parsed.data);
       } catch {
         skipped++;
         continue;

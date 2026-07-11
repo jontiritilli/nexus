@@ -260,6 +260,15 @@ export async function isSimilarToExisting(
   return null;
 }
 
+export async function findBatchDuplicates(
+  vaultPath: string,
+  memories: Array<Pick<ExtractedMemory, 'content' | 'tags'>>,
+  threshold: number,
+  check = isSimilarToExisting,
+): Promise<Array<{ id: string; score: number } | null>> {
+  return Promise.all(memories.map((memory) => check(vaultPath, memory, threshold)));
+}
+
 export async function extract(opts: {
   transcriptPath: string;
   sessionId?: string;
@@ -328,10 +337,17 @@ export async function extract(opts: {
   let saved = 0;
   let skipped = 0;
 
-  for (const m of result.memories ?? []) {
-    if (!m.content || !m.type || !m.title) { skipped++; continue; }
+  const memories = (result.memories ?? []).filter((memory) => {
+    if (memory.content && memory.type && memory.title) return true;
+    skipped++;
+    return false;
+  });
+  // Checks can run concurrently. Intra-batch duplicates were not caught by the
+  // sequential version either because embedding upserts are fire-and-forget.
+  const dedupResults = await findBatchDuplicates(vaultPath, memories, SIMILARITY_THRESHOLD);
 
-    const duplicate = await isSimilarToExisting(vaultPath, m, SIMILARITY_THRESHOLD);
+  for (const [index, m] of memories.entries()) {
+    const duplicate = dedupResults[index];
     if (duplicate) {
       await log(`Skipped "${m.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)})`);
       skipped++;
