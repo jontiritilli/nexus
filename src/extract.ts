@@ -9,13 +9,13 @@ import {
   type Tier,
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
-import { embed, searchSimilar } from './embeddings.js';
+import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude } from './llm.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
 const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
 const STATE_PATH = join(homedir(), '.nexus', 'extract-state.json');
-const SIMILARITY_THRESHOLD = 0.85;
+export const SIMILARITY_THRESHOLD = 0.9;
 const EXTRACT_METRICS_CAP = 1000;
 
 const DEFAULT_EXTRACT_MODEL = 'claude-haiku-4-5';
@@ -238,19 +238,24 @@ export function parseResult(raw: string): ExtractionResult | null {
   }
 }
 
-async function isSimilarToExisting(
+export async function isSimilarToExisting(
   vaultPath: string,
-  content: string,
+  candidate: Pick<ExtractedMemory, 'content' | 'tags'>,
   threshold: number,
-): Promise<string | null> {
+  deps: {
+    embed: typeof embed;
+    searchSimilar: typeof searchSimilar;
+    log: typeof log;
+  } = { embed, searchSimilar, log },
+): Promise<{ id: string; score: number } | null> {
   try {
-    const vec = await embed(content);
-    const hits = await searchSimilar(vaultPath, vec, { limit: 1 });
+    const vec = await deps.embed(memoryEmbedText(candidate));
+    const hits = await deps.searchSimilar(vaultPath, vec, { limit: 1 });
     if (hits.length > 0 && hits[0].score >= threshold) {
-      return hits[0].id;
+      return { id: hits[0].id, score: hits[0].score };
     }
-  } catch {
-    // embeddings may not be indexed yet
+  } catch (error) {
+    await deps.log(`Dedup check failed, saving anyway: ${error}`);
   }
   return null;
 }
@@ -326,9 +331,9 @@ export async function extract(opts: {
   for (const m of result.memories ?? []) {
     if (!m.content || !m.type || !m.title) { skipped++; continue; }
 
-    const existingId = await isSimilarToExisting(vaultPath, m.content, SIMILARITY_THRESHOLD);
-    if (existingId) {
-      await log(`Skipped "${m.title}" — similar to existing ${existingId}`);
+    const duplicate = await isSimilarToExisting(vaultPath, m, SIMILARITY_THRESHOLD);
+    if (duplicate) {
+      await log(`Skipped "${m.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)})`);
       skipped++;
       continue;
     }
