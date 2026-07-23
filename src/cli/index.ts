@@ -936,11 +936,9 @@ export function runCli() {
       console.log(`\n${ep.summary}`);
     });
 
-  program
+  const provenance = program
     .command('provenance')
     .description('Provenance subcommands');
-
-  const provenance = program.commands.find((c) => c.name() === 'provenance')!;
 
   provenance
     .command('backfill')
@@ -950,7 +948,7 @@ export function runCli() {
     .option('--dry-run', 'Preview without writing anything')
     .action(async (opts) => {
       const { readAllMemories, getVaultPath } = await import('../vault.js');
-      const { logEvent, readEvents } = await import('../provenance.js');
+      const { backfillProvenance } = await import('../provenance.js');
 
       const vaultPath = await getVaultPath();
       const memories = await readAllMemories(vaultPath);
@@ -959,27 +957,11 @@ export function runCli() {
       console.log(`Memories: ${memories.length}`);
       if (opts.dryRun) console.log('DRY RUN — no events will be written\n');
 
-      const existing = await readEvents(vaultPath);
-      const alreadyBackfilled = new Set(
-        existing.filter((e) => e.event === 'created').map((e) => e.memory_id),
-      );
+      const { written, skipped } = await backfillProvenance(vaultPath, memories, {
+        dryRun: opts.dryRun,
+      });
 
-      let written = 0;
-      let skipped = 0;
-      for (const m of memories) {
-        if (alreadyBackfilled.has(m.id)) { skipped++; continue; }
-        const event = {
-          ts: m.created || new Date().toISOString(),
-          memory_id: m.id,
-          event: 'created' as const,
-          ...(m.source ? { source: m.source } : {}),
-          ...(m.session_id ? { session_id: m.session_id } : {}),
-        };
-        if (!opts.dryRun) await logEvent(vaultPath, event);
-        written++;
-      }
-
-      console.log(`\nWritten: ${written}`);
+      console.log(`\nWritten: ${written.length}`);
       console.log(`Skipped (already logged): ${skipped}`);
       if (opts.dryRun) console.log('\n(dry run — nothing written)');
     });

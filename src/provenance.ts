@@ -49,3 +49,48 @@ export async function readEvents(
     return [];
   }
 }
+
+/** Minimal shape a memory needs to expose for backfilling a synthetic 'created' event. */
+export interface BackfillableMemory {
+  id: string;
+  created?: string;
+  source?: ProvenanceEvent['source'];
+  session_id?: string;
+}
+
+/**
+ * Emit synthetic 'created' events for memories that predate provenance tracking.
+ * Idempotent: memories that already have a 'created' event are skipped.
+ *
+ * Cost: O(E + M) — one linear pass to index existing events into a Set, then one
+ * O(1)-lookup pass over the M memories (E = events in the log).
+ */
+export async function backfillProvenance(
+  vaultPath: string,
+  memories: BackfillableMemory[],
+  opts?: { dryRun?: boolean },
+): Promise<{ written: ProvenanceEvent[]; skipped: number }> {
+  const existing = await readEvents(vaultPath);
+  const alreadyBackfilled = new Set(
+    existing.filter((e) => e.event === 'created').map((e) => e.memory_id),
+  );
+
+  const written: ProvenanceEvent[] = [];
+  let skipped = 0;
+  for (const m of memories) {
+    if (alreadyBackfilled.has(m.id)) {
+      skipped++;
+      continue;
+    }
+    const event: ProvenanceEvent = {
+      ts: m.created || new Date().toISOString(),
+      memory_id: m.id,
+      event: 'created',
+      ...(m.source ? { source: m.source } : {}),
+      ...(m.session_id ? { session_id: m.session_id } : {}),
+    };
+    if (!opts?.dryRun) await logEvent(vaultPath, event);
+    written.push(event);
+  }
+  return { written, skipped };
+}

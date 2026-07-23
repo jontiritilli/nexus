@@ -356,7 +356,7 @@ export async function extract(opts: {
     }
 
     try {
-      const saved_memory = await saveMemory({
+      const savedMemory = await saveMemory({
         content: m.content,
         type: m.type,
         title: m.title,
@@ -368,7 +368,7 @@ export async function extract(opts: {
         session_id: opts.sessionId,
         weight: 0.5,
       });
-      savedMemoryIds.push(saved_memory.id);
+      savedMemoryIds.push(savedMemory.id);
       await log(`Saved memory: "${m.title}" (${m.type}, confidence=${m.confidence})`);
       saved++;
     } catch (e) {
