@@ -121,6 +121,22 @@ nexus index                           # build/refresh vector index
 nexus index --force                   # full rebuild from scratch
 ```
 
+---
+
+## Provenance
+
+Nexus records a lightweight event log at `{vault}/_provenance/events.jsonl`. Events are appended automatically at every meaningful write operation: `created`, `edited`, `feedback`, `reinforced`, `merged`, `deleted`, `pruned`. The log is plain JSONL — greppable, diffable, never embedded in LanceDB.
+
+**Backfill** populates synthetic `created` events for memories that existed before provenance tracking was introduced. It is idempotent — safe to run multiple times.
+
+```sh
+nexus provenance backfill             # emit created events for all pre-existing memories
+nexus provenance backfill --dry-run   # preview without writing
+```
+
+Run the backfill once after upgrading. New memories are logged automatically from this version onward.
+
+The provenance timeline and trust badge are visible in `nexus viz` — open the detail panel for any memory and expand the Provenance accordion.
 
 ---
 

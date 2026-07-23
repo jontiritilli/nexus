@@ -936,6 +936,36 @@ export function runCli() {
       console.log(`\n${ep.summary}`);
     });
 
+  const provenance = program
+    .command('provenance')
+    .description('Provenance subcommands');
+
+  provenance
+    .command('backfill')
+    .description(
+      'Emit synthetic created events for memories that predate provenance tracking. Idempotent — skips memories already in the log.',
+    )
+    .option('--dry-run', 'Preview without writing anything')
+    .action(async (opts) => {
+      const { readAllMemories, getVaultPath } = await import('../vault.js');
+      const { backfillProvenance } = await import('../provenance.js');
+
+      const vaultPath = await getVaultPath();
+      const memories = await readAllMemories(vaultPath);
+
+      console.log(`Vault: ${vaultPath}`);
+      console.log(`Memories: ${memories.length}`);
+      if (opts.dryRun) console.log('DRY RUN — no events will be written\n');
+
+      const { written, skipped } = await backfillProvenance(vaultPath, memories, {
+        dryRun: opts.dryRun,
+      });
+
+      console.log(`\nWritten: ${written.length}`);
+      console.log(`Skipped (already logged): ${skipped}`);
+      if (opts.dryRun) console.log('\n(dry run — nothing written)');
+    });
+
   program
     .command('viz')
     .description('Launch memory visualizer in the browser')

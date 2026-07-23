@@ -149,8 +149,21 @@ body {
 .d-content {
   background: var(--surface2); border: 1px solid var(--border); border-radius: 7px;
   padding: 10px 12px; font-size: 11px; line-height: 1.65; color: var(--text);
-  flex: 1; min-height: 120px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+  min-height: 140px; max-height: 280px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
 }
+/* Detail panel accordions */
+.d-accordion { border-top: 1px solid var(--border); }
+.d-accordion-hdr {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 0; cursor: pointer; color: var(--muted);
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em;
+  user-select: none;
+}
+.d-accordion-hdr:hover { color: var(--text); }
+.d-accordion-chev { font-size: 9px; transition: transform 0.15s; }
+.d-accordion-chev.open { transform: rotate(180deg); }
+.d-accordion-body { display: none; padding-bottom: 10px; }
+.d-accordion-body.open { display: flex; flex-direction: column; gap: 8px; }
 .tags-row { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag {
   background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
@@ -318,6 +331,14 @@ body {
 /* Detail panel episode cross-link */
 .d-ep-link { font-size: 11px; color: var(--accent); cursor: pointer; display: block; padding: 2px 0; text-decoration: none; }
 .d-ep-link:hover { text-decoration: underline; }
+
+/* Provenance timeline */
+.prov-trust { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; }
+.prov-timeline { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.prov-event { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; font-size: 11px; }
+.prov-icon { flex-shrink: 0; width: 16px; text-align: center; color: var(--muted); font-size: 12px; }
+.prov-desc { flex: 1; color: var(--text); }
+.prov-ts { flex-shrink: 0; font-size: 10px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -435,6 +456,7 @@ var currentSim = null;
 var kpiSort = { col: 'weight', dir: -1 }; // dir: -1 = desc, 1 = asc
 var metricsCache = null;
 var episodesCache = null;
+var detailAccordions = { prov: false, ep: false };
 
 function nodeRadius(d) {
   return 5 + d.centrality * 11 + Math.min(4, d.access_count * 0.4);
@@ -1305,6 +1327,131 @@ async function renderEpisodes() {
   });
 }
 
+// ─── Detail panel accordion builder ──────────────────────────────────────────
+function buildDetailAccordion(label, bodyId, stateKey) {
+  var wrapper = document.createElement('div');
+  wrapper.className = 'd-accordion';
+
+  var open = detailAccordions[stateKey];
+
+  var hdr = document.createElement('div');
+  hdr.className = 'd-accordion-hdr';
+  var lbl = document.createElement('span');
+  lbl.textContent = label;
+  var chev = document.createElement('span');
+  chev.className = 'd-accordion-chev';
+  chev.textContent = open ? '▲' : '▼';
+  hdr.appendChild(lbl);
+  hdr.appendChild(chev);
+
+  var body = document.createElement('div');
+  body.className = 'd-accordion-body' + (open ? ' open' : '');
+  body.id = bodyId;
+
+  hdr.addEventListener('click', function() {
+    var nowOpen = body.classList.toggle('open');
+    detailAccordions[stateKey] = nowOpen;
+    chev.textContent = nowOpen ? '▲' : '▼';
+  });
+
+  wrapper.appendChild(hdr);
+  wrapper.appendChild(body);
+  return wrapper;
+}
+
+// ─── Provenance helpers ────────────────────────────────────────────────────────
+function provEventIcon(type) {
+  return { created: '✦', edited: '✎', feedback: '★', reinforced: '↑',
+           merged: '⊕', derived: '⤵', deleted: '✕', pruned: '⌛' }[type] || '·';
+}
+
+function provEventDesc(ev) {
+  if (ev.event === 'created') return 'Created' + (ev.source ? ' via ' + ev.source : '');
+  if (ev.event === 'edited') return 'Edited: ' + (ev.fields || []).join(', ');
+  if (ev.event === 'feedback') return 'Feedback: ' + (ev.outcome || '');
+  if (ev.event === 'reinforced') return ev.from !== undefined ? 'Reinforced: ' + ev.from.toFixed(2) + ' to ' + ev.to.toFixed(2) : 'Reinforced';
+  if (ev.event === 'merged') return 'Merged from ' + (ev.derived_from ? ev.derived_from.length : '?') + ' memor' + (ev.derived_from && ev.derived_from.length === 1 ? 'y' : 'ies');
+  if (ev.event === 'derived') return 'Derived from ' + (ev.derived_from || []).length + ' sources';
+  if (ev.event === 'deleted') return 'Deleted';
+  if (ev.event === 'pruned') return 'Age-out prune';
+  return ev.event;
+}
+
+async function loadDetailProvenance(node) {
+  var el = document.getElementById('detail-prov-body');
+  if (!el) return;
+
+  var events = [];
+  try {
+    var res = await fetch('/api/provenance/' + encodeURIComponent(node.id));
+    events = await res.json();
+  } catch (e) { return; }
+
+  el = document.getElementById('detail-prov-body');
+  if (!el) return; // user navigated away
+
+  // Trust badge
+  var feedbackEvts = events.filter(function(e) { return e.event === 'feedback'; });
+  var helpful = feedbackEvts.filter(function(e) { return e.outcome === 'helpful'; }).length;
+  var negative = feedbackEvts.filter(function(e) { return e.outcome === 'wrong' || e.outcome === 'stale'; }).length;
+  var score = (node.source === 'manual' ? 2 : 0) +
+    (node.confidence >= 0.8 ? 2 : node.confidence >= 0.5 ? 1 : 0) +
+    helpful - negative * 2;
+  var trustLevel = score >= 3 ? 'high' : score >= 1 ? 'medium' : 'low';
+  var trustColor = trustLevel === 'high' ? 'var(--green)' : trustLevel === 'medium' ? '#fbbf24' : 'var(--red)';
+
+  var trustRow = document.createElement('div');
+  trustRow.className = 'd-row';
+  var trustKey = document.createElement('span');
+  trustKey.className = 'd-key';
+  trustKey.textContent = 'Trust';
+  var trustBadge = document.createElement('span');
+  trustBadge.className = 'prov-trust';
+  trustBadge.style.color = trustColor;
+  trustBadge.textContent = trustLevel;
+  var trustMeta = document.createElement('span');
+  trustMeta.style.cssText = 'font-size:10px;color:var(--muted);margin-left:4px';
+  trustMeta.textContent = (node.source || 'manual') + (node.confidence < 1 ? ' · conf ' + node.confidence.toFixed(2) : '');
+  trustRow.appendChild(trustKey);
+  trustRow.appendChild(trustBadge);
+  trustRow.appendChild(trustMeta);
+  el.appendChild(trustRow);
+
+  // Derivation
+  if (node.derived_from && node.derived_from.length > 0) {
+    var derivKey = document.createElement('div'); derivKey.className = 'd-key'; derivKey.textContent = 'Consolidated from'; el.appendChild(derivKey);
+    var chips = document.createElement('div'); chips.className = 'tags-row'; el.appendChild(chips);
+    node.derived_from.forEach(function(parentId) {
+      var chip = document.createElement('span');
+      chip.className = 'tag';
+      var parentNode = state.nodes.find(function(n) { return n.id === parentId; });
+      if (parentNode) {
+        chip.style.cssText = 'color:var(--accent);cursor:pointer';
+        chip.textContent = parentNode.title.slice(0, 28);
+        chip.setAttribute('data-id', parentId);
+        chip.addEventListener('click', function() { selectNode(chip.getAttribute('data-id')); });
+      } else {
+        chip.style.cssText = 'color:var(--muted);font-style:italic';
+        chip.textContent = parentId.slice(0, 18) + ' (gone)';
+      }
+      chips.appendChild(chip);
+    });
+  }
+
+  // Timeline
+  if (events.length === 0) return;
+  var tl = document.createElement('div'); tl.className = 'prov-timeline'; el.appendChild(tl);
+  events.slice().reverse().forEach(function(ev) {
+    var row = document.createElement('div');
+    row.className = 'prov-event';
+    var icon = document.createElement('span'); icon.className = 'prov-icon'; icon.textContent = provEventIcon(ev.event);
+    var desc = document.createElement('span'); desc.className = 'prov-desc'; desc.textContent = provEventDesc(ev);
+    var ts = document.createElement('span'); ts.className = 'prov-ts'; ts.textContent = relDate(ev.ts);
+    row.appendChild(icon); row.appendChild(desc); row.appendChild(ts);
+    tl.appendChild(row);
+  });
+}
+
 // Detail panel episode cross-link (async, fire-and-forget from renderDetail).
 async function loadDetailEpisodes(memId) {
   if (!episodesCache) {
@@ -1313,24 +1460,18 @@ async function loadDetailEpisodes(memId) {
       episodesCache = await eRes.json();
     } catch (e) { return; }
   }
-  var el = document.getElementById('detail-ep-xlink');
+  var el = document.getElementById('detail-ep-body');
   if (!el) return; // user navigated away
   var linked = episodesCache.filter(function(ep) {
     return (ep.memoryIds || []).indexOf(memId) !== -1;
   });
-  if (!linked.length) return; // render nothing when no links
-
-  var sep = document.createElement('hr');
-  sep.className = 'd-sep';
-  el.appendChild(sep);
-
-  var keyRow = document.createElement('div');
-  keyRow.className = 'd-row';
-  var keyLbl = document.createElement('span');
-  keyLbl.className = 'd-key';
-  keyLbl.textContent = 'Episodes';
-  keyRow.appendChild(keyLbl);
-  el.appendChild(keyRow);
+  if (!linked.length) {
+    var none = document.createElement('div');
+    none.style.cssText = 'font-size:11px;color:var(--muted)';
+    none.textContent = 'No episodes reference this memory yet.';
+    el.appendChild(none);
+    return;
+  }
 
   linked.forEach(function(ep) {
     var a = document.createElement('a');
@@ -1477,10 +1618,10 @@ function renderDetail(node) {
     '<div class="d-content">' + escHtml(node.content) + '</div>' +
     '<div style="font-size:9px;color:var(--muted);word-break:break-all">' + escHtml(node.id) + '</div>';
 
-  // Episode cross-link: populated async; renders nothing when no links exist.
-  var epDiv = document.createElement('div');
-  epDiv.id = 'detail-ep-xlink';
-  inner.appendChild(epDiv);
+  inner.appendChild(buildDetailAccordion('Provenance', 'detail-prov-body', 'prov'));
+  loadDetailProvenance(node);
+
+  inner.appendChild(buildDetailAccordion('Episodes', 'detail-ep-body', 'ep'));
   loadDetailEpisodes(node.id);
 }
 
