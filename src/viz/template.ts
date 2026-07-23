@@ -104,18 +104,18 @@ body {
 #main { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
 
 #tab-bar {
-  display: flex; align-items: center; gap: 4px;
+  display: flex; align-items: center; gap: 0;
   background: var(--surface); border-bottom: 1px solid var(--border);
-  padding: 8px 12px; flex-shrink: 0; overflow: hidden;
+  padding: 0 12px; flex-shrink: 0; overflow: hidden;
 }
 .tab-btn {
-  padding: 4px 10px; border-radius: 5px; border: 1px solid transparent;
-  background: none; color: var(--muted); cursor: pointer; font-size: 11px; font-weight: 500;
-  transition: all 0.15s; white-space: nowrap; flex-shrink: 0;
+  padding: 11px 14px; border: none; border-bottom: 2px solid transparent;
+  background: none; color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 500;
+  transition: color 0.15s, border-color 0.15s; white-space: nowrap; flex-shrink: 0; line-height: 1;
 }
-.tab-btn.active { background: var(--surface2); border-color: var(--border); color: var(--text); }
 .tab-btn:not(.active):hover { color: var(--text); }
-.tab-sep { width: 1px; height: 16px; background: var(--border); margin: 0 4px; }
+.tab-btn.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tab-sep { width: 1px; height: 16px; background: var(--border); margin: 0 8px; align-self: center; }
 .tab-meta { font-size: 10px; color: var(--muted); margin-left: auto; }
 
 #viz-container { flex: 1; overflow: hidden; position: relative; background: var(--bg); }
@@ -149,7 +149,7 @@ body {
 .d-content {
   background: var(--surface2); border: 1px solid var(--border); border-radius: 7px;
   padding: 10px 12px; font-size: 11px; line-height: 1.65; color: var(--text);
-  max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+  flex: 1; min-height: 120px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
 }
 .tags-row { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag {
@@ -223,6 +223,12 @@ body {
 #tooltip strong { display: block; margin-bottom: 3px; color: var(--text); font-size: 11px; }
 #tooltip .t-meta { color: var(--muted); font-size: 10px; line-height: 1.5; }
 
+/* ── Scrollbars ── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
 /* ── Global utility ── */
 .hidden { display: none !important; }
 
@@ -240,6 +246,7 @@ body {
 }
 
 /* ── KPI Panel ── */
+#memories-panel { position: absolute; inset: 0; overflow-y: auto; padding: 16px 18px; }
 #kpi-panel { position: absolute; inset: 0; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 28px; }
 .kpi-label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px; }
 .kpi-table { width: 100%; border-collapse: collapse; font-size: 11px; }
@@ -367,6 +374,7 @@ body {
     <div id="tab-bar">
       <button class="tab-btn active" onclick="switchView('network')" id="tab-network">Network Graph</button>
       <button class="tab-btn" onclick="switchView('pca')" id="tab-pca">Semantic Map</button>
+      <button class="tab-btn" onclick="switchView('memories')" id="tab-memories">Memories</button>
       <button class="tab-btn" onclick="switchView('kpi')" id="tab-kpi">KPIs</button>
       <button class="tab-btn" onclick="switchView('episodes')" id="tab-episodes">Episodes</button>
       <div class="tab-sep"></div>
@@ -542,7 +550,7 @@ function renderLegend() {
 // ─── Tab / view switching ─────────────────────────────────────────────────────
 function switchView(v) {
   currentView = v;
-  ['network', 'pca', 'kpi', 'episodes'].forEach(function(name) {
+  ['network', 'pca', 'memories', 'kpi', 'episodes'].forEach(function(name) {
     var el = document.getElementById('tab-' + name);
     if (el) el.className = 'tab-btn' + (v === name ? ' active' : '');
   });
@@ -553,7 +561,7 @@ function renderView() {
   if (currentSim) { currentSim.stop(); currentSim = null; }
   // Clear SVGs and any HTML panels from the KPI/Episodes views.
   d3.select('#viz-container').selectAll('svg').remove();
-  ['kpi-panel', 'ep-panel'].forEach(function(id) {
+  ['kpi-panel', 'memories-panel', 'ep-panel'].forEach(function(id) {
     var el = document.getElementById(id);
     if (el) el.remove();
   });
@@ -566,6 +574,7 @@ function renderView() {
 
   if (currentView === 'network') renderNetwork();
   else if (currentView === 'pca') renderPca();
+  else if (currentView === 'memories') renderMemories();
   else if (currentView === 'kpi') renderKpi();
   else if (currentView === 'episodes') renderEpisodes();
 
@@ -1045,13 +1054,14 @@ function buildKpiHealth(section) {
   wrap.className = 'health-flags';
   section.appendChild(wrap);
 
-  var edgeSet = new Set();
-  state.edges.forEach(function(e) { edgeSet.add(e.source); edgeSet.add(e.target); });
+  // Low-centrality threshold: bottom quartile of mean pairwise similarity scores.
+  var centralities = state.nodes.map(function(n) { return n.centrality; }).sort(function(a,b){return a-b;});
+  var p25 = centralities[Math.floor(centralities.length * 0.25)] || 0;
 
   var flags = [
     { label: 'Stale (would be pruned)', nodes: state.nodes.filter(isStale), warn: true },
     { label: 'Low confidence (< ' + LOW_CONF_THRESH + ')', nodes: state.nodes.filter(function(n) { return n.confidence < LOW_CONF_THRESH; }), warn: false },
-    { label: 'Orphaned (no edges)', nodes: state.nodes.filter(function(n) { return !edgeSet.has(n.id); }), warn: false },
+    { label: 'Low centrality (bottom 25%)', nodes: state.nodes.filter(function(n) { return n.centrality <= p25; }), warn: false },
     { label: 'Never accessed', nodes: state.nodes.filter(function(n) { return n.access_count === 0; }), warn: false },
   ];
 
@@ -1105,13 +1115,24 @@ function buildKpiHealth(section) {
   });
 }
 
+function renderMemories() {
+  var container = document.getElementById('viz-container');
+  var panel = document.createElement('div');
+  panel.id = 'memories-panel';
+  container.appendChild(panel);
+
+  var tableSection = document.createElement('div');
+  tableSection.id = 'kpi-table-section';
+  buildKpiTable(tableSection);
+  panel.appendChild(tableSection);
+}
+
 async function renderKpi() {
   var container = document.getElementById('viz-container');
   var panel = document.createElement('div');
   panel.id = 'kpi-panel';
   container.appendChild(panel);
 
-  // Fetch metrics before building (avoids "Loading…" flash on sort re-renders).
   if (!metricsCache) {
     var loadingEl = document.createElement('div');
     loadingEl.style.cssText = 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:var(--muted);font-size:11px';
@@ -1123,15 +1144,9 @@ async function renderKpi() {
     } catch (e) {
       metricsCache = { summary: null, records: [] };
     }
-    if (!document.getElementById('kpi-panel')) return; // user switched tabs
+    if (!document.getElementById('kpi-panel')) return;
     panel.innerHTML = '';
   }
-
-  var tableSection = document.createElement('div');
-  tableSection.className = 'kpi-section';
-  tableSection.id = 'kpi-table-section';
-  buildKpiTable(tableSection);
-  panel.appendChild(tableSection);
 
   var tokSection = document.createElement('div');
   tokSection.className = 'kpi-section';
@@ -1375,8 +1390,8 @@ function updateSidebarFocus() {
     if (el) el.classList.add('focused');
   }
 
-  // Keep KPI table in sync with the shared selectedId.
-  document.querySelectorAll('#kpi-panel tbody tr[data-id]').forEach(function(tr) {
+  // Keep Memories table in sync with the shared selectedId.
+  document.querySelectorAll('#memories-panel tbody tr[data-id]').forEach(function(tr) {
     tr.classList.toggle('krow-selected', tr.getAttribute('data-id') === selectedId);
   });
 }
@@ -1397,8 +1412,8 @@ function filterByType(type) {
 
   updateMarkShownLabel();
 
-  // Re-render the KPI table in place when the filter changes while on that tab.
-  if (currentView === 'kpi') {
+  // Re-render the memory table in place when the filter changes while on that tab.
+  if (currentView === 'memories') {
     var tableSection = document.getElementById('kpi-table-section');
     if (tableSection) {
       tableSection.innerHTML = '';
