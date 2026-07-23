@@ -139,7 +139,9 @@ export async function computeVizData(
 
   // Cosine similarity graph: vectors are L2-normalised so dot = cosine
   const edges: VizEdge[] = [];
-  const degreeMap = new Map<string, number>(memories.map(m => [m.id, 0]));
+  // Mean pairwise cosine similarity — threshold-independent centrality.
+  // Accumulated in the same O(N²) loop to avoid a second pass.
+  const simSumMap = new Map<string, number>(withVectors.map(m => [m.id, 0]));
 
   for (let i = 0; i < withVectors.length; i++) {
     const vi = vectors[i];
@@ -147,15 +149,20 @@ export async function computeVizData(
       const vj = vectors[j];
       let sim = 0;
       for (let d = 0; d < vi.length; d++) sim += vi[d] * vj[d];
+      simSumMap.set(withVectors[i].id, (simSumMap.get(withVectors[i].id) ?? 0) + sim);
+      simSumMap.set(withVectors[j].id, (simSumMap.get(withVectors[j].id) ?? 0) + sim);
       if (sim >= threshold) {
         edges.push({ source: withVectors[i].id, target: withVectors[j].id, similarity: sim });
-        degreeMap.set(withVectors[i].id, (degreeMap.get(withVectors[i].id) ?? 0) + 1);
-        degreeMap.set(withVectors[j].id, (degreeMap.get(withVectors[j].id) ?? 0) + 1);
       }
     }
   }
 
-  const maxDegree = Math.max(1, ...degreeMap.values());
+  // Divide each sum by (N-1) peers to get mean similarity in [0, 1].
+  // Memories without vectors (no embedding) get 0.
+  const peerCount = Math.max(1, withVectors.length - 1);
+  const centralityMap = new Map<string, number>(
+    withVectors.map(m => [m.id, (simSumMap.get(m.id) ?? 0) / peerCount]),
+  );
 
   const nodes: VizNode[] = memories.map(m => ({
     id: m.id,
@@ -172,7 +179,7 @@ export async function computeVizData(
     last_accessed: m.last_accessed,
     pcaX: pcaCoords.get(m.id)?.x ?? 0.5,
     pcaY: pcaCoords.get(m.id)?.y ?? 0.5,
-    centrality: (degreeMap.get(m.id) ?? 0) / maxDegree,
+    centrality: centralityMap.get(m.id) ?? 0,
   }));
 
   const byType: Record<string, number> = {};
