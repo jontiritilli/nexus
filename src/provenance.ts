@@ -1,0 +1,51 @@
+import { appendFile, mkdir, readFile } from 'fs/promises';
+import { join, dirname } from 'path';
+
+export interface ProvenanceEvent {
+  ts: string;
+  memory_id: string;
+  event: 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'deleted' | 'pruned';
+  source?: 'manual' | 'extract';
+  session_id?: string;
+  fields?: string[];
+  outcome?: 'helpful' | 'wrong' | 'stale';
+  from?: number;
+  to?: number;
+  derived_from?: string[];
+}
+
+function eventsPath(vaultPath: string): string {
+  return join(vaultPath, '_provenance', 'events.jsonl');
+}
+
+export async function logEvent(vaultPath: string, event: ProvenanceEvent): Promise<void> {
+  const path = eventsPath(vaultPath);
+  await mkdir(dirname(path), { recursive: true });
+  // Single JSON.stringify call keeps the line atomic and neutralises newlines
+  // or control characters in string fields like session_id.
+  await appendFile(path, JSON.stringify(event) + '\n', 'utf-8');
+}
+
+export async function readEvents(
+  vaultPath: string,
+  opts?: { memoryId?: string },
+): Promise<ProvenanceEvent[]> {
+  try {
+    const raw = await readFile(eventsPath(vaultPath), 'utf-8');
+    const events: ProvenanceEvent[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line) as ProvenanceEvent;
+        if (!opts?.memoryId || e.memory_id === opts.memoryId) events.push(e);
+      } catch {
+        // skip malformed lines
+      }
+    }
+    // Sort ascending by ts — file order is not guaranteed to be chronological
+    // once the backfill has run (it writes synthetic events in scan order).
+    return events.sort((a, b) => a.ts.localeCompare(b.ts));
+  } catch {
+    return [];
+  }
+}

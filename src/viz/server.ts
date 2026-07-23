@@ -6,6 +6,7 @@ import { buildDashboardHtml } from './template.js';
 import type { VizData } from './compute.js';
 import { readMetrics, summarize } from '../metrics.js';
 import { listEpisodes } from '../episodes.js';
+import { readEvents } from '../provenance.js';
 
 interface State {
   data: VizData;
@@ -131,6 +132,17 @@ export async function startVizServer(port: number, threshold: number): Promise<v
           return tb.localeCompare(ta);
         });
         return send(res, 200, JSON.stringify(episodes));
+      } catch (e: any) {
+        return send(res, 500, JSON.stringify({ error: e.message }));
+      }
+    }
+
+    // ── Provenance timeline for a memory ─────────────────────────────────────
+    if (method === 'GET' && url.startsWith('/api/provenance/')) {
+      const id = decodeURIComponent(url.slice('/api/provenance/'.length));
+      try {
+        const events = await readEvents(vaultPath, { memoryId: id });
+        return send(res, 200, JSON.stringify(events));
       } catch (e: any) {
         return send(res, 500, JSON.stringify({ error: e.message }));
       }
