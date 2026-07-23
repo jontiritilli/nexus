@@ -55,14 +55,15 @@ nexus viz --threshold 0.65  # lower threshold = more edges
 ```
 
 **Dashboard features:**
-- **Network Graph** — force-directed graph; nodes sized by centrality, colored by type, edges = cosine similarity ≥ threshold. Drag, zoom, pan.
+- **Network Graph** — force-directed graph; nodes sized by mean pairwise similarity (threshold-independent centrality), colored by type, edges = cosine similarity >= threshold. Drag, zoom, pan.
 - **Semantic Map** — PCA scatter of the 384-dim embeddings; shows how memories cluster semantically.
-- **KPIs** — complete memory table (sortable, click-to-inspect), token-usage stats and daily sparkline from `~/.nexus/metrics.jsonl`, distribution histograms (weight, access count, created over time, by type/tier), and expandable health flags (stale, low-confidence, orphaned, never-accessed).
+- **Memories** — sortable table of every memory (title, type, tier, weight, confidence, access count, age, last seen, centrality). Click a column to sort; click a row to inspect; hover to mark for deletion.
+- **KPIs** — token-usage stats and 14-day sparkline from `~/.nexus/metrics.jsonl`, distribution histograms (weight, access count, created over time, by type/tier), and expandable health flags (stale, low-confidence, low-centrality, never-accessed).
 - **Episodes** — reverse-chronological timeline of session episodes grouped by month. Linked-memory chips route to the node in the graph; collapsible summaries expand inline.
 - **Sidebar** — total count, breakdown by type, top 8 by access count, bottom 8 by weight.
 - **Detail panel** — click any node to inspect weight, confidence, centrality, tags, and full content. Shows episodes that reference the memory with a one-click jump to the Episodes tab.
-- **Deletion queue** — mark memories from the detail panel or KPI table, confirm once, and they're deleted from the vault immediately.
-- **Refresh** — re-scans vault and LanceDB without restarting the server.
+- **Deletion queue** — mark memories from the detail panel or Memories table, confirm once, and they are deleted from the vault immediately.
+- **Refresh** — re-scans vault and LanceDB without restarting the server. Clears metrics and episodes caches.
 
 Requires `nexus index` to have been run at least once so embeddings exist in LanceDB.
 
