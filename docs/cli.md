@@ -120,3 +120,37 @@ nexus config                          # show ~/.nexus/config.json
 nexus index                           # build/refresh vector index
 nexus index --force                   # full rebuild from scratch
 ```
+
+
+---
+
+## Visualizer
+
+```sh
+nexus viz                             # launch dashboard at http://localhost:7842
+nexus viz --port 4000                 # custom port
+nexus viz --threshold 0.65            # similarity threshold for graph edges (default: 0.72; lower = more edges)
+```
+
+Opens a browser dashboard with:
+
+- **Network Graph** — D3 force-directed graph. Nodes colored by type, sized by centrality (degree in the similarity graph). Edges connect memories with cosine similarity ≥ threshold. Drag nodes, scroll to zoom.
+- **Semantic Map** — PCA scatter: the 384-dim embedding vectors projected to 2D so you can see which memories cluster together semantically.
+- **KPIs** — complete memory table sortable by any column (click row to open detail panel, hover to mark for deletion). Token-usage section shows total injections, avg tokens/turn, avg memories/turn, and a 14-day sparkline; data comes from `~/.nexus/metrics.jsonl` via `GET /api/metrics`. Distribution section shows weight, access-count, and created-over-time histograms plus type/tier breakdown bars. Health flags section lists stale (would-be-pruned), low-confidence (< 0.5), orphaned (no edges), and never-accessed memories as expandable counts — each item clickable to open the detail panel.
+- **Episodes** — reverse-chronological timeline of session episodes grouped by month, sourced via `GET /api/episodes`. Per-episode: title, date, project chip, tag chips, expandable plain-text summary, and linked-memory chips (click to select the node in the graph). Shows "(none linked)" when `memoryIds` is empty.
+- **Sidebar** — total count, per-type breakdown (click a type row to dim others), top 8 by access count, bottom 8 by weight.
+- **Detail panel** — click any node to inspect weight, confidence, centrality, access stats, tags, and full content. Inline edit and delete. Shows an Episodes section listing episodes that reference the memory; clicking an episode switches to the Episodes tab scrolled to that episode.
+- **Deletion queue** — mark memories from the detail panel or KPI table; click "Delete Marked Memories" to execute. Deletions apply immediately to the vault and LanceDB, and the graph updates in place.
+- **Refresh** — re-scans vault and recomputes graph without restarting the server. Also clears the metrics and episodes caches so the KPI and Episodes tabs reload fresh data.
+
+The server is localhost-only (`127.0.0.1`), same-origin (no CORS headers), and validates the `Host` header against `localhost:<port>` and `127.0.0.1:<port>` to guard against DNS-rebinding attacks.
+
+**API endpoints:**
+- `GET /` — dashboard HTML
+- `GET /api/data` — recomputes graph from live vault
+- `GET /api/metrics` — injection metrics from `~/.nexus/metrics.jsonl`; returns `{ summary, records }` (200 with `summary: null` when file is absent)
+- `GET /api/episodes` — all episodes sorted newest-first; returns `[]` when none exist
+- `PATCH /api/memories/:id` — edit content/tags/weight/confidence (calls `updateMemory`)
+- `DELETE /api/memories/:id` — delete a memory (calls `deleteMemory`)
+
+Requires the vector index to exist. Run `nexus index` first if you haven't already.

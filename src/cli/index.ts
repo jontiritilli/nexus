@@ -936,6 +936,18 @@ export function runCli() {
       console.log(`\n${ep.summary}`);
     });
 
+  program
+    .command('viz')
+    .description('Launch memory visualizer in the browser')
+    .option('-p, --port <port>', 'Port to listen on', '7842')
+    .option('-t, --threshold <n>', 'Cosine similarity edge threshold (0–1)', '0.72')
+    .action(async (opts) => {
+      const { startVizServer } = await import('../viz/server.js');
+      const port = parseInt(opts.port, 10);
+      const threshold = parseUnitFloat(opts.threshold);
+      await startVizServer(port, threshold);
+    });
+
   // No args → show banner
   if (process.argv.length <= 2) {
     printBanner();

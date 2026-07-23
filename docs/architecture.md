@@ -22,7 +22,8 @@ flowchart LR
         VEC[(LanceDB\nvector index)]
     end
 
-    VIZ[Obsidian\ngraph + editor]
+    OBS[Obsidian\ngraph + editor]
+    NVIZ[nexus viz\nbrowser dashboard]
 
     H1 -->|30s budget| CLI
     H2 --> CLI
@@ -33,7 +34,9 @@ flowchart LR
     VAULT --> MD
     VAULT --> EMB
     EMB --> VEC
-    MD --> VIZ
+    MD --> OBS
+    VAULT --> NVIZ
+    VEC --> NVIZ
 ```
 
 ## Tiers
@@ -64,8 +67,10 @@ flowchart LR
 │       └── decisions/
 ├── episodes/
 │   └── YYYY-MM/
-└── _lancedb/            # LanceDB vector index (binary, not human-edited)
+└── _lancedb/            # LanceDB vector index (binary, rebuildable cache)
 ```
+
+Underscore-prefixed entries (`_lancedb/`, and any future internal store) are skipped by the vault scan: `walkMarkdownFiles` and `listMarkdownFiles` ignore names starting with `_`, so they are never parsed as memories.
 
 ## Memory file format
 
@@ -115,6 +120,33 @@ The default UserPromptSubmit timeout is 30s with a 10,000 character output cap (
 
 Embeddings are generated locally using `all-MiniLM-L6-v2` via `@xenova/transformers` (ONNX runtime, no Python). Model cached at `~/.nexus/models/` after first use (~23 MB download).
 
-LanceDB stores one record per memory: `{ id, vector, type, tier, project, filePath }`. Content and frontmatter stay in Markdown — the vector store is an index, not a source of truth. The `filePath` enables O(1) lookups from ID without scanning the vault.
+LanceDB stores one record per memory: `{ id, vector, type, tier, project, filePath }`. Content and frontmatter stay in Markdown. The `filePath` enables O(1) lookups from ID without scanning the vault.
 
 `_distance` from LanceDB is squared L2. For unit vectors (which `all-MiniLM-L6-v2` produces): `cosine_similarity = 1 - (_distance / 2)`.
+
+## Portability and rebuild
+
+The vector store is a rebuildable cache, never a source of truth. Every vector is recomputed from `memoryEmbedText(m)` (tags plus content). `rebuildIndex()` and `nexus index --force` drop the LanceDB table and rebuild every vector from the Markdown files. The `_lancedb/` directory can be deleted and reconstructed at any time.
+
+The portable, durable layer is all plain text:
+
+| Layer | Format | Role |
+|---|---|---|
+| Memories | Markdown + YAML frontmatter | Source of truth (content and intrinsic provenance) |
+| LanceDB | Binary vector store | Rebuildable cache, safe to discard |
+
+To move or back up the system, copy the text and let `nexus index --force` regenerate the vectors on the far side. `nexus export` / `nexus import` wrap this. Nothing about a memory's meaning is ever trapped inside LanceDB.
+
+## Visualizer
+
+`nexus viz [--port 7842] [--threshold 0.72]` starts a local HTTP server (`src/viz/`) and opens a browser dashboard for exploring the vault. It reads the same Markdown and LanceDB data the rest of Nexus uses; it adds no new store. The server binds to `127.0.0.1`, enforces a `Host`-header check to block DNS-rebinding attacks, and serves no CORS headers — all access is same-origin by design.
+
+- **Network Graph:** D3 force-directed graph. Nodes colored by type, sized by degree centrality in the cosine-similarity graph; edges connect memories with similarity at or above the threshold.
+- **Semantic Map:** PCA scatter of the 384-dimensional embeddings, projected to 2D in-process (Gram-matrix power iteration, no added dependency).
+- **KPIs:** complete memory table (sortable, click-to-inspect); token-usage stats (total injections, avg tokens/turn, 14-day sparkline) from `~/.nexus/metrics.jsonl` via `readMetrics`/`summarize`; distribution histograms (weight, access count, created-over-time, type/tier); expandable health flags (stale, low-confidence < 0.5, orphaned, never-accessed). The stale flag mirrors `pruneMemories` exactly. The tab is read-only with respect to the vault; the existing mark-for-deletion button on each table row routes through the same deletion queue as the graph views.
+- **Episodes:** read-only reverse-chronological timeline of session episodes from `listEpisodes`. Episodes are grouped by month. Linked-memory chips (from `memory_ids` frontmatter) route to the memory's node in the graph. The delete endpoint is deliberately not exposed here; episode management stays in the CLI and MCP.
+- **Sidebar metrics:** counts by type and tier, top by access count, lowest by weight, with a type filter.
+- **Detail panel:** click a node to inspect weight, confidence, centrality, tags, and content, and to edit them inline (`PATCH /api/memories/:id` calls `updateMemory`) or delete (`DELETE /api/memories/:id` calls `deleteMemory`). When episodes reference the selected memory, an Episodes section lists them with a jump-link to the Episodes tab.
+- **Deletion queue:** shift/cmd-click nodes, use "Mark N shown", or use the mark button in the KPI table to queue memories, then delete in one pass. Deletions apply to the vault and LanceDB immediately.
+
+Routes: `GET /` (dashboard), `GET /api/data` (recomputes graph from live vault), `GET /api/metrics` (injection metrics; `{ summary, records }`, graceful empty state), `GET /api/episodes` (all episodes sorted newest-first), `PATCH` and `DELETE /api/memories/:id`. Because tag and content edits change the embedding, those edits trigger a graph reflow; weight and confidence edits do not. Metrics and episodes are cached client-side per page load; Refresh clears both caches.
