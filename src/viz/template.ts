@@ -80,8 +80,8 @@ body {
 .mem-row:hover { background: var(--surface2); border-color: var(--border); }
 .mem-row.focused { background: var(--surface2); border-color: var(--accent); }
 .mem-row-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; margin-top: 3px; }
-.mem-row-body { min-width: 0; }
-.mem-row-title { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
+.mem-row-body { min-width: 0; flex: 1; }
+.mem-row-title { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mem-row-meta { font-size: 10px; color: var(--muted); margin-top: 1px; }
 
 /* Deletion queue */
@@ -128,6 +128,12 @@ body {
   overflow: hidden; flex-shrink: 0;
 }
 #detail.hidden { display: none; }
+#detail-close-bar { display: flex; justify-content: flex-end; padding: 6px 8px 0; flex-shrink: 0; }
+#detail-close {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 3px 6px; border-radius: 4px;
+}
+#detail-close:hover { color: var(--text); background: var(--surface2); }
 #detail-inner { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 
 .d-title { font-size: 14px; font-weight: 600; line-height: 1.35; }
@@ -185,11 +191,12 @@ body {
 .mem-row-mark {
   background: none; border: 1px solid var(--border); border-radius: 4px;
   color: var(--muted); cursor: pointer; font-size: 11px; line-height: 1;
-  width: 18px; height: 18px; flex-shrink: 0; display: none;
+  width: 18px; height: 18px; flex-shrink: 0; display: flex;
   align-items: center; justify-content: center; padding: 0; margin-top: 1px;
+  visibility: hidden;
 }
-.mem-row:hover .mem-row-mark { display: flex; }
-.mem-row-mark.queued { display: flex; background: var(--red-bg); color: var(--red); border-color: var(--red); }
+.mem-row:hover .mem-row-mark { visibility: visible; }
+.mem-row-mark.queued { visibility: visible; background: var(--red-bg); color: var(--red); border-color: var(--red); }
 .mem-row-mark:hover { border-color: var(--red); color: var(--red); }
 
 /* Toolbar mark-shown button */
@@ -233,7 +240,7 @@ body {
 }
 
 /* ── KPI Panel ── */
-#kpi-panel { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 28px; }
+#kpi-panel { position: absolute; inset: 0; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 28px; }
 .kpi-label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px; }
 .kpi-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .kpi-table th { text-align: left; padding: 5px 8px; color: var(--muted); font-weight: 600; font-size: 10px; border-bottom: 1px solid var(--border); cursor: pointer; white-space: nowrap; user-select: none; }
@@ -244,9 +251,9 @@ body {
 .kpi-table tbody tr { cursor: pointer; }
 .kpi-table tbody tr:hover { background: var(--surface2); }
 .kpi-table tbody tr.krow-selected { background: var(--surface2); outline: 1px solid var(--accent); }
-.krow-mark { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); cursor: pointer; font-size: 10px; width: 18px; height: 18px; padding: 0; display: none; align-items: center; justify-content: center; }
-.kpi-table tbody tr:hover .krow-mark { display: inline-flex; }
-.krow-mark.queued { display: inline-flex !important; background: var(--red-bg); color: var(--red); border-color: var(--red); }
+.krow-mark { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); cursor: pointer; font-size: 10px; width: 18px; height: 18px; padding: 0; display: inline-flex; align-items: center; justify-content: center; visibility: hidden; }
+.kpi-table tbody tr:hover .krow-mark { visibility: visible; }
+.krow-mark.queued { visibility: visible; background: var(--red-bg); color: var(--red); border-color: var(--red); }
 
 /* Distribution bars */
 .dist-sub-label { font-size: 10px; font-weight: 600; color: var(--muted); margin-bottom: 6px; margin-top: 14px; }
@@ -280,7 +287,7 @@ body {
 .tok-mem-chip:hover { color: var(--accent); border-color: var(--accent); }
 
 /* ── Episodes Panel ── */
-#ep-panel { flex: 1; overflow-y: auto; padding: 16px 18px; }
+#ep-panel { position: absolute; inset: 0; overflow-y: auto; padding: 16px 18px; }
 .ep-month-header { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 20px 0 8px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
 .ep-month-header:first-child { padding-top: 0; }
 .ep-item { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; overflow: hidden; background: var(--surface); }
@@ -373,6 +380,9 @@ body {
   </main>
 
   <div id="detail" class="hidden">
+    <div id="detail-close-bar">
+      <button id="detail-close" onclick="clearSelection()" title="Close">&#215;</button>
+    </div>
     <div id="empty-detail">
       <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#30363d" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
       <p>Click a node to inspect a memory</p>
@@ -768,7 +778,11 @@ function buildKpiTable(section) {
     { key: 'centrality', label: 'Centrality' },
   ];
 
-  var sorted = state.nodes.slice().sort(function(a, b) {
+  var baseNodes = activeTypeFilter
+    ? state.nodes.filter(function(n) { return n.type === activeTypeFilter; })
+    : state.nodes;
+
+  var sorted = baseNodes.slice().sort(function(a, b) {
     var col = kpiSort.col;
     var av = a[col], bv = b[col];
     if (col === 'created' || col === 'last_accessed') {
@@ -782,7 +796,7 @@ function buildKpiTable(section) {
 
   var labelEl = document.createElement('div');
   labelEl.className = 'kpi-label';
-  labelEl.textContent = 'All Memories (' + state.nodes.length + ')';
+  labelEl.textContent = (activeTypeFilter ? activeTypeFilter + ' memories' : 'All Memories') + ' (' + baseNodes.length + ')';
   section.appendChild(labelEl);
 
   var scrollWrap = document.createElement('div');
@@ -1115,6 +1129,7 @@ async function renderKpi() {
 
   var tableSection = document.createElement('div');
   tableSection.className = 'kpi-section';
+  tableSection.id = 'kpi-table-section';
   buildKpiTable(tableSection);
   panel.appendChild(tableSection);
 
@@ -1359,6 +1374,11 @@ function updateSidebarFocus() {
     var el = document.getElementById('mrow-' + selectedId);
     if (el) el.classList.add('focused');
   }
+
+  // Keep KPI table in sync with the shared selectedId.
+  document.querySelectorAll('#kpi-panel tbody tr[data-id]').forEach(function(tr) {
+    tr.classList.toggle('krow-selected', tr.getAttribute('data-id') === selectedId);
+  });
 }
 
 function filterByType(type) {
@@ -1376,6 +1396,15 @@ function filterByType(type) {
   if (activeEl) activeEl.classList.add('active');
 
   updateMarkShownLabel();
+
+  // Re-render the KPI table in place when the filter changes while on that tab.
+  if (currentView === 'kpi') {
+    var tableSection = document.getElementById('kpi-table-section');
+    if (tableSection) {
+      tableSection.innerHTML = '';
+      buildKpiTable(tableSection);
+    }
+  }
 }
 
 function updateMarkShownLabel() {
@@ -1592,6 +1621,12 @@ function updateMarkedRings() {
     el.className = 'mem-row-mark' + (queued ? ' queued' : '');
     el.textContent = queued ? '\\u2715' : '+';
     el.title = queued ? 'Remove from deletion queue' : 'Mark for deletion';
+  });
+  // KPI table mark buttons
+  document.querySelectorAll('#kpi-panel .krow-mark[data-id]').forEach(function(btn) {
+    var queued = deletionQueue.has(btn.getAttribute('data-id'));
+    btn.className = 'krow-mark' + (queued ? ' queued' : '');
+    btn.textContent = queued ? '\\u2715' : '+';
   });
 }
 
