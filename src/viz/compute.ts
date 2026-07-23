@@ -16,6 +16,9 @@ export interface VizNode {
   pcaX: number;
   pcaY: number;
   centrality: number;
+  source?: 'manual' | 'extract';
+  session_id?: string;
+  derived_from?: string[];
 }
 
 export interface VizEdge {
@@ -180,6 +183,9 @@ export async function computeVizData(
     pcaX: pcaCoords.get(m.id)?.x ?? 0.5,
     pcaY: pcaCoords.get(m.id)?.y ?? 0.5,
     centrality: centralityMap.get(m.id) ?? 0,
+    ...(m.source ? { source: m.source } : {}),
+    ...(m.session_id ? { session_id: m.session_id } : {}),
+    ...(m.derived_from?.length ? { derived_from: m.derived_from } : {}),
   }));
 
   const byType: Record<string, number> = {};
