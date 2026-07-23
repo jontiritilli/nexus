@@ -44,6 +44,30 @@ See [docs/installation.md](docs/installation.md) for full setup including CLAUDE
 
 ---
 
+## Memory Visualizer
+
+`nexus viz` launches a local browser dashboard for exploring the vault:
+
+```sh
+nexus viz              # opens http://localhost:7842
+nexus viz --port 4000  # custom port
+nexus viz --threshold 0.65  # lower threshold = more edges
+```
+
+**Dashboard features:**
+- **Network Graph** — force-directed graph; nodes sized by centrality, colored by type, edges = cosine similarity ≥ threshold. Drag, zoom, pan.
+- **Semantic Map** — PCA scatter of the 384-dim embeddings; shows how memories cluster semantically.
+- **KPIs** — complete memory table (sortable, click-to-inspect), token-usage stats and daily sparkline from `~/.nexus/metrics.jsonl`, distribution histograms (weight, access count, created over time, by type/tier), and expandable health flags (stale, low-confidence, orphaned, never-accessed).
+- **Episodes** — reverse-chronological timeline of session episodes grouped by month. Linked-memory chips route to the node in the graph; collapsible summaries expand inline.
+- **Sidebar** — total count, breakdown by type, top 8 by access count, bottom 8 by weight.
+- **Detail panel** — click any node to inspect weight, confidence, centrality, tags, and full content. Shows episodes that reference the memory with a one-click jump to the Episodes tab.
+- **Deletion queue** — mark memories from the detail panel or KPI table, confirm once, and they're deleted from the vault immediately.
+- **Refresh** — re-scans vault and LanceDB without restarting the server.
+
+Requires `nexus index` to have been run at least once so embeddings exist in LanceDB.
+
+---
+
 ## Requirements
 
 Node.js >= 18, pnpm, Claude Code. No Python. LanceDB ships prebuilt binaries.

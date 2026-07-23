@@ -1,0 +1,197 @@
+import type { Memory } from '../vault.js';
+
+export interface VizNode {
+  id: string;
+  type: string;
+  tier: string;
+  project: string;
+  title: string;
+  content: string;
+  tags: string[];
+  weight: number;
+  confidence: number;
+  access_count: number;
+  created: string;
+  last_accessed: string;
+  pcaX: number;
+  pcaY: number;
+  centrality: number;
+}
+
+export interface VizEdge {
+  source: string;
+  target: string;
+  similarity: number;
+}
+
+export interface VizMetrics {
+  total: number;
+  byType: Record<string, number>;
+  byTier: Record<string, number>;
+  topAccessed: Array<{ id: string; title: string; access_count: number; type: string }>;
+  lowestRanked: Array<{ id: string; title: string; weight: number; type: string }>;
+}
+
+export interface VizData {
+  nodes: VizNode[];
+  edges: VizEdge[];
+  metrics: VizMetrics;
+}
+
+function pcaProject(vectors: number[][]): { x: number[]; y: number[] } {
+  const N = vectors.length;
+  const D = vectors[0]?.length ?? 0;
+  if (N < 3 || D === 0) return { x: vectors.map(() => 0), y: vectors.map(() => 0) };
+
+  // Center each dimension
+  const mean = new Array(D).fill(0) as number[];
+  for (const v of vectors) for (let d = 0; d < D; d++) mean[d] += v[d] / N;
+  const centered = vectors.map(v => v.map((x, d) => x - mean[d]));
+
+  // Gram matrix G = X·X^T  (N×N, symmetric — upper triangle only then mirror)
+  const G: number[][] = Array.from({ length: N }, () => new Array(N).fill(0));
+  for (let i = 0; i < N; i++) {
+    G[i][i] = 0;
+    for (let j = i + 1; j < N; j++) {
+      let dot = 0;
+      for (let d = 0; d < D; d++) dot += centered[i][d] * centered[j][d];
+      G[i][j] = G[j][i] = dot;
+    }
+  }
+
+  const scores: number[][] = [];
+  const def = G.map(row => [...row]);
+
+  for (let pc = 0; pc < 2; pc++) {
+    // Initialise with a spread vector to avoid degenerate starts
+    let u: number[] = Array.from({ length: N }, (_, i) => Math.cos(i * (pc + 1) * 1.3 + pc * 0.7));
+    let lambda = 0;
+    for (let iter = 0; iter < 250; iter++) {
+      const nu = def.map(row => row.reduce((s, g, j) => s + g * u[j], 0));
+      lambda = Math.sqrt(nu.reduce((s, x) => s + x * x, 0));
+      if (lambda < 1e-12) break;
+      const next = nu.map(x => x / lambda);
+      const diff = next.reduce((s, x, i) => s + Math.abs(x - u[i]), 0);
+      u = next;
+      if (diff < 1e-9) break;
+    }
+    scores.push(u.map(x => x * Math.sqrt(Math.max(0, lambda))));
+    // Deflate: remove variance explained by this eigenvector
+    for (let i = 0; i < N; i++)
+      for (let j = 0; j < N; j++)
+        def[i][j] -= lambda * u[i] * u[j];
+  }
+
+  return {
+    x: scores[0] ?? vectors.map(() => 0),
+    y: scores[1] ?? vectors.map(() => 0),
+  };
+}
+
+function normalize(values: number[]): number[] {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = max - min;
+  if (range < 1e-10) return values.map(() => 0.5);
+  return values.map(v => (v - min) / range);
+}
+
+function memoryTitle(m: Memory): string {
+  return (m.title ?? m.content.split('\n')[0].replace(/^#+\s*/, '').trim()).slice(0, 80) || m.id;
+}
+
+export async function computeVizData(
+  memories: Memory[],
+  vaultPath: string,
+  threshold = 0.72,
+): Promise<VizData> {
+  // Pull all vectors from LanceDB in one scan
+  const vectorMap = new Map<string, number[]>();
+  try {
+    const { join } = await import('path');
+    const lancedb = await import('@lancedb/lancedb');
+    const db = await lancedb.connect(join(vaultPath, '_lancedb'));
+    const names = await db.tableNames();
+    if (names.includes('memories')) {
+      const tbl = await db.openTable('memories');
+      const rows = await tbl.query().toArray();
+      for (const row of rows) {
+        vectorMap.set(row.id as string, Array.from(row.vector as Float32Array));
+      }
+    }
+  } catch {
+    // LanceDB unavailable — PCA and similarity graph will be skipped
+  }
+
+  const withVectors = memories.filter(m => vectorMap.has(m.id));
+  const vectors = withVectors.map(m => vectorMap.get(m.id)!);
+
+  // PCA: project 384-dim embeddings → 2D via Gram matrix power iteration
+  const pcaCoords = new Map<string, { x: number; y: number }>();
+  if (vectors.length >= 3) {
+    const proj = pcaProject(vectors);
+    const nx = normalize(proj.x);
+    const ny = normalize(proj.y);
+    for (let i = 0; i < withVectors.length; i++) {
+      pcaCoords.set(withVectors[i].id, { x: nx[i], y: ny[i] });
+    }
+  }
+
+  // Cosine similarity graph: vectors are L2-normalised so dot = cosine
+  const edges: VizEdge[] = [];
+  const degreeMap = new Map<string, number>(memories.map(m => [m.id, 0]));
+
+  for (let i = 0; i < withVectors.length; i++) {
+    const vi = vectors[i];
+    for (let j = i + 1; j < withVectors.length; j++) {
+      const vj = vectors[j];
+      let sim = 0;
+      for (let d = 0; d < vi.length; d++) sim += vi[d] * vj[d];
+      if (sim >= threshold) {
+        edges.push({ source: withVectors[i].id, target: withVectors[j].id, similarity: sim });
+        degreeMap.set(withVectors[i].id, (degreeMap.get(withVectors[i].id) ?? 0) + 1);
+        degreeMap.set(withVectors[j].id, (degreeMap.get(withVectors[j].id) ?? 0) + 1);
+      }
+    }
+  }
+
+  const maxDegree = Math.max(1, ...degreeMap.values());
+
+  const nodes: VizNode[] = memories.map(m => ({
+    id: m.id,
+    type: m.type,
+    tier: m.tier,
+    project: m.project,
+    title: memoryTitle(m),
+    content: m.content,
+    tags: m.tags,
+    weight: m.weight,
+    confidence: m.confidence,
+    access_count: m.access_count,
+    created: m.created,
+    last_accessed: m.last_accessed,
+    pcaX: pcaCoords.get(m.id)?.x ?? 0.5,
+    pcaY: pcaCoords.get(m.id)?.y ?? 0.5,
+    centrality: (degreeMap.get(m.id) ?? 0) / maxDegree,
+  }));
+
+  const byType: Record<string, number> = {};
+  const byTier: Record<string, number> = {};
+  for (const m of memories) {
+    byType[m.type] = (byType[m.type] ?? 0) + 1;
+    byTier[m.tier] = (byTier[m.tier] ?? 0) + 1;
+  }
+
+  const topAccessed = [...memories]
+    .sort((a, b) => b.access_count - a.access_count)
+    .slice(0, 8)
+    .map(m => ({ id: m.id, title: memoryTitle(m).slice(0, 60), access_count: m.access_count, type: m.type }));
+
+  const lowestRanked = [...memories]
+    .filter(m => m.type !== 'decision')
+    .sort((a, b) => a.weight - b.weight)
+    .slice(0, 8)
+    .map(m => ({ id: m.id, title: memoryTitle(m).slice(0, 60), weight: m.weight, type: m.type }));
+
+  return { nodes, edges, metrics: { total: memories.length, byType, byTier, topAccessed, lowestRanked } };
+}

@@ -394,7 +394,9 @@ export async function updateMemory(
     matter.stringify('\n' + newContent.trim(), parsed.data),
     id,
   );
-  if (patch.content !== undefined) {
+  // Re-embed when content OR tags change: memoryEmbedText folds tags into the
+  // embedding input, so a tag-only edit would otherwise leave the vector stale.
+  if (patch.content !== undefined || patch.tags !== undefined) {
     upsertEmbedding(vaultPath, id, memoryEmbedText(updated), {
       type: updated.type,
       tier: updated.tier,
