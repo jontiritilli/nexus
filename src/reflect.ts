@@ -223,11 +223,14 @@ export async function reflect(opts?: {
   }
 
   // Apply
-  const { saveMemory, deleteMemory } = await import('./vault.js');
+  const { saveMemory, deleteMemory, getVaultPath } = await import('./vault.js');
+  const { logEvent } = await import('./provenance.js');
+  const vaultPath = await getVaultPath();
 
   for (const merge of plan.merges) {
     const primary = memories.find((m) => m.id === merge.ids[0]);
     if (!primary) continue;
+    const siblingIds = merge.ids.slice(1);
     await saveMemory({
       content: merge.newContent,
       type: primary.type,
@@ -236,8 +239,16 @@ export async function reflect(opts?: {
       tags: primary.tags,
       id: primary.id,
       weight: primary.weight,
+      derived_from: siblingIds,
+      provenance: 'suppress',
     });
-    for (const id of merge.ids.slice(1)) {
+    logEvent(vaultPath, {
+      ts: new Date().toISOString(),
+      memory_id: primary.id,
+      event: 'merged',
+      derived_from: siblingIds,
+    }).catch(() => {});
+    for (const id of siblingIds) {
       await deleteMemory(id);
     }
     console.log(`  Merged ${merge.ids.join(' + ')} → ${primary.id}`);
@@ -259,7 +270,14 @@ export async function reflect(opts?: {
       tags: original.tags,
       id: original.id,
       weight: original.weight,
+      provenance: 'suppress',
     });
+    logEvent(vaultPath, {
+      ts: new Date().toISOString(),
+      memory_id: original.id,
+      event: 'edited',
+      fields: ['content'],
+    }).catch(() => {});
     console.log(`  Updated ${upd.id}`);
   }
 

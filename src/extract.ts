@@ -336,6 +336,7 @@ export async function extract(opts: {
 
   let saved = 0;
   let skipped = 0;
+  const savedMemoryIds: string[] = [];
 
   const memories = (result.memories ?? []).filter((memory) => {
     if (memory.content && memory.type && memory.title) return true;
@@ -355,7 +356,7 @@ export async function extract(opts: {
     }
 
     try {
-      await saveMemory({
+      const saved_memory = await saveMemory({
         content: m.content,
         type: m.type,
         title: m.title,
@@ -367,6 +368,7 @@ export async function extract(opts: {
         session_id: opts.sessionId,
         weight: 0.5,
       });
+      savedMemoryIds.push(saved_memory.id);
       await log(`Saved memory: "${m.title}" (${m.type}, confidence=${m.confidence})`);
       saved++;
     } catch (e) {
@@ -381,6 +383,7 @@ export async function extract(opts: {
         summary: result.episode.summary,
         project: project || undefined,
         tags: result.episode.tags ?? [],
+        memoryIds: savedMemoryIds,
       });
       await log(`Saved episode: "${result.episode.title}"`);
     } catch (e) {

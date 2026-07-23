@@ -11,6 +11,7 @@ import {
   searchSimilar,
   lookupById,
 } from './embeddings.js';
+import { logEvent } from './provenance.js';
 
 export type MemoryType =
   | 'preference'
@@ -37,6 +38,7 @@ export interface Memory {
   title?: string;
   source?: 'manual' | 'extract';
   session_id?: string;
+  derived_from?: string[];
 }
 
 export interface VaultConfig {
@@ -156,6 +158,9 @@ export async function saveMemory(params: {
   title?: string;
   source?: 'manual' | 'extract';
   session_id?: string;
+  derived_from?: string[];
+  // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
+  provenance?: 'created' | 'suppress';
 }): Promise<Memory> {
   const weight = finiteNumber(params.weight, 0.5);
   const confidence = finiteNumber(params.confidence, 1);
@@ -188,6 +193,7 @@ export async function saveMemory(params: {
   if (params.title) frontmatter.title = params.title;
   if (params.source) frontmatter.source = params.source;
   if (params.session_id) frontmatter.session_id = params.session_id;
+  if (params.derived_from?.length) frontmatter.derived_from = params.derived_from;
 
   const filePath = memoryFilePath(
     vaultPath,
@@ -217,6 +223,7 @@ export async function saveMemory(params: {
     ...(params.title ? { title: params.title } : {}),
     ...(params.source ? { source: params.source } : {}),
     ...(params.session_id ? { session_id: params.session_id } : {}),
+    ...(params.derived_from?.length ? { derived_from: params.derived_from } : {}),
   };
   upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
     type: memory.type,
@@ -224,6 +231,15 @@ export async function saveMemory(params: {
     project: memory.project,
     filePath: memory.filePath,
   }).catch(() => {});
+  if ((params.provenance ?? 'created') === 'created') {
+    logEvent(vaultPath, {
+      ts,
+      memory_id: id,
+      event: 'created',
+      ...(params.source ? { source: params.source } : {}),
+      ...(params.session_id ? { session_id: params.session_id } : {}),
+    }).catch(() => {});
+  }
   return memory;
 }
 
@@ -289,11 +305,21 @@ export async function touchMemory(m: Memory): Promise<void> {
         hoursSinceLast > REINFORCE_GAP_HOURS &&
         prevCount >= REINFORCE_MIN_ACCESSES
       ) {
+        const prevWeight = finiteNumber(parsed.data.weight, 0.5);
         parsed.data.weight = Math.min(
           REINFORCE_WEIGHT_CAP,
-          Math.round((finiteNumber(parsed.data.weight, 0.5) + REINFORCE_BOOST) * 10000) /
-            10000,
+          Math.round((prevWeight + REINFORCE_BOOST) * 10000) / 10000,
         );
+        const newWeight = parsed.data.weight as number;
+        getVaultPath().then((vp) =>
+          logEvent(vp, {
+            ts: new Date().toISOString(),
+            memory_id: m.id,
+            event: 'reinforced',
+            from: prevWeight,
+            to: newWeight,
+          }),
+        ).catch(() => {});
       }
     }
 
@@ -327,6 +353,7 @@ export function parseMemoryFile(
     ...(d.title ? { title: d.title as string } : {}),
     ...(d.source ? { source: d.source as 'manual' | 'extract' } : {}),
     ...(d.session_id ? { session_id: d.session_id as string } : {}),
+    ...(Array.isArray(d.derived_from) ? { derived_from: d.derived_from as string[] } : {}),
   };
 }
 
@@ -360,6 +387,11 @@ export async function deleteMemory(id: string): Promise<boolean> {
   await unlink(m.filePath);
   invalidateCache();
   removeEmbedding(vaultPath, id).catch(() => {});
+  logEvent(vaultPath, {
+    ts: new Date().toISOString(),
+    memory_id: id,
+    event: 'deleted',
+  }).catch(() => {});
   return true;
 }
 
@@ -402,6 +434,16 @@ export async function updateMemory(
       tier: updated.tier,
       project: updated.project,
       filePath: updated.filePath,
+    }).catch(() => {});
+  }
+  const changedFields = (['content', 'tags', 'weight', 'confidence'] as const)
+    .filter((f) => patch[f] !== undefined);
+  if (changedFields.length) {
+    logEvent(vaultPath, {
+      ts: updated.last_accessed,
+      memory_id: id,
+      event: 'edited',
+      fields: changedFields,
     }).catch(() => {});
   }
   return updated;
@@ -691,6 +733,11 @@ export async function pruneMemories(opts?: {
       if (!opts?.dryRun) {
         await unlink(m.filePath).catch(() => {});
         removeEmbedding(vaultPath, m.id).catch(() => {});
+        logEvent(vaultPath, {
+          ts: new Date().toISOString(),
+          memory_id: m.id,
+          event: 'pruned',
+        }).catch(() => {});
       }
     }
   }
@@ -722,6 +769,9 @@ export async function applyFeedback(
 
   await writeMemoryFile(m.filePath, parsed.content, parsed.data);
   invalidateCache();
+  getVaultPath().then((vp) =>
+    logEvent(vp, { ts: new Date().toISOString(), memory_id: id, event: 'feedback', outcome }),
+  ).catch(() => {});
   return parseMemoryFile(
     m.filePath,
     matter.stringify(parsed.content, parsed.data),
