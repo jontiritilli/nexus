@@ -937,6 +937,54 @@ export function runCli() {
     });
 
   program
+    .command('provenance')
+    .description('Provenance subcommands');
+
+  const provenance = program.commands.find((c) => c.name() === 'provenance')!;
+
+  provenance
+    .command('backfill')
+    .description(
+      'Emit synthetic created events for memories that predate provenance tracking. Idempotent — skips memories already in the log.',
+    )
+    .option('--dry-run', 'Preview without writing anything')
+    .action(async (opts) => {
+      const { readAllMemories, getVaultPath } = await import('../vault.js');
+      const { logEvent, readEvents } = await import('../provenance.js');
+
+      const vaultPath = await getVaultPath();
+      const memories = await readAllMemories(vaultPath);
+
+      console.log(`Vault: ${vaultPath}`);
+      console.log(`Memories: ${memories.length}`);
+      if (opts.dryRun) console.log('DRY RUN — no events will be written\n');
+
+      const existing = await readEvents(vaultPath);
+      const alreadyBackfilled = new Set(
+        existing.filter((e) => e.event === 'created').map((e) => e.memory_id),
+      );
+
+      let written = 0;
+      let skipped = 0;
+      for (const m of memories) {
+        if (alreadyBackfilled.has(m.id)) { skipped++; continue; }
+        const event = {
+          ts: m.created || new Date().toISOString(),
+          memory_id: m.id,
+          event: 'created' as const,
+          ...(m.source ? { source: m.source } : {}),
+          ...(m.session_id ? { session_id: m.session_id } : {}),
+        };
+        if (!opts.dryRun) await logEvent(vaultPath, event);
+        written++;
+      }
+
+      console.log(`\nWritten: ${written}`);
+      console.log(`Skipped (already logged): ${skipped}`);
+      if (opts.dryRun) console.log('\n(dry run — nothing written)');
+    });
+
+  program
     .command('viz')
     .description('Launch memory visualizer in the browser')
     .option('-p, --port <port>', 'Port to listen on', '7842')
