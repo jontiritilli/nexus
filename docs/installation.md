@@ -40,6 +40,21 @@ which nexus       # should point to your global pnpm bin
 
 ---
 
+## Updating
+
+Pull the latest changes and rebuild — no re-link needed:
+
+```sh
+cd nexus
+git pull
+pnpm install
+pnpm build
+```
+
+`pnpm link --global` points directly into `dist/`, so the rebuilt output is live immediately.
+
+---
+
 ## Initialize the vault
 
 ```sh
