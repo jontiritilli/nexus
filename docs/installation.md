@@ -66,13 +66,138 @@ nexus init --vault ~/path/to/vault  # custom vault path
 
 | Hook | Command | What it does |
 |---|---|---|
-| `UserPromptSubmit` | `nexus context --hook` | Injects relevant memories into every prompt |
+| `UserPromptSubmit` | `nexus context --hook --semantic` | Injects relevant memories into every prompt (keyword + vector search) |
 | `Stop` | `nexus-stop.sh` | Runs decay inline; extracts memories from transcript in background |
 | `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Surfaces recent episodes at session start |
 
 The Stop hook runs `nexus decay` (fast, inline) then `nexus extract --hook` (calls Claude, background). Extract reads the session transcript, identifies new memories and episodes worth saving, deduplicates via vector similarity before writing, and logs results to `~/.nexus/extract.log`.
 
 All hooks are idempotent — re-running `init` skips hooks that are already present.
+
+---
+
+## Authenticate
+
+Nexus calls Claude for two things: extracting memories from transcripts (the Stop hook) and
+consolidating them (`nexus reflect`). Both need credentials. **Without this step extraction
+silently does nothing** — the Stop hook still runs, but every extraction fails and logs to
+`~/.nexus/extract.log`.
+
+Pick one of two options.
+
+### Option A — Claude subscription (recommended)
+
+Uses your existing Claude Pro/Max plan. No API key, no API billing.
+
+**Prerequisite:** the `claude` CLI must be installed and signed in (`claude auth status`).
+
+```sh
+nexus auth login
+```
+
+This runs `claude setup-token`, which opens your browser for approval. Nexus reads the resulting
+token automatically — there is nothing to copy or paste:
+
+```
+Running `claude setup-token` — approve the request in your browser.
+
+✔ Token stored at /Users/you/.nexus/auth.json (mode 0600)
+✔ Active credential: sk-ant-oat01-****
+
+Extraction is now enabled. Verify with `nexus auth status`.
+```
+
+The token is long-lived, so this is normally a one-time step.
+
+<details>
+<summary>Why it needs a pseudo-terminal</summary>
+
+`claude setup-token` prints the token only when its stdout is a terminal — a deliberate guard
+against writing a credential into a pipe or log file. Nexus therefore runs it under `script(1)`,
+which gives the command a real pty while still capturing its output. You see the browser prompt
+and the session exactly as normal, and Nexus gets the token without asking you to paste it.
+
+On Windows, or anywhere `script(1)` is unavailable, it falls back to a hidden paste prompt.
+</details>
+
+**Already have a token?** This form skips the browser flow and needs no terminal at all — use it
+in CI, over SSH, or from Claude Code's `!` prompt:
+
+```sh
+nexus auth login --token <token>
+```
+
+> Anthropic subscription plans are scoped to interactive Claude Code use. Driving automated
+> background extraction with a subscription token works, but it is a grayer area than an API
+> key. Use Option B if that matters for your setup.
+
+### Option B — API key
+
+Billed as normal API usage. Get a key from [console.anthropic.com](https://console.anthropic.com).
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-api03-...   # add to ~/.zshrc or ~/.bashrc
+```
+
+Nothing else to configure — Nexus picks the key up from the environment.
+
+### Verify
+
+```sh
+nexus auth status
+```
+
+```
+Active source: stored token
+Credential:    sk-ant-oat01-****
+Sent as:       Authorization: Bearer
+Extraction:    enabled
+```
+
+Exits non-zero when nothing is configured, so it works in a health check.
+
+`status` reports what is **configured**, not what the API accepts — it makes no network call. For
+an end-to-end check, run an extraction against any transcript and confirm it saves rather than
+logging an error:
+
+```sh
+nexus extract --transcript ~/.claude/projects/<project>/<session>.jsonl --session-id test
+tail -3 ~/.nexus/extract.log
+```
+
+### Rotating or removing credentials
+
+```sh
+nexus auth login      # replaces the stored token
+nexus auth logout     # deletes ~/.nexus/auth.json
+```
+
+`logout` only removes the stored token. If `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set
+in your environment, that credential still applies — `logout` says so when it detects one.
+
+### Resolution order
+
+Nexus takes the first credential it finds:
+
+| Order | Source | Sent as |
+|---|---|---|
+| 1 | `ANTHROPIC_API_KEY` | `x-api-key` |
+| 2 | `ANTHROPIC_AUTH_TOKEN` | `Authorization: Bearer` |
+| 3 | `~/.nexus/auth.json` (from `nexus auth login`) | `Authorization: Bearer` |
+
+An explicitly exported API key always wins, so a stored subscription token can't silently
+redirect billing away from a key you deliberately configured.
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `The \`claude\` CLI is not on your PATH` | Install Claude Code: `npm install -g @anthropic-ai/claude-code` — or use `--token` / an API key. |
+| `Could not read the token, and there is no terminal to paste into` | No pty available (`script(1)` missing, or Windows) and no TTY to paste into. Run `claude setup-token` in a terminal and pass the result with `--token`. |
+| `Token appears to have been pasted twice` | The paste fallback received the token twice. Paste once — Nexus rejects it rather than storing a credential the API will refuse. |
+| `Token contains unexpected characters` | The token was copied with surrounding text or a line break. Copy only the `sk-ant-…` value. |
+| `status` looks fine but extraction fails | `status` does not call the API. The stored token may be revoked or expired — re-run `nexus auth login`. Check `~/.nexus/extract.log` for the exact error. |
+| Extraction logs `No Anthropic credentials found` | Nothing is configured. Run `nexus auth login` or export `ANTHROPIC_API_KEY`. |
 
 ---
 

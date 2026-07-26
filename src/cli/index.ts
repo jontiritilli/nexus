@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
-import { spawnSync } from 'child_process';
+import { spawnSync, spawn } from 'child_process';
+import { existsSync } from 'fs';
+import {
+  resolveAuth,
+  saveToken,
+  clearToken,
+  maskToken,
+  authHint,
+  validateToken,
+  AUTH_PATH,
+} from '../auth.js';
 import {
   initVault,
   saveMemory,
@@ -82,6 +92,108 @@ function printMemory(m: any, verbose = false) {
   }
 }
 
+/** True if `cmd` is on PATH and runnable. Assumes `cmd --version` succeeds. */
+function commandExists(cmd: string): boolean {
+  const result = spawnSync(cmd, ['--version'], { stdio: 'ignore' });
+  return !result.error && result.status === 0;
+}
+
+/**
+ * True if `cmd` resolves on PATH. Unlike commandExists() this does not execute
+ * the command — BSD `script`, for one, has no --version and exits non-zero.
+ */
+function commandOnPath(cmd: string): boolean {
+  const result = spawnSync('sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' });
+  return result.status === 0;
+}
+
+/**
+ * Read a line from the terminal without echoing it. For secrets only.
+ *
+ * Uses raw stdin rather than readline: readline echoes, so hiding input means
+ * monkey-patching process.stdout.write, and that interacts badly with pastes.
+ * Raw mode receives a paste as plain data with nothing echoed at all.
+ */
+function promptHidden(query: string): Promise<string> {
+  const { stdin, stdout } = process;
+  if (!stdin.isTTY) {
+    return Promise.reject(new Error('Cannot prompt for a secret without a terminal.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    stdout.write(query);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf-8');
+
+    const done = (fn: () => void) => {
+      stdin.removeListener('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdout.write('\n');
+      fn();
+    };
+
+    const onData = (chunk: string) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return done(() => resolve(sanitize(buffer)));
+        if (ch === '\u0003') return done(() => reject(new Error('Cancelled.'))); // Ctrl-C
+        if (ch === '\u007f' || ch === '\b') buffer = buffer.slice(0, -1); // backspace
+        else buffer += ch;
+      }
+    };
+
+    stdin.on('data', onData);
+  });
+}
+
+/**
+ * Run a command under a pseudo-terminal, relaying its output while capturing it.
+ *
+ * Some CLIs (notably `claude setup-token`) refuse to print secrets when stdout
+ * is a plain pipe, so a normal spawn+capture yields nothing and blocks. script(1)
+ * gives the child a real TTY that we own: its check passes, the user still sees
+ * the session live, and we get the text. Returns null when no pty is available
+ * (Windows, or script(1) missing) so the caller can fall back.
+ */
+function runWithPty(
+  cmd: string,
+  args: string[],
+): Promise<{ code: number; output: string }> | null {
+  if (process.platform === 'win32' || !commandOnPath('script')) return null;
+
+  // BSD/macOS: script [-q] file command...   util-linux: script -qec "cmd" file
+  const scriptArgs =
+    process.platform === 'darwin'
+      ? ['-q', '/dev/null', cmd, ...args]
+      : ['-qec', [cmd, ...args].join(' '), '/dev/null'];
+
+  return new Promise((resolve) => {
+    // Inherit stdin only when it is a terminal: script(1) calls tcgetattr on
+    // its own stdin and errors out on a socket (as under some job runners).
+    const child = spawn('script', scriptArgs, {
+      stdio: [process.stdin.isTTY ? 'inherit' : 'ignore', 'pipe', 'inherit'],
+    });
+    let output = '';
+    child.stdout.setEncoding('utf-8');
+    child.stdout.on('data', (chunk: string) => {
+      output += chunk;
+      process.stdout.write(chunk);
+    });
+    child.on('error', () => resolve({ code: 1, output }));
+    child.on('close', (code) => resolve({ code: code ?? 1, output }));
+  });
+}
+
+/** Strip bracketed-paste markers and control characters from raw terminal input. */
+function sanitize(input: string): string {
+  return input
+    .replace(/\u001b\[20[01]~/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+}
+
 export function runCli() {
   program
     .name('nexus')
@@ -128,6 +240,17 @@ export function runCli() {
         }
       } catch {
         // silent — tok not installed or check failed
+      }
+
+      // Hooks are now installed, but extraction is a silent no-op without
+      // credentials. Surface that here rather than letting it fail in a log.
+      const initAuth = await resolveAuth();
+      if (initAuth.kind === 'none') {
+        console.log('\nNext step — authenticate (extraction does nothing without this):');
+        console.log('  nexus auth login          # use your Claude subscription');
+        console.log('  # or: export ANTHROPIC_API_KEY=sk-ant-api03-...');
+      } else {
+        console.log(`\n  ✓ Credentials found (${initAuth.source})`);
       }
 
       console.log('\nNext step — register the MCP server:');
@@ -624,6 +747,119 @@ export function runCli() {
         process.exit(1);
       }
       console.log(`${id} (${outcome}) → weight: ${updated.weight.toFixed(3)}, confidence: ${updated.confidence.toFixed(3)}`);
+    });
+
+  const auth = program
+    .command('auth')
+    .description('Manage Anthropic credentials for extraction and reflection');
+
+  auth
+    .command('login')
+    .description('Store a Claude subscription token (via `claude setup-token`)')
+    .option('--token <token>', 'Use this token instead of running `claude setup-token`')
+    .action(async (opts) => {
+      let token: string | undefined = opts.token?.trim();
+
+      if (!token) {
+        if (!commandExists('claude')) {
+          console.error(
+            'The `claude` CLI is not on your PATH, so a subscription token cannot be generated.',
+          );
+          console.error(
+            'Install Claude Code (npm install -g @anthropic-ai/claude-code), or pass a token directly:',
+          );
+          console.error('  nexus auth login --token <token>');
+          process.exitCode = 1;
+          return;
+        }
+
+        console.log('Running `claude setup-token` — approve the request in your browser.\n');
+
+        // Preferred path: run under a pty so setup-token prints the token and we
+        // can read it directly. No paste needed.
+        const pty = runWithPty('claude', ['setup-token']);
+        if (pty) {
+          const { code, output } = await pty;
+          token = output.match(/sk-ant-[A-Za-z0-9_-]{20,}/)?.[0];
+          if (!token && code !== 0) {
+            console.error('\n`claude setup-token` did not complete.');
+            console.error('Re-run `nexus auth login`, or pass the token directly:');
+            console.error('  nexus auth login --token <token>');
+            process.exitCode = 1;
+            return;
+          }
+        }
+
+        // Fallback: no pty available, or the token was not in the output.
+        if (!token) {
+          if (!process.stdin.isTTY) {
+            console.error('\nCould not read the token, and there is no terminal to paste into.');
+            console.error('Run this in a terminal, or generate the token there and pass it in:');
+            console.error('  claude setup-token');
+            console.error('  nexus auth login --token <token>');
+            process.exitCode = 1;
+            return;
+          }
+          if (!pty) {
+            const result = spawnSync('claude', ['setup-token'], { stdio: 'inherit' });
+            if (result.error || result.status !== 0) {
+              console.error('\n`claude setup-token` did not complete.');
+              process.exitCode = 1;
+              return;
+            }
+          }
+          console.log('');
+          token = await promptHidden('Paste the token here (input hidden): ');
+        }
+      }
+
+      const checked = validateToken(token ?? '');
+      if (checked.ok === false) {
+        console.error(`\nThat token was not stored: ${checked.reason}`);
+        console.error('Re-run `nexus auth login`, or pass it with --token <token>.');
+        process.exitCode = 1;
+        return;
+      }
+
+      await saveToken(checked.token);
+      console.log(`\n✔ Token stored at ${AUTH_PATH} (mode 0600)`);
+      console.log(`✔ Active credential: ${maskToken(checked.token)}`);
+      console.log('\nExtraction is now enabled. Verify with `nexus auth status`.');
+    });
+
+  auth
+    .command('status')
+    .description('Show which credentials are configured')
+    .action(async () => {
+      const resolved = await resolveAuth();
+      if (resolved.kind === 'none') {
+        console.log('Active source: none');
+        console.log(`Extraction:    disabled — ${authHint()}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`Active source: ${resolved.source}`);
+      console.log(`Credential:    ${maskToken(resolved.value!)}`);
+      console.log(
+        `Sent as:       ${resolved.kind === 'apiKey' ? 'x-api-key' : 'Authorization: Bearer'}`,
+      );
+      console.log('Extraction:    enabled');
+      if (existsSync(AUTH_PATH) && resolved.source !== 'stored token') {
+        console.log(
+          `\nNote: a stored token exists at ${AUTH_PATH} but ${resolved.source} takes precedence.`,
+        );
+      }
+    });
+
+  auth
+    .command('logout')
+    .description('Delete the stored token')
+    .action(async () => {
+      const removed = await clearToken();
+      console.log(removed ? `Removed ${AUTH_PATH}` : 'No stored token to remove.');
+      if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) {
+        console.log('Note: an environment credential is still set and will still be used.');
+      }
     });
 
   program

@@ -11,6 +11,7 @@ import {
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude } from './llm.js';
+import { resolveAuth, authHint } from './auth.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
 const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
@@ -313,7 +314,13 @@ export async function extract(opts: {
   });
 
   if (!response) {
-    await log('Claude SDK call failed. Check ANTHROPIC_API_KEY.');
+    // Runs from a backgrounded Stop hook — never prompt, just log the fix.
+    const auth = await resolveAuth();
+    await log(
+      auth.kind === 'none'
+        ? `Extraction skipped — ${authHint()}`
+        : `Claude API call failed (credentials from ${auth.source}). Check they are still valid with \`nexus auth status\`.`,
+    );
     return;
   }
 

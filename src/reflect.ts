@@ -1,6 +1,7 @@
 import { spawnSync } from 'child_process';
 import { listMemories, type Memory } from './vault.js';
 import { callClaude } from './llm.js';
+import { resolveAuth, authHint } from './auth.js';
 
 const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
 const BATCH_BUDGET_TOKENS = 30_000;
@@ -144,7 +145,12 @@ export async function reflect(opts?: {
     });
 
     if (!response) {
-      console.warn(`  Batch ${i + 1} failed — skipping (check ANTHROPIC_API_KEY)`);
+      const auth = await resolveAuth();
+      console.warn(
+        auth.kind === 'none'
+          ? `  Batch ${i + 1} skipped — ${authHint()}`
+          : `  Batch ${i + 1} failed — skipping (using ${auth.source}; if this persists, verify your ANTHROPIC_API_KEY or re-run \`nexus auth login\`)`,
+      );
       continue;
     }
 

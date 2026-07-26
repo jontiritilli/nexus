@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { resolveAuth } from './auth.js';
 
 export interface LLMUsage {
   inputTokens: number;
@@ -18,8 +19,17 @@ export async function callClaude(opts: {
   prompt: string;
   maxTokens?: number;
 }): Promise<LLMResponse | null> {
+  const auth = await resolveAuth();
+  // No credentials: fail before the network call so callers can report the
+  // remediation from authHint() instead of a generic API failure.
+  if (auth.kind === 'none') return null;
+
   try {
-    const client = new Anthropic();
+    // An OAuth/subscription token authenticates via `Authorization: Bearer`,
+    // an API key via `x-api-key`. Sending either as the other is a 401.
+    const client = new Anthropic(
+      auth.kind === 'apiKey' ? { apiKey: auth.value } : { authToken: auth.value },
+    );
 
     const reqParams: Anthropic.MessageCreateParams = {
       model: opts.model,
