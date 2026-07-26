@@ -102,16 +102,21 @@ describe('callClaude credential wiring (T2.3)', () => {
     });
   });
 
-  it('passes an API key as apiKey (x-api-key auth)', async () => {
+  // Both credential fields must be passed explicitly, with the unused one null.
+  // Omitting a field makes the SDK read it from ANTHROPIC_API_KEY /
+  // ANTHROPIC_AUTH_TOKEN, which sends BOTH auth headers when both env vars are
+  // set — silently defeating resolveAuth()'s precedence and leaking the second
+  // credential. Verified against @anthropic-ai/sdk 0.110.0.
+  it('passes an API key as apiKey and nulls authToken', async () => {
     mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
 
     const { callClaude } = await import('./llm.js');
     await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
 
-    expect(ctorOptions[0]).toEqual({ apiKey: 'sk-ant-api03-test' });
+    expect(ctorOptions[0]).toEqual({ apiKey: 'sk-ant-api03-test', authToken: null });
   });
 
-  it('passes a subscription token as authToken (Bearer auth), not apiKey', async () => {
+  it('passes a subscription token as authToken and nulls apiKey', async () => {
     mockResolveAuth.mockResolvedValue({
       kind: 'authToken',
       value: 'sk-ant-oat01-test',
@@ -121,9 +126,33 @@ describe('callClaude credential wiring (T2.3)', () => {
     const { callClaude } = await import('./llm.js');
     await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
 
-    // Sending an OAuth token as apiKey would 401 — it must go on authToken.
-    expect(ctorOptions[0]).toEqual({ authToken: 'sk-ant-oat01-test' });
-    expect(ctorOptions[0]).not.toHaveProperty('apiKey');
+    // Sending an OAuth token as apiKey would 401 — it must go on authToken,
+    // and apiKey must be explicitly null rather than absent.
+    expect(ctorOptions[0]).toEqual({ authToken: 'sk-ant-oat01-test', apiKey: null });
+  });
+
+  it('classifies a 401 as an auth failure, not a generic error', async () => {
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
+    mockCreate.mockRejectedValue(Object.assign(new Error('unauthorized'), { status: 401 }));
+
+    const { callClaude, lastLLMFailure, describeLLMFailure } = await import('./llm.js');
+    expect(await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' })).toBeNull();
+
+    expect(lastLLMFailure()?.kind).toBe('auth');
+    expect(describeLLMFailure(lastLLMFailure())).toMatch(/rejected/i);
+  });
+
+  it('does not blame credentials for a 429', async () => {
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
+    mockCreate.mockRejectedValue(Object.assign(new Error('slow down'), { status: 429 }));
+
+    const { callClaude, lastLLMFailure, describeLLMFailure } = await import('./llm.js');
+    await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
+
+    expect(lastLLMFailure()?.kind).toBe('rate-limit');
+    const described = describeLLMFailure(lastLLMFailure());
+    expect(described).toMatch(/rate limit/i);
+    expect(described).toMatch(/are fine/i);
   });
 
   it('returns null without calling the API when no credentials resolve', async () => {

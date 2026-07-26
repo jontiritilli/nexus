@@ -7,6 +7,7 @@ import {
   saveToken,
   clearToken,
   maskToken,
+  redactTokens,
   authHint,
   validateToken,
   AUTH_PATH,
@@ -127,9 +128,27 @@ function promptHidden(query: string): Promise<string> {
     stdin.resume();
     stdin.setEncoding('utf-8');
 
+    // A signal (window closed, `kill`, a parent's timeout) terminates node
+    // without running done(), which would leave the user's shell with echo off
+    // until they type `stty sane`.
+    const restore = () => {
+      try {
+        if (stdin.isTTY) stdin.setRawMode(false);
+      } catch {
+        // terminal already gone — nothing to restore
+      }
+    };
+    process.once('exit', restore);
+    for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
+      process.once(sig, () => {
+        restore();
+        process.exit(130);
+      });
+    }
+
     const done = (fn: () => void) => {
       stdin.removeListener('data', onData);
-      stdin.setRawMode(false);
+      restore();
       stdin.pause();
       stdout.write('\n');
       fn();
@@ -149,6 +168,18 @@ function promptHidden(query: string): Promise<string> {
 }
 
 /**
+ * Platforms whose script(1) takes the BSD argument order. Gating on `darwin`
+ * alone sends FreeBSD/OpenBSD/NetBSD down the util-linux path, where the
+ * invocation fails and the user is told setup-token was at fault.
+ */
+const BSD_PLATFORMS = new Set(['darwin', 'freebsd', 'openbsd', 'netbsd']);
+
+/** True if a pty can be allocated for a child process on this system. */
+function ptyAvailable(): boolean {
+  return process.platform !== 'win32' && commandOnPath('script');
+}
+
+/**
  * Run a command under a pseudo-terminal, relaying its output while capturing it.
  *
  * Some CLIs (notably `claude setup-token`) refuse to print secrets when stdout
@@ -160,14 +191,11 @@ function promptHidden(query: string): Promise<string> {
 function runWithPty(
   cmd: string,
   args: string[],
-): Promise<{ code: number; output: string }> | null {
-  if (process.platform === 'win32' || !commandOnPath('script')) return null;
-
+): Promise<{ code: number; output: string }> {
   // BSD/macOS: script [-q] file command...   util-linux: script -qec "cmd" file
-  const scriptArgs =
-    process.platform === 'darwin'
-      ? ['-q', '/dev/null', cmd, ...args]
-      : ['-qec', [cmd, ...args].join(' '), '/dev/null'];
+  const scriptArgs = BSD_PLATFORMS.has(process.platform)
+    ? ['-q', '/dev/null', cmd, ...args]
+    : ['-qec', [cmd, ...args].join(' '), '/dev/null'];
 
   return new Promise((resolve) => {
     // Inherit stdin only when it is a terminal: script(1) calls tcgetattr on
@@ -179,9 +207,16 @@ function runWithPty(
     child.stdout.setEncoding('utf-8');
     child.stdout.on('data', (chunk: string) => {
       output += chunk;
-      process.stdout.write(chunk);
+      // Relay so the run stays visible, but mask the secret: an unredacted
+      // relay writes the token verbatim into `nexus auth login | tee log`,
+      // CI job logs, and terminal scrollback, defeating every other
+      // precaution in this file.
+      process.stdout.write(redactTokens(chunk));
     });
-    child.on('error', () => resolve({ code: 1, output }));
+    child.on('error', (err) => {
+      console.error(`  (could not run script(1): ${err.message})`);
+      resolve({ code: 1, output });
+    });
     child.on('close', (code) => resolve({ code: code ?? 1, output }));
   });
 }
@@ -761,7 +796,10 @@ export function runCli() {
       let token: string | undefined = opts.token?.trim();
 
       if (!token) {
-        if (!commandExists('claude')) {
+        // commandOnPath, not commandExists: the latter runs `claude --version`,
+        // which cannot execute npm's claude.cmd shim on Windows and would report
+        // a working install as missing.
+        if (!commandOnPath('claude')) {
           console.error(
             'The `claude` CLI is not on your PATH, so a subscription token cannot be generated.',
           );
@@ -773,40 +811,54 @@ export function runCli() {
           return;
         }
 
-        console.log('Running `claude setup-token` — approve the request in your browser.\n');
+        const pty = ptyAvailable();
 
-        // Preferred path: run under a pty so setup-token prints the token and we
-        // can read it directly. No paste needed.
-        const pty = runWithPty('claude', ['setup-token']);
-        if (pty) {
-          const { code, output } = await pty;
-          token = output.match(/sk-ant-[A-Za-z0-9_-]{20,}/)?.[0];
-          if (!token && code !== 0) {
-            console.error('\n`claude setup-token` did not complete.');
-            console.error('Re-run `nexus auth login`, or pass the token directly:');
-            console.error('  nexus auth login --token <token>');
-            process.exitCode = 1;
-            return;
-          }
+        // Bail BEFORE spawning. `claude setup-token` asks for confirmation and
+        // waits on a browser approval, so it needs a real terminal on stdin —
+        // a pty only solves stdout (making it print the token). Spawned without
+        // an interactive stdin it launches its TUI and hangs forever, which is
+        // exactly the failure this guard exists to prevent.
+        if (!process.stdin.isTTY) {
+          console.error('`nexus auth login` needs an interactive terminal.');
+          console.error('Generate the token in a terminal and pass it in:');
+          console.error('  claude setup-token');
+          console.error('  nexus auth login --token <token>');
+          process.exitCode = 1;
+          return;
         }
 
-        // Fallback: no pty available, or the token was not in the output.
-        if (!token) {
-          if (!process.stdin.isTTY) {
-            console.error('\nCould not read the token, and there is no terminal to paste into.');
-            console.error('Run this in a terminal, or generate the token there and pass it in:');
+        console.log('Running `claude setup-token` — approve the request in your browser.\n');
+
+        if (pty) {
+          // Preferred path: a pty makes setup-token print the token, which we
+          // read directly. No paste needed.
+          const { code, output } = await runWithPty('claude', ['setup-token']);
+          // Strip control bytes and ANSI before matching: the pty stream carries
+          // echo artifacts and any decoration setup-token emits, and a stray byte
+          // mid-token would otherwise yield a silently truncated match.
+          token = sanitize(output).match(/sk-ant-[A-Za-z0-9_-]{20,}/)?.[0];
+
+          if (!token) {
+            console.error(
+              code === 0
+                ? '\nsetup-token finished but printed no token this version can read.'
+                : '\n`claude setup-token` did not complete.',
+            );
+            console.error('Generate the token manually and pass it in:');
             console.error('  claude setup-token');
             console.error('  nexus auth login --token <token>');
             process.exitCode = 1;
             return;
           }
-          if (!pty) {
-            const result = spawnSync('claude', ['setup-token'], { stdio: 'inherit' });
-            if (result.error || result.status !== 0) {
-              console.error('\n`claude setup-token` did not complete.');
-              process.exitCode = 1;
-              return;
-            }
+        } else {
+          // No pty (Windows, or script(1) missing): run it visibly and paste.
+          const result = spawnSync('claude', ['setup-token'], { stdio: 'inherit' });
+          if (result.error || result.status !== 0) {
+            console.error('\n`claude setup-token` did not complete.');
+            console.error('Re-run `nexus auth login`, or pass the token directly:');
+            console.error('  nexus auth login --token <token>');
+            process.exitCode = 1;
+            return;
           }
           console.log('');
           token = await promptHidden('Paste the token here (input hidden): ');
@@ -829,12 +881,16 @@ export function runCli() {
 
   auth
     .command('status')
-    .description('Show which credentials are configured')
-    .action(async () => {
+    .description('Show which credentials are configured (--verify to test them)')
+    .option('--verify', 'Make a minimal API call to confirm the credential works')
+    .action(async (opts) => {
       const resolved = await resolveAuth();
       if (resolved.kind === 'none') {
         console.log('Active source: none');
-        console.log(`Extraction:    disabled — ${authHint()}`);
+        // An unreadable or corrupt auth.json resolves to 'none' too; saying so
+        // stops us telling the user to log in when the real fault is on disk.
+        if (resolved.warning) console.log(`Warning:       ${resolved.warning}`);
+        console.log(`Credentials:   not configured — ${authHint()}`);
         process.exitCode = 1;
         return;
       }
@@ -843,11 +899,33 @@ export function runCli() {
       console.log(
         `Sent as:       ${resolved.kind === 'apiKey' ? 'x-api-key' : 'Authorization: Bearer'}`,
       );
-      console.log('Extraction:    enabled');
+      console.log('Credentials:   configured');
       if (existsSync(AUTH_PATH) && resolved.source !== 'stored token') {
         console.log(
           `\nNote: a stored token exists at ${AUTH_PATH} but ${resolved.source} takes precedence.`,
         );
+      }
+
+      if (!opts.verify) {
+        // Deliberately not claiming extraction works: a revoked or expired token
+        // is indistinguishable from a good one without calling the API.
+        console.log('\nRun `nexus auth status --verify` to confirm the API accepts it.');
+        return;
+      }
+
+      const { callClaude, lastLLMFailure, describeLLMFailure } = await import('../llm.js');
+      process.stdout.write('\nVerifying against the API... ');
+      const response = await callClaude({
+        model: 'claude-haiku-4-5',
+        prompt: 'Reply with the single word: ok',
+        maxTokens: 8,
+      });
+      if (response) {
+        console.log('accepted.');
+      } else {
+        console.log('rejected.');
+        console.error(describeLLMFailure(lastLLMFailure()));
+        process.exitCode = 1;
       }
     });
 
@@ -855,7 +933,17 @@ export function runCli() {
     .command('logout')
     .description('Delete the stored token')
     .action(async () => {
-      const removed = await clearToken();
+      // clearToken throws on anything other than "file was not there", so a
+      // failed delete can never be reported as "nothing to remove" while the
+      // credential keeps authenticating.
+      let removed: boolean;
+      try {
+        removed = await clearToken();
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+        return;
+      }
       console.log(removed ? `Removed ${AUTH_PATH}` : 'No stored token to remove.');
       if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) {
         console.log('Note: an environment credential is still set and will still be used.');

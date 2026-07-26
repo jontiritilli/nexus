@@ -1,7 +1,6 @@
 import { spawnSync } from 'child_process';
 import { listMemories, type Memory } from './vault.js';
-import { callClaude } from './llm.js';
-import { resolveAuth, authHint } from './auth.js';
+import { callClaude, lastLLMFailure, describeLLMFailure } from './llm.js';
 
 const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
 const BATCH_BUDGET_TOKENS = 30_000;
@@ -145,12 +144,10 @@ export async function reflect(opts?: {
     });
 
     if (!response) {
-      const auth = await resolveAuth();
-      console.warn(
-        auth.kind === 'none'
-          ? `  Batch ${i + 1} skipped — ${authHint()}`
-          : `  Batch ${i + 1} failed — skipping (using ${auth.source}; if this persists, verify your ANTHROPIC_API_KEY or re-run \`nexus auth login\`)`,
-      );
+      // Reports the actual cause — a 429 or a 500 is not a credential problem.
+      // Credential failures name ANTHROPIC_API_KEY / `nexus auth login` via
+      // describeLLMFailure().
+      console.warn(`  Batch ${i + 1} skipped — ${describeLLMFailure(lastLLMFailure())}`);
       continue;
     }
 

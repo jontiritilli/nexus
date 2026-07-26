@@ -7,6 +7,7 @@ import {
   saveToken,
   clearToken,
   maskToken,
+  redactTokens,
   validateToken,
 } from './auth.js';
 
@@ -188,17 +189,40 @@ describe('auth login token capture (T3.6)', () => {
     const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0];
     expect(helper).toBeTruthy();
     expect(helper).toContain("spawn('script'");
-    // Captured so the token can be scraped, and relayed so the run stays visible.
-    expect(helper).toContain('process.stdout.write(chunk)');
+    // Relayed so the run stays visible, but never raw: an unredacted relay
+    // writes the token into `nexus auth login | tee log` and CI job logs.
+    expect(helper).toContain('redactTokens(chunk)');
+    expect(helper).not.toMatch(/process\.stdout\.write\(chunk\)/);
   });
 
   it('detects script(1) by PATH lookup, not by running `--version`', async () => {
     const src = await readCli();
-    const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0] ?? '';
     // BSD script has no --version and exits non-zero, so commandExists() would
     // wrongly report it missing and silently disable the no-paste path.
-    expect(helper).toContain('commandOnPath');
-    expect(helper).not.toContain("commandExists('script')");
+    expect(src).toMatch(/function ptyAvailable\(\)[\s\S]*?commandOnPath\('script'\)/);
+    expect(src).not.toContain("commandExists('script')");
+  });
+
+  it('bails before spawning when there is no way to complete the flow', async () => {
+    const src = await readCli();
+    const action = src.slice(src.indexOf("    .command('login')"));
+    const beforeSpawn = action.slice(0, action.indexOf('runWithPty('));
+    // The guard must precede the spawn: `claude setup-token` waits on a prompt
+    // and a browser approval, so spawning it without a terminal hangs forever
+    // instead of printing the actionable error.
+    expect(beforeSpawn).toContain('process.stdin.isTTY');
+    expect(beforeSpawn).toContain('ptyAvailable()');
+    // stdin must be required unconditionally: a pty fixes stdout (so the token
+    // gets printed) but setup-token still prompts on stdin, so a non-TTY stdin
+    // hangs even when a pty is available.
+    expect(beforeSpawn).not.toMatch(/!pty\s*&&\s*!process\.stdin\.isTTY/);
+  });
+
+  it('treats BSD variants beyond darwin as BSD for script(1) args', async () => {
+    const src = await readCli();
+    const set = src.match(/const BSD_PLATFORMS = new Set\(\[[^\]]*\]\)/)?.[0] ?? '';
+    expect(set).toContain('darwin');
+    expect(set).toContain('freebsd');
   });
 
   it('only inherits stdin for script(1) when stdin is a TTY', async () => {
@@ -213,6 +237,123 @@ describe('auth login token capture (T3.6)', () => {
     const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0] ?? '';
     expect(helper).toContain("'-q', '/dev/null'"); // BSD/macOS
     expect(helper).toContain("'-qec'"); // util-linux
+  });
+});
+
+// T3.8: a truncated token must be rejected, not stored.
+// Regression: validateToken('sk-ant-') returned ok, so any value that merely
+// started with the prefix was written to disk and later produced an opaque
+// `401 OAuth access token is invalid` with no diagnostic.
+describe('validateToken truncation floor (T3.8)', () => {
+  it('rejects the bare prefix and short bodies', () => {
+    for (const t of ['sk-ant-', 'sk-ant-oat01-', 'sk-ant-oat01-abc']) {
+      const result = validateToken(t);
+      expect(result.ok, `${t} should be rejected`).toBe(false);
+    }
+  });
+
+  it('names truncation as the reason so the user knows to re-copy', () => {
+    const result = validateToken('sk-ant-oat01-tooshort');
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.reason).toMatch(/truncated/i);
+  });
+
+  it('requires the sk-ant-<kind>-<body> shape', () => {
+    const result = validateToken('sk-ant-nokindorbodyseparator');
+    expect(result.ok).toBe(false);
+  });
+
+  it('still accepts a full-length token', () => {
+    const good = 'sk-ant-oat01-' + 'a1b2C3d4_e5-'.repeat(8);
+    expect(validateToken(good).ok).toBe(true);
+  });
+});
+
+// T3.9: saveToken must be atomic — a concurrent reader (the backgrounded Stop
+// hook) must never observe a missing or half-written credential file.
+describe('saveToken atomicity (T3.9)', () => {
+  it('never leaves the destination absent while writing', async () => {
+    await saveToken('sk-ant-oat01-' + 'a'.repeat(40), { authPath });
+
+    // Interleave reads with a rewrite; every read must see a valid token.
+    const reads: Promise<void>[] = [];
+    const write = saveToken('sk-ant-oat01-' + 'b'.repeat(40), { authPath });
+    for (let i = 0; i < 20; i++) {
+      reads.push(
+        resolveAuth({ authPath }).then((auth) => {
+          expect(auth.kind).toBe('authToken');
+        }),
+      );
+    }
+    await Promise.all([write, ...reads]);
+  });
+
+  it('leaves no temp file behind', async () => {
+    const { readdir } = await import('fs/promises');
+    await saveToken('sk-ant-oat01-' + 'c'.repeat(40), { authPath });
+    const entries = await readdir(tempDir);
+    expect(entries.filter((e) => e.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+// T3.10: clearToken must not report "nothing to remove" when the delete failed.
+describe('clearToken error reporting (T3.10)', () => {
+  it('throws rather than returning false when the path is undeletable', async () => {
+    const { mkdir } = await import('fs/promises');
+    // A directory at the token path fails unlink with EPERM/EISDIR, standing in
+    // for a root-owned file or a read-only mount.
+    await mkdir(authPath, { recursive: true });
+
+    await expect(clearToken({ authPath })).rejects.toThrow(/still active|Could not delete/i);
+  });
+
+  it('returns false only when the file genuinely does not exist', async () => {
+    expect(await clearToken({ authPath })).toBe(false);
+  });
+});
+
+// T3.11: an unreadable token file must not masquerade as "never logged in".
+describe('resolveAuth surfaces unusable credential files (T3.11)', () => {
+  it('warns when the file exists but is not valid JSON', async () => {
+    await writeFile(authPath, 'not json', 'utf-8');
+
+    const auth = await resolveAuth({ authPath });
+
+    expect(auth.kind).toBe('none');
+    expect(auth.warning).toMatch(/not valid JSON/i);
+  });
+
+  it('warns when the file has no token field', async () => {
+    await writeFile(authPath, JSON.stringify({ nope: 1 }), 'utf-8');
+
+    const auth = await resolveAuth({ authPath });
+
+    expect(auth.warning).toMatch(/no "token" field/i);
+  });
+
+  it('does not warn when nothing is configured at all', async () => {
+    const auth = await resolveAuth({ authPath });
+
+    expect(auth.kind).toBe('none');
+    expect(auth.warning).toBeUndefined();
+  });
+});
+
+// T3.12: relayed subprocess output must never carry a raw token.
+describe('redactTokens (T3.12)', () => {
+  it('masks a token embedded in surrounding output', () => {
+    const secret = 'sk-ant-oat01-' + 'z'.repeat(60);
+    const out = redactTokens(`Your token:\n${secret}\nCopy it now.`);
+
+    expect(out).not.toContain(secret);
+    expect(out).toContain('sk-ant-oat01-****');
+    expect(out).toContain('Copy it now.');
+  });
+
+  it('masks every occurrence, not just the first', () => {
+    const a = 'sk-ant-oat01-' + 'y'.repeat(60);
+    const out = redactTokens(`${a} and again ${a}`);
+    expect(out).not.toContain(a);
   });
 });
 

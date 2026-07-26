@@ -35,11 +35,12 @@ nexus auth login
 Opens your browser for approval, then reads the token automatically — nothing to copy or paste:
 
 ```
-✔ Token stored at ~/.nexus/auth.json (mode 0600)
+✔ Token stored at /Users/you/.nexus/auth.json (mode 0600)
 ✔ Active credential: sk-ant-oat01-****
 ```
 
-Requires the `claude` CLI, signed in. The token is long-lived, so this is a one-time step.
+Requires the `claude` CLI, signed in, and an interactive terminal — `setup-token` prompts for
+confirmation and waits on a browser approval. The token is long-lived, so this is a one-time step.
 
 Under the hood: `claude setup-token` prints the token only to a terminal, so Nexus runs it under
 `script(1)` to give it a pty while capturing the output. Where that isn't possible (Windows, no
@@ -61,13 +62,17 @@ nexus auth status
 Active source: stored token
 Credential:    sk-ant-oat01-****
 Sent as:       Authorization: Bearer
-Extraction:    enabled
+Credentials:   configured
 ```
+
+`status` reports what is configured; add `--verify` to make a real API call and confirm the
+credential is still accepted.
 
 Credentials resolve in order: `ANTHROPIC_API_KEY` → `ANTHROPIC_AUTH_TOKEN` → `~/.nexus/auth.json`.
 An exported API key always wins, so a stored subscription token can't redirect billing away from
 a key you set deliberately. Non-interactive contexts (CI, SSH, Claude Code's `!` prompt) can use
-`nexus auth login --token <token>`, which needs no terminal.
+`nexus auth login --token <token>` or set `ANTHROPIC_AUTH_TOKEN` — neither needs a terminal.
+Prefer the env var where a process list or shell history would capture the argument.
 
 See [Authenticate](docs/installation.md#authenticate) for troubleshooting and rotation.
 

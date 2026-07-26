@@ -105,6 +105,7 @@ for the full setup.
 nexus auth login                      # run `claude setup-token`, store the result at ~/.nexus/auth.json (0600)
 nexus auth login --token sk-ant-...   # store a token directly (non-interactive)
 nexus auth status                     # show the active source and a masked credential; exits 1 if none
+nexus auth status --verify            # additionally call the API to confirm the credential works
 nexus auth logout                     # delete the stored token
 ```
 
@@ -123,8 +124,18 @@ Tokens are validated before being stored. A token pasted twice, or copied with s
 is rejected with the reason rather than saved — the API's response to a malformed token is an
 opaque `401 OAuth access token is invalid`, which is much harder to diagnose after the fact.
 
-`nexus auth status` reports what is *configured*, not what the API would accept; it makes no
-network call. If extraction still fails with credentials present, check `~/.nexus/extract.log`.
+`nexus auth status` reports what is *configured*; it makes no network call, so it cannot tell a
+valid token from a revoked one. Add `--verify` to make a minimal API call and find out. If
+extraction fails with credentials present, `~/.nexus/extract.log` names the actual cause — a 401,
+a 429, and an unreachable network are reported distinctly.
+
+`login` needs an interactive terminal: `claude setup-token` prompts for confirmation and waits on
+a browser approval, so it cannot run from Claude Code's `!` prompt, a pipe, or CI. Those callers
+should use `--token` or set `ANTHROPIC_AUTH_TOKEN`.
+
+> Passing `--token` puts the secret in your shell history and in `ps` output. Prefer
+> `ANTHROPIC_AUTH_TOKEN` for CI, or prefix the command with a space where your shell is configured
+> to skip such lines.
 
 ---
 

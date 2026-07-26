@@ -151,10 +151,20 @@ nexus auth status
 Active source: stored token
 Credential:    sk-ant-oat01-****
 Sent as:       Authorization: Bearer
-Extraction:    enabled
+Credentials:   configured
 ```
 
-Exits non-zero when nothing is configured, so it works in a health check.
+Exits non-zero when nothing is configured, so it works in a health check. Note it reports what is
+**configured** — it makes no network call, so it cannot distinguish a valid token from a revoked
+one. To actually test the credential:
+
+```sh
+nexus auth status --verify
+```
+
+```
+Verifying against the API... accepted.
+```
 
 `status` reports what is **configured**, not what the API accepts — it makes no network call. For
 an end-to-end check, run an extraction against any transcript and confirm it saves rather than
@@ -192,11 +202,12 @@ redirect billing away from a key you deliberately configured.
 
 | Symptom | Cause and fix |
 |---|---|
-| `The \`claude\` CLI is not on your PATH` | Install Claude Code: `npm install -g @anthropic-ai/claude-code` — or use `--token` / an API key. |
-| `Could not read the token, and there is no terminal to paste into` | No pty available (`script(1)` missing, or Windows) and no TTY to paste into. Run `claude setup-token` in a terminal and pass the result with `--token`. |
+| ``The `claude` CLI is not on your PATH`` | Install Claude Code: `npm install -g @anthropic-ai/claude-code` — or use `--token` / an API key. |
+| ``nexus auth login`` needs an interactive terminal | Stdin is not a TTY (`!` prompt, pipe, CI). `setup-token` prompts and waits on a browser, so it cannot run there. Run `claude setup-token` in a terminal and pass the result with `--token`, or set `ANTHROPIC_AUTH_TOKEN`. |
+| ``Token looks truncated`` | Only part of the token was copied or captured. Copy the whole `sk-ant-…` value. |
 | `Token appears to have been pasted twice` | The paste fallback received the token twice. Paste once — Nexus rejects it rather than storing a credential the API will refuse. |
 | `Token contains unexpected characters` | The token was copied with surrounding text or a line break. Copy only the `sk-ant-…` value. |
-| `status` looks fine but extraction fails | `status` does not call the API. The stored token may be revoked or expired — re-run `nexus auth login`. Check `~/.nexus/extract.log` for the exact error. |
+| `status` looks fine but extraction fails | `status` does not call the API by default — run `nexus auth status --verify`. If that reports rejected, the token is revoked or expired; re-run `nexus auth login`. `~/.nexus/extract.log` names the cause (401 vs 429 vs network). |
 | Extraction logs `No Anthropic credentials found` | Nothing is configured. Run `nexus auth login` or export `ANTHROPIC_API_KEY`. |
 
 ---
