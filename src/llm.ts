@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { resolveAuth, type AuthSource } from './auth.js';
 
 export interface LLMUsage {
   inputTokens: number;
@@ -12,14 +13,75 @@ export interface LLMResponse {
   stopReason: string;
 }
 
+/**
+ * Why a call failed. `callClaude` returns null on any failure for backwards
+ * compatibility, and records the reason here so callers can report something
+ * accurate instead of blaming credentials for every error.
+ */
+export interface LLMFailure {
+  kind: 'no-credentials' | 'auth' | 'rate-limit' | 'api' | 'network' | 'empty-response';
+  status?: number;
+  message: string;
+  source?: AuthSource;
+}
+
+let lastFailure: LLMFailure | null = null;
+
+/** The reason the most recent callClaude() returned null. */
+export function lastLLMFailure(): LLMFailure | null {
+  return lastFailure;
+}
+
+/** Turn a failure into a one-line, actionable message. Contains no secrets. */
+export function describeLLMFailure(failure: LLMFailure | null): string {
+  if (!failure) return 'Claude call failed for an unknown reason.';
+  switch (failure.kind) {
+    case 'no-credentials':
+      return failure.message;
+    case 'auth':
+      return `Credentials from ${failure.source} were rejected (HTTP 401). Re-run \`nexus auth login\`, or check your ANTHROPIC_API_KEY.`;
+    case 'rate-limit':
+      return `Rate limited (HTTP 429). Credentials from ${failure.source} are fine — retry later.`;
+    case 'network':
+      return `Could not reach the Anthropic API: ${failure.message}`;
+    case 'empty-response':
+      return 'Claude returned no text content.';
+    default:
+      return `Claude API error${failure.status ? ` (HTTP ${failure.status})` : ''}: ${failure.message}`;
+  }
+}
+
 export async function callClaude(opts: {
   model: string;
   system?: string;
   prompt: string;
   maxTokens?: number;
 }): Promise<LLMResponse | null> {
+  lastFailure = null;
+  const auth = await resolveAuth();
+  // No credentials: fail before the network call so callers can report the
+  // remediation instead of a generic API failure.
+  if (auth.kind === 'none' || !auth.value) {
+    lastFailure = {
+      kind: 'no-credentials',
+      message: auth.warning
+        ? `${auth.warning} Run \`nexus auth login\` to store a new token.`
+        : 'No Anthropic credentials found. Run `nexus auth login` to use your Claude subscription, or set ANTHROPIC_API_KEY to use an API key.',
+    };
+    return null;
+  }
+
   try {
-    const client = new Anthropic();
+    // An OAuth/subscription token authenticates via `Authorization: Bearer`, an
+    // API key via `x-api-key`; sending either as the other is a 401. Both fields
+    // must be set explicitly — the SDK falls back to ANTHROPIC_API_KEY /
+    // ANTHROPIC_AUTH_TOKEN for whichever is omitted, which would send *both*
+    // headers and silently defeat the resolution order in resolveAuth().
+    const client = new Anthropic(
+      auth.kind === 'apiKey'
+        ? { apiKey: auth.value, authToken: null }
+        : { authToken: auth.value, apiKey: null },
+    );
 
     const reqParams: Anthropic.MessageCreateParams = {
       model: opts.model,
@@ -39,7 +101,10 @@ export async function callClaude(opts: {
 
     const response = await client.messages.create(reqParams);
     const block = response.content[0];
-    if (!block || block.type !== 'text') return null;
+    if (!block || block.type !== 'text') {
+      lastFailure = { kind: 'empty-response', message: 'no text block in response' };
+      return null;
+    }
 
     return {
       text: block.text.trim(),
@@ -50,7 +115,17 @@ export async function callClaude(opts: {
       },
       stopReason: response.stop_reason ?? 'end_turn',
     };
-  } catch {
+  } catch (err) {
+    lastFailure = classify(err, auth.source);
     return null;
   }
+}
+
+function classify(err: unknown, source: AuthSource): LLMFailure {
+  const status = (err as { status?: number }).status;
+  const message = err instanceof Error ? err.message : String(err);
+  if (status === 401 || status === 403) return { kind: 'auth', status, message, source };
+  if (status === 429) return { kind: 'rate-limit', status, message, source };
+  if (typeof status === 'number') return { kind: 'api', status, message, source };
+  return { kind: 'network', message, source };
 }

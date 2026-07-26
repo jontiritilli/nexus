@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
 import { spawnSync } from 'child_process';
+import { resolveAuth } from '../auth.js';
+import { registerAuthCommands } from './auth-commands.js';
 import {
   initVault,
   saveMemory,
@@ -128,6 +130,17 @@ export function runCli() {
         }
       } catch {
         // silent — tok not installed or check failed
+      }
+
+      // Hooks are now installed, but extraction is a silent no-op without
+      // credentials. Surface that here rather than letting it fail in a log.
+      const initAuth = await resolveAuth();
+      if (initAuth.kind === 'none') {
+        console.log('\nNext step — authenticate (extraction does nothing without this):');
+        console.log('  nexus auth login          # use your Claude subscription');
+        console.log('  # or: export ANTHROPIC_API_KEY=sk-ant-api03-...');
+      } else {
+        console.log(`\n  ✓ Credentials found (${initAuth.source})`);
       }
 
       console.log('\nNext step — register the MCP server:');
@@ -625,6 +638,8 @@ export function runCli() {
       }
       console.log(`${id} (${outcome}) → weight: ${updated.weight.toFixed(3)}, confidence: ${updated.confidence.toFixed(3)}`);
     });
+
+  registerAuthCommands(program);
 
   program
     .command('status')

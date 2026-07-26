@@ -3,3 +3,11 @@ dist/
 *.js.map
 *.d.ts
 .playwright-mcp/
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Local-only instructions
+CLAUDE.local.md
