@@ -95,6 +95,50 @@ nexus episode get ep-2026-06-nexus-phase-2-impl
 
 ---
 
+## Auth
+
+Extraction and reflection call Claude and need credentials. Configure them with either a Claude
+subscription token or an `ANTHROPIC_API_KEY`. See [installation.md](installation.md#authenticate)
+for the full setup.
+
+```sh
+nexus auth login                      # run `claude setup-token`, store the result at ~/.nexus/auth.json (0600)
+nexus auth login --token sk-ant-...   # store a token directly (non-interactive)
+nexus auth status                     # show the active source and a masked credential; exits 1 if none
+nexus auth status --verify            # additionally call the API to confirm the credential works
+nexus auth logout                     # delete the stored token
+```
+
+Credentials resolve in order: `ANTHROPIC_API_KEY` → `ANTHROPIC_AUTH_TOKEN` → `~/.nexus/auth.json`.
+The stored token is never printed — `status` masks it to its `sk-ant-oat01-****` prefix.
+
+`nexus auth login` reads the token automatically — no copy/paste. `claude setup-token` only
+prints the token when its stdout is a terminal, so Nexus runs it under `script(1)`, which gives
+it a real pty while still capturing the output. You see the browser prompt and the session as
+normal. On Windows, or if `script` is unavailable, it falls back to a hidden paste prompt.
+
+`nexus auth login --token <token>` skips the browser flow entirely and needs no terminal — use it
+in CI or when you already have a token.
+
+Tokens are validated before being stored. A token pasted twice, or copied with surrounding text,
+is rejected with the reason rather than saved — the API's response to a malformed token is an
+opaque `401 OAuth access token is invalid`, which is much harder to diagnose after the fact.
+
+`nexus auth status` reports what is *configured*; it makes no network call, so it cannot tell a
+valid token from a revoked one. Add `--verify` to make a minimal API call and find out. If
+extraction fails with credentials present, `~/.nexus/extract.log` names the actual cause — a 401,
+a 429, and an unreachable network are reported distinctly.
+
+`login` needs an interactive terminal: `claude setup-token` prompts for confirmation and waits on
+a browser approval, so it cannot run from Claude Code's `!` prompt, a pipe, or CI. Those callers
+should use `--token` or set `ANTHROPIC_AUTH_TOKEN`.
+
+> Passing `--token` puts the secret in your shell history and in `ps` output. Prefer
+> `ANTHROPIC_AUTH_TOKEN` for CI, or prefix the command with a space where your shell is configured
+> to skip such lines.
+
+---
+
 ## Maintenance
 
 ```sh

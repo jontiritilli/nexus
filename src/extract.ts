@@ -10,7 +10,7 @@ import {
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
-import { callClaude } from './llm.js';
+import { callClaude, lastLLMFailure, describeLLMFailure } from './llm.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
 const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
@@ -313,7 +313,11 @@ export async function extract(opts: {
   });
 
   if (!response) {
-    await log('Claude SDK call failed. Check ANTHROPIC_API_KEY.');
+    // Runs from a backgrounded Stop hook — never prompt, just log the reason.
+    // describeLLMFailure distinguishes bad credentials from a 429, a 500, or an
+    // offline machine; blaming credentials for all of them sends users to
+    // re-authenticate when nothing is wrong with their token.
+    await log(`Extraction skipped — ${describeLLMFailure(lastLLMFailure())}`);
     return;
   }
 

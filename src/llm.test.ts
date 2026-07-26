@@ -1,18 +1,42 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Hoist the mock create fn so it's available when vi.mock's factory runs
-const { mockCreate } = vi.hoisted(() => ({ mockCreate: vi.fn() }));
+// Hoist the mocks so they're available when the vi.mock factories run.
+// ctorOptions records what callClaude passed to `new Anthropic(...)`.
+const { mockCreate, ctorOptions, mockResolveAuth } = vi.hoisted(() => ({
+  mockCreate: vi.fn(),
+  ctorOptions: [] as any[],
+  mockResolveAuth: vi.fn(),
+}));
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
     messages = { create: mockCreate };
+    constructor(opts?: unknown) {
+      ctorOptions.push(opts);
+    }
   },
 }));
+
+// Mock auth so these tests never read the real ~/.nexus/auth.json or the
+// developer's environment credentials.
+vi.mock('./auth.js', () => ({
+  resolveAuth: mockResolveAuth,
+  authHint: () => 'run `nexus auth login`',
+}));
+
+const API_KEY_AUTH = {
+  kind: 'apiKey' as const,
+  value: 'sk-ant-api03-test',
+  source: 'ANTHROPIC_API_KEY' as const,
+};
 
 // T2.1: callClaude returns text+usage on success, null on API error, surfaces stop_reason
 describe('callClaude (T2.1)', () => {
   beforeEach(() => {
     mockCreate.mockReset();
+    ctorOptions.length = 0;
+    mockResolveAuth.mockReset();
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
   });
 
   it('returns text, usage, and stopReason on success', async () => {
@@ -62,5 +86,82 @@ describe('reflect error message (T2.2)', () => {
     expect(src).not.toContain('Is `claude` installed');
     expect(src).not.toContain('claude --version');
     expect(src).toContain('ANTHROPIC_API_KEY');
+  });
+});
+
+// T2.3: callClaude wires resolved credentials into the SDK client correctly
+describe('callClaude credential wiring (T2.3)', () => {
+  beforeEach(() => {
+    mockCreate.mockReset();
+    ctorOptions.length = 0;
+    mockResolveAuth.mockReset();
+    mockCreate.mockResolvedValue({
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0 },
+      stop_reason: 'end_turn',
+    });
+  });
+
+  // Both credential fields must be passed explicitly, with the unused one null.
+  // Omitting a field makes the SDK read it from ANTHROPIC_API_KEY /
+  // ANTHROPIC_AUTH_TOKEN, which sends BOTH auth headers when both env vars are
+  // set — silently defeating resolveAuth()'s precedence and leaking the second
+  // credential. Verified against @anthropic-ai/sdk 0.110.0.
+  it('passes an API key as apiKey and nulls authToken', async () => {
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
+
+    const { callClaude } = await import('./llm.js');
+    await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
+
+    expect(ctorOptions[0]).toEqual({ apiKey: 'sk-ant-api03-test', authToken: null });
+  });
+
+  it('passes a subscription token as authToken and nulls apiKey', async () => {
+    mockResolveAuth.mockResolvedValue({
+      kind: 'authToken',
+      value: 'sk-ant-oat01-test',
+      source: 'stored token',
+    });
+
+    const { callClaude } = await import('./llm.js');
+    await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
+
+    // Sending an OAuth token as apiKey would 401 — it must go on authToken,
+    // and apiKey must be explicitly null rather than absent.
+    expect(ctorOptions[0]).toEqual({ authToken: 'sk-ant-oat01-test', apiKey: null });
+  });
+
+  it('classifies a 401 as an auth failure, not a generic error', async () => {
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
+    mockCreate.mockRejectedValue(Object.assign(new Error('unauthorized'), { status: 401 }));
+
+    const { callClaude, lastLLMFailure, describeLLMFailure } = await import('./llm.js');
+    expect(await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' })).toBeNull();
+
+    expect(lastLLMFailure()?.kind).toBe('auth');
+    expect(describeLLMFailure(lastLLMFailure())).toMatch(/rejected/i);
+  });
+
+  it('does not blame credentials for a 429', async () => {
+    mockResolveAuth.mockResolvedValue(API_KEY_AUTH);
+    mockCreate.mockRejectedValue(Object.assign(new Error('slow down'), { status: 429 }));
+
+    const { callClaude, lastLLMFailure, describeLLMFailure } = await import('./llm.js');
+    await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
+
+    expect(lastLLMFailure()?.kind).toBe('rate-limit');
+    const described = describeLLMFailure(lastLLMFailure());
+    expect(described).toMatch(/rate limit/i);
+    expect(described).toMatch(/are fine/i);
+  });
+
+  it('returns null without calling the API when no credentials resolve', async () => {
+    mockResolveAuth.mockResolvedValue({ kind: 'none', source: 'none' });
+
+    const { callClaude } = await import('./llm.js');
+    const result = await callClaude({ model: 'claude-haiku-4-5', prompt: 'hi' });
+
+    expect(result).toBeNull();
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 });
