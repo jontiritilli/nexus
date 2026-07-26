@@ -172,73 +172,9 @@ describe('validateToken (T3.7)', () => {
   });
 });
 
-// T3.6: token capture must go through a pty, not a bare pipe.
-// `claude setup-token` prints the token only when stdout is a TTY, so a plain
-// spawn+capture gets nothing and blocks (observed as a 120s hang). script(1)
-// gives the child a real TTY we own, so it prints and we can read it — no paste.
-describe('auth login token capture (T3.6)', () => {
-  const readCli = async () => {
-    const { readFile } = await import('fs/promises');
-    return readFile(new URL('./cli/index.ts', import.meta.url).pathname, 'utf-8');
-  };
-
-  it('runs setup-token under script(1) to allocate a pty', async () => {
-    const src = await readCli();
-    expect(src).toMatch(/runWithPty\('claude',\s*\['setup-token'\]\)/);
-
-    const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0];
-    expect(helper).toBeTruthy();
-    expect(helper).toContain("spawn('script'");
-    // Relayed so the run stays visible, but never raw: an unredacted relay
-    // writes the token into `nexus auth login | tee log` and CI job logs.
-    expect(helper).toContain('redactTokens(chunk)');
-    expect(helper).not.toMatch(/process\.stdout\.write\(chunk\)/);
-  });
-
-  it('detects script(1) by PATH lookup, not by running `--version`', async () => {
-    const src = await readCli();
-    // BSD script has no --version and exits non-zero, so commandExists() would
-    // wrongly report it missing and silently disable the no-paste path.
-    expect(src).toMatch(/function ptyAvailable\(\)[\s\S]*?commandOnPath\('script'\)/);
-    expect(src).not.toContain("commandExists('script')");
-  });
-
-  it('bails before spawning when there is no way to complete the flow', async () => {
-    const src = await readCli();
-    const action = src.slice(src.indexOf("    .command('login')"));
-    const beforeSpawn = action.slice(0, action.indexOf('runWithPty('));
-    // The guard must precede the spawn: `claude setup-token` waits on a prompt
-    // and a browser approval, so spawning it without a terminal hangs forever
-    // instead of printing the actionable error.
-    expect(beforeSpawn).toContain('process.stdin.isTTY');
-    expect(beforeSpawn).toContain('ptyAvailable()');
-    // stdin must be required unconditionally: a pty fixes stdout (so the token
-    // gets printed) but setup-token still prompts on stdin, so a non-TTY stdin
-    // hangs even when a pty is available.
-    expect(beforeSpawn).not.toMatch(/!pty\s*&&\s*!process\.stdin\.isTTY/);
-  });
-
-  it('treats BSD variants beyond darwin as BSD for script(1) args', async () => {
-    const src = await readCli();
-    const set = src.match(/const BSD_PLATFORMS = new Set\(\[[^\]]*\]\)/)?.[0] ?? '';
-    expect(set).toContain('darwin');
-    expect(set).toContain('freebsd');
-  });
-
-  it('only inherits stdin for script(1) when stdin is a TTY', async () => {
-    const src = await readCli();
-    const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0] ?? '';
-    // script(1) calls tcgetattr on its own stdin and fails on a socket.
-    expect(helper).toContain("process.stdin.isTTY ? 'inherit' : 'ignore'");
-  });
-
-  it('uses the correct script(1) argument order per platform', async () => {
-    const src = await readCli();
-    const helper = src.match(/function runWithPty\([\s\S]*?\n}/)?.[0] ?? '';
-    expect(helper).toContain("'-q', '/dev/null'"); // BSD/macOS
-    expect(helper).toContain("'-qec'"); // util-linux
-  });
-});
+// T3.6 lives in src/cli/auth-commands.test.ts, where the login branch matrix is
+// tested behaviorally against an injected LoginEnvironment rather than by
+// pattern-matching the source text of cli/index.ts.
 
 // T3.8: a truncated token must be rejected, not stored.
 // Regression: validateToken('sk-ant-') returned ok, so any value that merely
