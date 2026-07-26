@@ -82,7 +82,7 @@ export const rememberTool = {
       const tags = Array.isArray(args.tags)
         ? args.tags
             .filter((t: unknown): t is string => typeof t === 'string')
-            .map((t) => t.trim())
+            .map((t: string) => t.trim())
             .filter(Boolean)
         : [];
       for (const [field, value] of [['weight', args.weight], ['confidence', args.confidence]] as const) {
