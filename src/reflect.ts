@@ -1,6 +1,6 @@
 import { spawnSync } from 'child_process';
 import { listMemories, type Memory } from './vault.js';
-import { callClaude, lastLLMFailure, describeLLMFailure } from './llm.js';
+import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
 
 const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
 const BATCH_BUDGET_TOKENS = 30_000;
@@ -50,12 +50,7 @@ ${list}`;
 }
 
 function parseJson(raw: string): ConsolidationResult | null {
-  try {
-    const cleaned = raw.replace(/^```[a-z]*\n?/m, '').replace(/```$/m, '').trim();
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
+  return parseLLMJson<ConsolidationResult>(raw);
 }
 
 export function groupByType(memories: Memory[]): Map<string, Memory[]> {

@@ -10,7 +10,7 @@ import {
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
-import { callClaude, lastLLMFailure, describeLLMFailure } from './llm.js';
+import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
 const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
@@ -227,15 +227,10 @@ ${convo}`;
 }
 
 export function parseResult(raw: string): ExtractionResult | null {
-  try {
-    const cleaned = raw.replace(/^```[a-z]*\n?/m, '').replace(/```$/m, '').trim();
-    const parsed = JSON.parse(cleaned) as ExtractionResult;
-    // Validate shape
-    if (!Array.isArray(parsed.memories)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  const parsed = parseLLMJson<ExtractionResult>(raw);
+  // Validate shape
+  if (!parsed || !Array.isArray(parsed.memories)) return null;
+  return parsed;
 }
 
 export async function isSimilarToExisting(
