@@ -25,6 +25,44 @@ export interface LLMFailure {
   source?: AuthSource;
 }
 
+/**
+ * Pull a JSON object out of a model response.
+ *
+ * Models routinely wrap the payload in a ```json fence and then keep talking —
+ * a "Rationale:" paragraph after the closing fence is common. Stripping fences
+ * with a line-anchored regex leaves that trailing prose attached and the parse
+ * dies, silently dropping a real extraction. So try the most-constrained
+ * candidate first and fall back:
+ *   1. the contents of the first fenced block
+ *   2. the first `{` through the last `}`
+ *   3. the whole response, trimmed
+ *
+ * Candidate 2 over-captures if the trailing prose contains a `}`, but that
+ * fails closed (null, same as today) and candidate 1 wins whenever a fence is
+ * present. Callers validate the parsed shape themselves.
+ */
+export function parseLLMJson<T>(raw: string): T | null {
+  const fenced = raw.match(/```[a-z]*\s*\n([\s\S]*?)\n?```/);
+  const firstBrace = raw.indexOf('{');
+  const lastBrace = raw.lastIndexOf('}');
+
+  const candidates = [
+    fenced?.[1],
+    firstBrace !== -1 && lastBrace > firstBrace ? raw.slice(firstBrace, lastBrace + 1) : undefined,
+    raw,
+  ];
+
+  for (const candidate of candidates) {
+    if (!candidate?.trim()) continue;
+    try {
+      return JSON.parse(candidate.trim()) as T;
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null;
+}
+
 let lastFailure: LLMFailure | null = null;
 
 /** The reason the most recent callClaude() returned null. */

@@ -165,3 +165,46 @@ describe('callClaude credential wiring (T2.3)', () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 });
+
+describe('parseLLMJson', () => {
+  it('parses a bare JSON object', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    expect(parseLLMJson('{"a":1}')).toEqual({ a: 1 });
+  });
+
+  it('parses a fenced block', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    expect(parseLLMJson('```json\n{"a":1}\n```')).toEqual({ a: 1 });
+  });
+
+  // The regression this helper exists for: the model closes the fence and then
+  // keeps talking. The old line-anchored fence strip left the prose attached.
+  it('parses a fenced block followed by trailing prose', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    const raw = '```json\n{"a":1}\n```\n\n**Rationale:** nothing else to say.';
+    expect(parseLLMJson(raw)).toEqual({ a: 1 });
+  });
+
+  it('prefers the fenced block over a brace slice when prose contains braces', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    const raw = '```json\n{"a":1}\n```\n\nAside: the shape is { b: 2 } elsewhere.';
+    expect(parseLLMJson(raw)).toEqual({ a: 1 });
+  });
+
+  it('falls back to a brace slice when there is no fence', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    expect(parseLLMJson('Here you go: {"a":1}\n\nHope that helps.')).toEqual({ a: 1 });
+  });
+
+  it('returns null when nothing parses', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    expect(parseLLMJson('no json here at all')).toBeNull();
+  });
+
+  // The helper does not validate shape — it can lift any valid object out of
+  // prose. Callers must guard; this pins the contract they are guarding.
+  it('returns a parsed object without validating its shape', async () => {
+    const { parseLLMJson } = await import('./llm.js');
+    expect(parseLLMJson<{ merges: unknown }>('{"unrelated":true}')).toEqual({ unrelated: true });
+  });
+});
