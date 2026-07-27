@@ -99,6 +99,44 @@ describe('parseResult (T2.5)', () => {
     const result = parseResult(JSON.stringify({ memories: [], episode: ep }));
     expect(result!.episode).toEqual(ep);
   });
+
+  // Regression: the model often closes the fence and then keeps explaining
+  // itself. The old line-anchored fence strip left that prose attached and the
+  // parse died, silently dropping the extraction. Shapes below are taken from
+  // real ~/.nexus/extract.log failures.
+  describe('trailing prose after the closing fence', () => {
+    const trailers: Array<[string, string]> = [
+      ['plain prose', 'This conversation involves troubleshooting tooling but establishes no durable patterns.'],
+      ['bold-labelled rationale', '**Rationale:** This fragment contains only operational housekeeping.'],
+      ['prose containing a brace', 'Nothing to record here (the payload was { empty } either way).'],
+    ];
+
+    for (const [label, trailer] of trailers) {
+      it(`parses a fenced block followed by ${label}`, async () => {
+        const { parseResult } = await import('./extract.js');
+        const memory = { title: 'T', content: 'C', type: 'pattern' };
+        const input = `\`\`\`json\n${JSON.stringify({ memories: [memory], episode: null }, null, 2)}\n\`\`\`\n\n${trailer}`;
+        const result = parseResult(input);
+        expect(result).not.toBeNull();
+        expect(result!.memories).toEqual([memory]);
+      });
+    }
+
+    it('parses an empty payload followed by prose rather than returning null', async () => {
+      const { parseResult } = await import('./extract.js');
+      const input = '```json\n{"memories": [], "episode": null}\n```\n\nToo minimal to extract anything.';
+      const result = parseResult(input);
+      expect(result).not.toBeNull();
+      expect(result!.memories).toEqual([]);
+    });
+
+    it('parses unfenced JSON followed by prose', async () => {
+      const { parseResult } = await import('./extract.js');
+      const result = parseResult('{"memories": [], "episode": null}\n\nNothing worth keeping.');
+      expect(result).not.toBeNull();
+      expect(result!.memories).toEqual([]);
+    });
+  });
 });
 
 describe('extract deduplication', () => {
