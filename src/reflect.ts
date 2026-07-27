@@ -50,7 +50,16 @@ ${list}`;
 }
 
 function parseJson(raw: string): ConsolidationResult | null {
-  return parseLLMJson<ConsolidationResult>(raw);
+  const parsed = parseLLMJson<ConsolidationResult>(raw);
+  // Callers index straight into these arrays (plan.merges.length, flatMap over
+  // p.merges) with no guards. Whole-string JSON.parse used to make a wrong
+  // shape unlikely; the brace-slice candidate can now lift some other valid
+  // object out of surrounding prose, so validate before handing it back.
+  if (!parsed) return null;
+  if (!Array.isArray(parsed.merges)) return null;
+  if (!Array.isArray(parsed.deletions)) return null;
+  if (!Array.isArray(parsed.updates)) return null;
+  return parsed;
 }
 
 export function groupByType(memories: Memory[]): Map<string, Memory[]> {
