@@ -6,10 +6,12 @@ import { injectClaudeHooks, removeStaleContextHooks } from './setup.js';
 
 let tempDir: string;
 let settingsPath: string;
+let hooksDir: string;
 
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'nexus-setup-test-'));
   settingsPath = join(tempDir, 'settings.json');
+  hooksDir = join(tempDir, 'hooks');
 });
 
 afterEach(async () => {
@@ -30,7 +32,11 @@ describe('injectClaudeHooks - stale entry migration (T1.5)', () => {
     };
     await writeFile(settingsPath, JSON.stringify(initial, null, 2), 'utf-8');
 
-    await injectClaudeHooks({ settingsPath });
+    await injectClaudeHooks({
+      settingsPath,
+      hooksDir,
+      nexusBin: '/usr/local/bin/nexus',
+    });
 
     const raw = await readFile(settingsPath, 'utf-8');
     const updated = JSON.parse(raw);
@@ -51,10 +57,18 @@ describe('injectClaudeHooks - stale entry migration (T1.5)', () => {
 // T1.6: injectClaudeHooks is idempotent — running twice yields identical settings
 describe('injectClaudeHooks - idempotency (T1.6)', () => {
   it('produces the same settings.json on the second run', async () => {
-    await injectClaudeHooks({ settingsPath });
+    await injectClaudeHooks({
+      settingsPath,
+      hooksDir,
+      nexusBin: '/usr/local/bin/nexus',
+    });
     const after1 = await readFile(settingsPath, 'utf-8');
 
-    await injectClaudeHooks({ settingsPath });
+    await injectClaudeHooks({
+      settingsPath,
+      hooksDir,
+      nexusBin: '/usr/local/bin/nexus',
+    });
     const after2 = await readFile(settingsPath, 'utf-8');
 
     // Exactly one nexus UserPromptSubmit hook on each run

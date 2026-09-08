@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import matter from 'gray-matter';
 
 // Unit tests for episode utility logic
 // Full integration tests require a temp vault; these test the pure logic.
@@ -54,5 +58,49 @@ describe('episode filter logic', () => {
   it('respects limit', () => {
     const result = episodes.slice(0, 2);
     expect(result).toHaveLength(2);
+  });
+});
+
+describe('episode listing', () => {
+  it('sorts before applying the limit and scopes hook history to the active project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-episodes-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    const dir = join(root, 'episodes', '2026-09');
+    await mkdir(dir, { recursive: true });
+    const writeEpisode = async (
+      filename: string,
+      id: string,
+      created: string,
+      project: string,
+    ) => {
+      await writeFile(join(dir, filename), matter.stringify('\nSummary', {
+        id,
+        title: id,
+        project,
+        tags: [],
+        created,
+        memory_ids: [],
+      }));
+    };
+
+    try {
+      await writeEpisode('a-old.md', 'old', '2026-09-01T00:00:00.000Z', 'nexus');
+      await writeEpisode('b-global.md', 'global', '2026-09-03T00:00:00.000Z', '');
+      await writeEpisode('c-active.md', 'active', '2026-09-04T00:00:00.000Z', 'Nexus');
+      await writeEpisode('z-other.md', 'other', '2026-09-05T00:00:00.000Z', 'other');
+
+      const { listEpisodes } = await import('./episodes.js');
+      expect((await listEpisodes({ limit: 1 }))[0].id).toBe('other');
+      expect((await listEpisodes({ scopeProject: 'nexus' })).map((episode) => episode.id)).toEqual([
+        'active',
+        'global',
+        'old',
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

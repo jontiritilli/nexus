@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { mergeSemanticHits } from './context.js';
 import type { Memory } from './vault.js';
 
@@ -106,18 +109,26 @@ describe('mergeSemanticHits - relevance floor', () => {
 describe('InjectionRecord fields (T1.1)', () => {
   it('InjectionRecord accepts optional timing and semantic fields', async () => {
     const { recordInjection } = await import('./metrics.js');
-    // TypeScript compilation ensures these fields exist; runtime check ensures no throws
-    await expect(
-      recordInjection({
-        ts: new Date().toISOString(),
-        durationMs: 100,
-        memoryCount: 3,
-        estimatedTokens: 50,
-        memoryIds: ['a', 'b'],
-        embedMs: 400,
-        searchMs: 50,
-        semantic: true,
-      }),
-    ).resolves.toBeUndefined();
+    const dir = await mkdtemp(join(tmpdir(), 'nexus-metrics-test-'));
+    try {
+      // TypeScript compilation ensures these fields exist; runtime check ensures no throws
+      await expect(
+        recordInjection(
+          {
+            ts: new Date().toISOString(),
+            durationMs: 100,
+            memoryCount: 3,
+            estimatedTokens: 50,
+            memoryIds: ['a', 'b'],
+            embedMs: 400,
+            searchMs: 50,
+            semantic: true,
+          },
+          { path: join(dir, 'metrics.jsonl') },
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

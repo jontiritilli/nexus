@@ -1,6 +1,14 @@
 import { spawnSync } from 'child_process';
-import { listMemories, type Memory } from './vault.js';
+import {
+  deleteMemory,
+  getVaultPath,
+  listMemories,
+  updateMemory,
+  type Memory,
+} from './vault.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
+import { logEvent } from './provenance.js';
+import { normalizeProjectId } from './project.js';
 
 const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
 const BATCH_BUDGET_TOKENS = 30_000;
@@ -9,7 +17,7 @@ function resolveReflectModel(): string {
   return process.env.NEXUS_REFLECT_MODEL || DEFAULT_REFLECT_MODEL;
 }
 
-interface ConsolidationResult {
+export interface ConsolidationResult {
   merges: Array<{ ids: string[]; newContent: string; reason: string }>;
   deletions: Array<{ id: string; reason: string }>;
   updates: Array<{ id: string; newContent: string; reason: string }>;
@@ -19,7 +27,7 @@ function buildReflectPrompt(memories: Memory[]): string {
   const list = memories
     .map(
       (m) =>
-        `ID: ${m.id}\nType: ${m.type} | Weight: ${m.weight} | Tags: ${m.tags.join(', ')}\nContent: ${m.content}`,
+        `ID: ${m.id}\nType: ${m.type} | Tier: ${m.tier} | Project: ${m.project || '(global)'}\nCreated: ${m.created || '(unknown)'} | Confidence: ${m.confidence} | Weight: ${m.weight}\nSource: ${m.source ?? '(unknown)'} | Tags: ${m.tags.join(', ')}\nContent: ${m.content}`,
     )
     .join('\n\n---\n\n');
 
@@ -72,6 +80,20 @@ export function groupByType(memories: Memory[]): Map<string, Memory[]> {
   return groups;
 }
 
+export function groupByScopeAndType(
+  memories: Memory[],
+): Map<string, Memory[]> {
+  const groups = new Map<string, Memory[]>();
+  for (const memory of memories) {
+    const project = normalizeProjectId(memory.project);
+    const key = `${memory.tier}:${project}:${memory.type}`;
+    const group = groups.get(key) ?? [];
+    group.push(memory);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
 export function packBatches(memories: Memory[], budgetTokens: number): Memory[][] {
   const sorted = [...memories].sort((a, b) => {
     const tagsA = a.tags.join(',');
@@ -106,6 +128,128 @@ export function mergePlans(plans: ConsolidationResult[]): ConsolidationResult {
   };
 }
 
+function memoryScope(memory: Memory): string {
+  return `${memory.tier}:${normalizeProjectId(memory.project)}:${memory.type}`;
+}
+
+/**
+ * Reject hallucinated IDs, cross-scope merges, and plans that try to mutate the
+ * same memory more than once. Reflection remains proposal-first, but accepted
+ * proposals must still be mechanically safe.
+ */
+export function validatePlan(
+  plan: ConsolidationResult,
+  memories: Memory[],
+): ConsolidationResult {
+  const byId = new Map(memories.map((memory) => [memory.id, memory]));
+  const claimed = new Set<string>();
+  const validated: ConsolidationResult = {
+    merges: [],
+    deletions: [],
+    updates: [],
+  };
+
+  for (const merge of plan.merges) {
+    if (
+      !Array.isArray(merge.ids) ||
+      !merge.ids.every((id) => typeof id === 'string') ||
+      typeof merge.newContent !== 'string'
+    ) {
+      continue;
+    }
+    const ids = [...new Set(merge.ids)];
+    const members = ids.map((id) => byId.get(id)!);
+    if (
+      ids.length < 2 ||
+      ids.some((id) => !byId.has(id)) ||
+      !merge.newContent.trim() ||
+      members.some((memory) => memoryScope(memory) !== memoryScope(members[0])) ||
+      ids.some((id) => claimed.has(id))
+    ) {
+      continue;
+    }
+    ids.forEach((id) => claimed.add(id));
+    validated.merges.push({ ...merge, ids });
+  }
+
+  for (const deletion of plan.deletions) {
+    if (
+      typeof deletion.id !== 'string' ||
+      !byId.has(deletion.id) ||
+      claimed.has(deletion.id)
+    ) {
+      continue;
+    }
+    claimed.add(deletion.id);
+    validated.deletions.push(deletion);
+  }
+
+  for (const update of plan.updates) {
+    if (
+      typeof update.id !== 'string' ||
+      typeof update.newContent !== 'string' ||
+      !byId.has(update.id) ||
+      claimed.has(update.id) ||
+      !update.newContent.trim()
+    ) {
+      continue;
+    }
+    claimed.add(update.id);
+    validated.updates.push(update);
+  }
+
+  return validated;
+}
+
+export async function applyConsolidationPlan(
+  plan: ConsolidationResult,
+  memories: Memory[],
+): Promise<void> {
+  const byId = new Map(memories.map((memory) => [memory.id, memory]));
+  const vaultPath = await getVaultPath();
+
+  for (const merge of plan.merges) {
+    const members = merge.ids.map((id) => byId.get(id)).filter(Boolean) as Memory[];
+    const primary = members[0];
+    if (!primary || members.length < 2) continue;
+    const siblingIds = members.slice(1).map((memory) => memory.id);
+    const tags = [...new Set(members.flatMap((memory) => memory.tags))];
+    const derivedFrom = [
+      ...new Set(
+        members.flatMap((memory, index) => [
+          ...(memory.derived_from ?? []),
+          ...(index === 0 ? [] : [memory.id]),
+        ]),
+      ),
+    ].filter((id) => id !== primary.id);
+
+    const updated = await updateMemory(primary.id, {
+      content: merge.newContent,
+      tags,
+      derived_from: derivedFrom,
+    });
+    if (!updated) continue;
+    await logEvent(vaultPath, {
+      ts: new Date().toISOString(),
+      memory_id: primary.id,
+      event: 'merged',
+      derived_from: siblingIds,
+    });
+    for (const id of siblingIds) await deleteMemory(id);
+    console.log(`  Merged ${merge.ids.join(' + ')} → ${primary.id}`);
+  }
+
+  for (const deletion of plan.deletions) {
+    if (await deleteMemory(deletion.id)) console.log(`  Deleted ${deletion.id}`);
+  }
+
+  for (const update of plan.updates) {
+    if (await updateMemory(update.id, { content: update.newContent })) {
+      console.log(`  Updated ${update.id}`);
+    }
+  }
+}
+
 export async function reflect(opts?: {
   dryRun?: boolean;
   type?: string;
@@ -125,8 +269,9 @@ export async function reflect(opts?: {
 
   const model = resolveReflectModel();
 
-  // Group by type so likely-redundant memories land in the same batch
-  const typeGroups = groupByType(memories);
+  // Keep batches within one type and one scope so a model cannot accidentally
+  // merge a global preference with a project-specific fact.
+  const typeGroups = groupByScopeAndType(memories);
   const allBatches: Memory[][] = [];
   for (const [, group] of typeGroups) {
     const batches = packBatches(group, BATCH_BUDGET_TOKENS);
@@ -176,7 +321,7 @@ export async function reflect(opts?: {
     plans.push(plan);
   }
 
-  const plan = mergePlans(plans);
+  const plan = validatePlan(mergePlans(plans), memories);
   const totalOps = plan.merges.length + plan.deletions.length + plan.updates.length;
 
   if (totalOps === 0) {
@@ -229,64 +374,7 @@ export async function reflect(opts?: {
     return { merges: 0, deletions: 0, updates: 0, skipped: true };
   }
 
-  // Apply
-  const { saveMemory, deleteMemory, getVaultPath } = await import('./vault.js');
-  const { logEvent } = await import('./provenance.js');
-  const vaultPath = await getVaultPath();
-
-  for (const merge of plan.merges) {
-    const primary = memories.find((m) => m.id === merge.ids[0]);
-    if (!primary) continue;
-    const siblingIds = merge.ids.slice(1);
-    await saveMemory({
-      content: merge.newContent,
-      type: primary.type,
-      tier: primary.tier,
-      project: primary.project,
-      tags: primary.tags,
-      id: primary.id,
-      weight: primary.weight,
-      derived_from: siblingIds,
-      provenance: 'suppress',
-    });
-    logEvent(vaultPath, {
-      ts: new Date().toISOString(),
-      memory_id: primary.id,
-      event: 'merged',
-      derived_from: siblingIds,
-    }).catch(() => {});
-    for (const id of siblingIds) {
-      await deleteMemory(id);
-    }
-    console.log(`  Merged ${merge.ids.join(' + ')} → ${primary.id}`);
-  }
-
-  for (const del of plan.deletions) {
-    await deleteMemory(del.id);
-    console.log(`  Deleted ${del.id}`);
-  }
-
-  for (const upd of plan.updates) {
-    const original = memories.find((m) => m.id === upd.id);
-    if (!original) continue;
-    await saveMemory({
-      content: upd.newContent,
-      type: original.type,
-      tier: original.tier,
-      project: original.project,
-      tags: original.tags,
-      id: original.id,
-      weight: original.weight,
-      provenance: 'suppress',
-    });
-    logEvent(vaultPath, {
-      ts: new Date().toISOString(),
-      memory_id: original.id,
-      event: 'edited',
-      fields: ['content'],
-    }).catch(() => {});
-    console.log(`  Updated ${upd.id}`);
-  }
+  await applyConsolidationPlan(plan, memories);
 
   console.log('\nDone.');
   return { merges: plan.merges.length, deletions: plan.deletions.length, updates: plan.updates.length, skipped: false };

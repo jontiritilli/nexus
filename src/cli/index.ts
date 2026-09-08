@@ -16,6 +16,8 @@ import {
   loadConfig,
   saveConfig,
   getVaultPath,
+  touchMemory,
+  type Memory,
   type MemoryType,
   type Tier,
 } from '../vault.js';
@@ -33,6 +35,11 @@ import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import { mergeSemanticHits } from '../context.js';
+import {
+  deriveProjectFromCwd,
+  normalizeProjectId,
+  projectFromHookInput,
+} from '../project.js';
 
 const BANNER = `
 \x1b[36m __   __     ______     __  __     __  __     ______
@@ -63,6 +70,18 @@ function printBanner() {
   console.log('');
   console.log('  Run \x1b[1mnexus <command> --help\x1b[0m for details');
   console.log('');
+}
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return '';
+  return new Promise((resolve) => {
+    let buffer = '';
+    process.stdin.setEncoding('utf-8');
+    process.stdin.on('data', (chunk: string) => {
+      buffer += chunk;
+    });
+    process.stdin.on('end', () => resolve(buffer));
+  });
 }
 
 function printMemory(m: any, verbose = false) {
@@ -369,16 +388,13 @@ export function runCli() {
     .action(async (query: string | undefined, opts) => {
       const startMs = Date.now();
       let resolvedQuery = query?.trim() || '';
+      let activeProject = opts.project
+        ? normalizeProjectId(opts.project)
+        : deriveProjectFromCwd(process.cwd()).project;
 
       if (opts.hook) {
-        const raw = await new Promise<string>((resolve) => {
-          let buf = '';
-          process.stdin.setEncoding('utf-8');
-          process.stdin.on('data', (chunk: string) => {
-            buf += chunk;
-          });
-          process.stdin.on('end', () => resolve(buf));
-        });
+        const raw = await readStdin();
+        if (!opts.project) activeProject = projectFromHookInput(raw);
         try {
           const parsed = JSON.parse(raw);
           resolvedQuery = (parsed.prompt || parsed.message || '').slice(0, 400);
@@ -398,7 +414,10 @@ export function runCli() {
       let semanticRan = false;
 
       if (resolvedQuery.length >= 3) {
-        const kwResults = await searchMemories(resolvedQuery, { limit });
+        const kwResults = await searchMemories(resolvedQuery, {
+          limit,
+          scopeProject: activeProject,
+        });
         for (const m of kwResults) {
           allMemories.push(m);
           seen.add(m.id);
@@ -406,14 +425,18 @@ export function runCli() {
 
         if (opts.semantic) {
           const vaultPath = await getVaultPath();
-          const allMems = await listMemories();
+          const allMems = await listMemories({ scopeProject: activeProject });
 
           const embedStart = Date.now();
           const queryVec = await embed(resolvedQuery);
           embedMs = Date.now() - embedStart;
 
           const searchStart = Date.now();
-          const hits = await searchSimilar(vaultPath, queryVec, { limit });
+          // Search wider, then hydrate only IDs from the active scope. This
+          // avoids leaking another project's vectors into injected context.
+          const hits = await searchSimilar(vaultPath, queryVec, {
+            limit: Math.max(limit * 10, 50),
+          });
           searchMs = Date.now() - searchStart;
 
           const memMap = new Map(allMems.map((m) => [m.id, m]));
@@ -425,10 +448,8 @@ export function runCli() {
 
       // Always include top N high-weight memories not surfaced by search
       // listMemories() returns sorted by weight DESC, so first N >= threshold = highest weight
-      const topMems = await listMemories(
-        opts.project ? { project: opts.project } : undefined,
-      );
-      const globalTopMems = opts.project ? await listMemories() : topMems;
+      const topMems = await listMemories({ scopeProject: activeProject });
+      const globalTopMems = topMems.filter((memory) => memory.tier === 'global');
       let hwCount = 0;
       for (const m of globalTopMems) {
         if (hwCount >= highWeightCap) break;
@@ -438,8 +459,11 @@ export function runCli() {
           hwCount++;
         }
       }
-      if (opts.project) {
-        for (const m of topMems.slice(0, highWeightCap)) {
+      if (activeProject) {
+        const projectTopMems = topMems.filter(
+          (memory) => memory.tier === 'project',
+        );
+        for (const m of projectTopMems.slice(0, highWeightCap)) {
           if (!seen.has(m.id)) {
             allMemories.push(m);
             seen.add(m.id);
@@ -448,6 +472,12 @@ export function runCli() {
       }
 
       if (allMemories.length === 0) return;
+
+      // Inspection commands are read-only; only memories actually injected
+      // into a model context count as accesses.
+      await Promise.allSettled(
+        (allMemories as Memory[]).map((memory) => touchMemory(memory)),
+      );
 
       const typeOrder = [        'preference',
         'pattern',
@@ -882,8 +912,16 @@ export function runCli() {
       'Output JSON {"additional_context":"..."} for SessionStart hooks',
     )
     .action(async (opts) => {
+      const hookInput = opts.hook ? await readStdin() : '';
+      const activeProject = opts.project
+        ? normalizeProjectId(opts.project)
+        : opts.hook
+          ? projectFromHookInput(hookInput)
+          : undefined;
       const episodes = await listEpisodes({
-        project: opts.project,
+        ...(opts.hook
+          ? { scopeProject: activeProject ?? '' }
+          : { project: opts.project }),
         tags: opts.tags
           ? opts.tags.split(',').map((t: string) => t.trim())
           : undefined,

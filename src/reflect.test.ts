@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { groupByType, packBatches, mergePlans } from './reflect.js';
+import {
+  applyConsolidationPlan,
+  groupByScopeAndType,
+  groupByType,
+  packBatches,
+  mergePlans,
+  validatePlan,
+} from './reflect.js';
 import type { Memory } from './vault.js';
 
 function makeMemory(id: string, type: string, contentLen: number, tags: string[] = [], created = ''): Memory {
@@ -73,6 +80,15 @@ describe('groupByType + packBatches - type grouping (T3.2)', () => {
     expect(groups.get('context')!.map((m) => m.id)).toEqual(['c1']);
   });
 
+  it('keeps reflection groups within one project scope', () => {
+    const global = makeMemory('global', 'preference', 10);
+    const nexus = { ...makeMemory('nexus', 'preference', 10), tier: 'project' as const, project: 'nexus' };
+    const other = { ...makeMemory('other', 'preference', 10), tier: 'project' as const, project: 'other' };
+    const groups = [...groupByScopeAndType([global, nexus, other]).values()];
+    expect(groups).toHaveLength(3);
+    expect(groups.every((group) => group.length === 1)).toBe(true);
+  });
+
   it('packBatches sorts by tags then created date', () => {
     const memories = [
       makeMemory('c', 'preference', 10, ['z'], '2026-01-03'),
@@ -84,6 +100,28 @@ describe('groupByType + packBatches - type grouping (T3.2)', () => {
     const ids = batches[0].map((m) => m.id);
     // 'a' and 'b' share tag 'a'; sorted by created within same tag; 'c' has tag 'z'
     expect(ids).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('validatePlan', () => {
+  it('rejects cross-project merges and repeated mutations', () => {
+    const nexus = { ...makeMemory('nexus', 'context', 10), tier: 'project' as const, project: 'nexus' };
+    const other = { ...makeMemory('other', 'context', 10), tier: 'project' as const, project: 'other' };
+    const globalA = makeMemory('a', 'context', 10);
+    const globalB = makeMemory('b', 'context', 10);
+    const plan = validatePlan({
+      merges: [
+        { ids: ['nexus', 'other'], newContent: 'unsafe', reason: 'cross scope' },
+        { ids: ['a', 'b'], newContent: 'safe', reason: 'same scope' },
+      ],
+      deletions: [{ id: 'b', reason: 'already merged' }],
+      updates: [{ id: 'missing', newContent: 'nope', reason: 'unknown id' }],
+    }, [nexus, other, globalA, globalB]);
+
+    expect(plan.merges).toHaveLength(1);
+    expect(plan.merges[0].ids).toEqual(['a', 'b']);
+    expect(plan.deletions).toEqual([]);
+    expect(plan.updates).toEqual([]);
   });
 });
 
@@ -123,21 +161,56 @@ describe('mergePlans (T3.3)', () => {
 
 // T3.4: A batch response with stop_reason === 'max_tokens' is discarded with a warning
 // Mocked at top level as vitest requires
-const { mockListMemories, mockCallClaude } = vi.hoisted(() => ({
+const {
+  mockCallClaude,
+  mockDeleteMemory,
+  mockListMemories,
+  mockUpdateMemory,
+} = vi.hoisted(() => ({
   mockListMemories: vi.fn(),
   mockCallClaude: vi.fn(),
+  mockDeleteMemory: vi.fn(),
+  mockUpdateMemory: vi.fn(),
 }));
 
 vi.mock('./vault.js', () => ({
   listMemories: mockListMemories,
-  saveMemory: vi.fn(),
-  deleteMemory: vi.fn(),
+  updateMemory: mockUpdateMemory,
+  deleteMemory: mockDeleteMemory,
   getVaultPath: vi.fn().mockResolvedValue('/tmp/fake-vault'),
 }));
 
-vi.mock('./llm.js', () => ({
+vi.mock('./llm.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./llm.js')>(),
   callClaude: mockCallClaude,
 }));
+
+vi.mock('./provenance.js', () => ({ logEvent: vi.fn() }));
+
+describe('applyConsolidationPlan', () => {
+  it('updates the primary in place and carries forward all tags and ancestry', async () => {
+    const primary = {
+      ...makeMemory('primary', 'context', 10, ['one']),
+      derived_from: ['ancestor'],
+    };
+    const sibling = makeMemory('sibling', 'context', 10, ['two']);
+    mockUpdateMemory.mockResolvedValue(primary);
+    mockDeleteMemory.mockResolvedValue(true);
+
+    await applyConsolidationPlan({
+      merges: [{ ids: ['primary', 'sibling'], newContent: 'merged', reason: 'duplicate' }],
+      deletions: [],
+      updates: [],
+    }, [primary, sibling]);
+
+    expect(mockUpdateMemory).toHaveBeenCalledWith('primary', {
+      content: 'merged',
+      tags: ['one', 'two'],
+      derived_from: ['ancestor', 'sibling'],
+    });
+    expect(mockDeleteMemory).toHaveBeenCalledWith('sibling');
+  });
+});
 
 describe('reflect - truncation detection (T3.4)', () => {
   it('discards a max_tokens batch and does not apply its plan', async () => {
