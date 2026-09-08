@@ -314,6 +314,175 @@ describe('sanitized memory writes', () => {
   });
 });
 
+describe('memory mutation integrity', () => {
+  it('does not mutate access metadata when a memory is inspected', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-integrity-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { getMemory, saveMemory } = await import('./vault.js');
+      const saved = await saveMemory({
+        id: 'read-only-get',
+        type: 'context',
+        content: 'Inspection should be side-effect free.',
+      });
+      const before = matter(await readFile(saved.filePath, 'utf-8')).data;
+
+      await getMemory(saved.id);
+
+      const after = matter(await readFile(saved.filePath, 'utf-8')).data;
+      expect(after.access_count).toBe(before.access_count);
+      expect(after.last_accessed).toBe(before.last_accessed);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('updates in place while preserving identity and provenance metadata', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-integrity-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, updateMemory } = await import('./vault.js');
+      const saved = await saveMemory({
+        id: 'preserved-id',
+        title: 'Stable filename',
+        type: 'context',
+        tier: 'project',
+        project: 'nexus',
+        content: 'Original content.',
+        tags: ['original'],
+        weight: 0.77,
+        confidence: 0.83,
+        source: 'extract',
+        session_id: 'session-1',
+        derived_from: ['older-id'],
+      });
+      const before = matter(await readFile(saved.filePath, 'utf-8')).data;
+
+      const updated = await updateMemory(saved.id, {
+        content: 'Improved content.',
+        tags: ['original', 'improved'],
+        derived_from: ['older-id', 'merged-id'],
+      });
+      const after = matter(await readFile(saved.filePath, 'utf-8')).data;
+
+      expect(updated?.filePath).toBe(saved.filePath);
+      expect(after).toMatchObject({
+        id: before.id,
+        title: before.title,
+        type: before.type,
+        tier: before.tier,
+        project: before.project,
+        created: before.created,
+        last_accessed: before.last_accessed,
+        last_decayed: before.last_decayed,
+        access_count: before.access_count,
+        confidence: before.confidence,
+        weight: before.weight,
+        source: before.source,
+        session_id: before.session_id,
+        tags: ['original', 'improved'],
+        derived_from: ['older-id', 'merged-id'],
+      });
+      expect(updated?.content).toBe('Improved content.');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('refuses a second physical file for an existing explicit ID', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-integrity-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory } = await import('./vault.js');
+      await saveMemory({ id: 'duplicate-id', type: 'context', content: 'first' });
+      await expect(saveMemory({
+        id: 'duplicate-id',
+        title: 'Different filename',
+        type: 'context',
+        content: 'second',
+      })).rejects.toThrow('Memory already exists');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('never recreates a memory when touch and delete overlap', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-integrity-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { deleteMemory, getMemory, saveMemory, touchMemory } = await import('./vault.js');
+      const saved = await saveMemory({
+        id: 'touch-delete-race',
+        type: 'context',
+        content: 'Temporary.',
+      });
+
+      await Promise.all([touchMemory(saved), deleteMemory(saved.id)]);
+
+      expect(await getMemory(saved.id)).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});
+
+describe('active project scope', () => {
+  it('returns global and active-project memories without leaking other projects', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-scope-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { listMemories, saveMemory, searchMemories } = await import('./vault.js');
+      await saveMemory({ id: 'global-scope', type: 'context', content: 'Quartz global', tags: ['quartz'] });
+      await saveMemory({ id: 'nexus-scope', type: 'context', tier: 'project', project: 'Nexus', content: 'Quartz nexus', tags: ['quartz'] });
+      await saveMemory({ id: 'other-scope', type: 'context', tier: 'project', project: 'Other', content: 'Quartz other', tags: ['quartz'] });
+
+      const listed = await listMemories({ scopeProject: 'nexus' });
+      expect(listed.map((memory) => memory.id).sort()).toEqual([
+        'global-scope',
+        'nexus-scope',
+      ]);
+      const searched = await searchMemories('quartz', { scopeProject: 'nexus' });
+      expect(searched.map((memory) => memory.id).sort()).toEqual([
+        'global-scope',
+        'nexus-scope',
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('returns only global memories when no active project is available', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-scope-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { listMemories, saveMemory } = await import('./vault.js');
+      await saveMemory({ id: 'global-only', type: 'context', content: 'Global' });
+      await saveMemory({ id: 'project-hidden', type: 'context', tier: 'project', project: 'nexus', content: 'Project' });
+      expect((await listMemories({ scopeProject: '' })).map((memory) => memory.id)).toEqual(['global-only']);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});
+
 describe('parseUnitFloat CLI parser', () => {
   it('rejects non-numeric input', async () => {
     const { parseUnitFloat } = await import('./cli/index.js');

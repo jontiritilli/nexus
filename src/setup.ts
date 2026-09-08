@@ -1,12 +1,11 @@
 import { readFile, writeFile, mkdir, chmod } from 'fs/promises';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { spawnSync } from 'child_process';
 
 const CLAUDE_SETTINGS_PATH = join(homedir(), '.claude', 'settings.json');
 const CLAUDE_HOOKS_DIR = join(homedir(), '.claude', 'hooks');
-const STOP_HOOK_PATH = join(CLAUDE_HOOKS_DIR, 'nexus-stop.sh');
 
 function resolveNexusBin(): string {
   const result = spawnSync('which', ['nexus'], { encoding: 'utf-8' });
@@ -55,7 +54,7 @@ export function removeStaleContextHooks(groups: any[], nexusBin: string): any[] 
   });
 }
 
-function buildStopHookScript(nexusBin: string): string {
+export function buildStopHookScript(nexusBin: string): string {
   return `#!/usr/bin/env bash
 # nexus-stop.sh — Stop hook: decay weights and extract memories from transcript.
 set -euo pipefail
@@ -79,25 +78,33 @@ exit 0
 `;
 }
 
-async function ensureStopHookScript(nexusBin: string): Promise<boolean> {
-  await mkdir(CLAUDE_HOOKS_DIR, { recursive: true });
+async function ensureStopHookScript(
+  nexusBin: string,
+  stopHookPath: string,
+): Promise<boolean> {
+  await mkdir(dirname(stopHookPath), { recursive: true });
   const script = buildStopHookScript(nexusBin);
-  const existing = existsSync(STOP_HOOK_PATH)
-    ? await readFile(STOP_HOOK_PATH, 'utf-8')
+  const existing = existsSync(stopHookPath)
+    ? await readFile(stopHookPath, 'utf-8')
     : null;
   if (existing === script) return false; // already up to date
-  await writeFile(STOP_HOOK_PATH, script, 'utf-8');
-  await chmod(STOP_HOOK_PATH, 0o755);
+  await writeFile(stopHookPath, script, 'utf-8');
+  await chmod(stopHookPath, 0o755);
   return true;
 }
 
-export async function injectClaudeHooks(opts?: { settingsPath?: string }): Promise<HookInjectionResult> {
+export async function injectClaudeHooks(opts?: {
+  settingsPath?: string;
+  hooksDir?: string;
+  nexusBin?: string;
+}): Promise<HookInjectionResult> {
   const result: HookInjectionResult = { injected: [], skipped: [] };
-  const nexusBin = resolveNexusBin();
+  const nexusBin = opts?.nexusBin ?? resolveNexusBin();
   const resolvedSettingsPath = opts?.settingsPath ?? CLAUDE_SETTINGS_PATH;
+  const stopHookPath = join(opts?.hooksDir ?? CLAUDE_HOOKS_DIR, 'nexus-stop.sh');
 
   // Write (or update) the stop hook shell script
-  const stopHookWritten = await ensureStopHookScript(nexusBin);
+  const stopHookWritten = await ensureStopHookScript(nexusBin, stopHookPath);
   if (stopHookWritten) {
     result.injected.push('Stop hook script → ~/.claude/hooks/nexus-stop.sh');
   } else {
@@ -119,7 +126,7 @@ export async function injectClaudeHooks(opts?: { settingsPath?: string }): Promi
     },
     {
       event: 'Stop',
-      command: STOP_HOOK_PATH,
+      command: stopHookPath,
       label: 'Stop → decay + extract in background',
     },
     {
@@ -152,7 +159,7 @@ export async function injectClaudeHooks(opts?: { settingsPath?: string }): Promi
     result.injected.push(def.label);
   }
 
-  await mkdir(join(homedir(), '.claude'), { recursive: true });
+  await mkdir(dirname(resolvedSettingsPath), { recursive: true });
   await writeFile(resolvedSettingsPath, JSON.stringify(settings, null, 2), 'utf-8');
 
   return result;

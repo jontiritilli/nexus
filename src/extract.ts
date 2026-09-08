@@ -6,11 +6,11 @@ import {
   getVaultPath,
   listMemories,
   type MemoryType,
-  type Tier,
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
+import { deriveProjectFromCwd } from './project.js';
 
 const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
 const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
@@ -150,15 +150,6 @@ function readTranscriptTurns(
 
   const lastUuid = fresh[fresh.length - 1]?.uuid;
   return { turns, lastUuid };
-}
-
-function deriveProjectFromCwd(cwd: string): { project: string; tier: Tier } {
-  const devDir = join(homedir(), 'dev');
-  if (cwd.startsWith(devDir)) {
-    const rel = cwd.slice(devDir.length + 1).split('/')[0];
-    if (rel) return { project: rel, tier: 'project' };
-  }
-  return { project: '', tier: 'global' };
 }
 
 // Static block — eligible for prompt caching once it grows past the minimum prefix.
