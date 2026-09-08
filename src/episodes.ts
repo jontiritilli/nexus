@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
 import { join } from 'path';
 import matter from 'gray-matter';
 import { getVaultPath } from './vault.js';
+import { sameProject } from './project.js';
 
 export interface Episode {
   id: string;
@@ -78,6 +79,8 @@ export async function saveEpisode(params: {
 
 export async function listEpisodes(filter?: {
   project?: string;
+  /** Unscoped episodes plus episodes belonging to this active project. */
+  scopeProject?: string;
   tags?: string[];
   limit?: number;
   yearMonth?: string;
@@ -126,10 +129,32 @@ export async function listEpisodes(filter?: {
   }
 
   let result = episodes;
-  if (filter?.project) result = result.filter((e) => e.project === filter.project);
+  if (filter?.project) {
+    result = result.filter((episode) => sameProject(episode.project, filter.project!));
+  }
+  if (filter?.scopeProject !== undefined) {
+    result = result.filter(
+      (episode) =>
+        !episode.project ||
+        (
+          !!filter.scopeProject &&
+          sameProject(episode.project, filter.scopeProject)
+        ),
+    );
+  }
   if (filter?.tags?.length) {
     result = result.filter((e) => filter.tags!.some((t) => e.tags.includes(t)));
   }
+  result.sort((left, right) => {
+    const leftTime = Date.parse(left.created);
+    const rightTime = Date.parse(right.created);
+    if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
+      return rightTime - leftTime;
+    }
+    if (Number.isFinite(leftTime)) return -1;
+    if (Number.isFinite(rightTime)) return 1;
+    return right.created.localeCompare(left.created);
+  });
   if (filter?.limit) result = result.slice(0, filter.limit);
   return result;
 }

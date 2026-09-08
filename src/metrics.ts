@@ -35,13 +35,21 @@ export interface MetricsSummary {
   dailyTokens: Array<{ date: string; tokens: number }>;
 }
 
-export async function recordInjection(record: InjectionRecord): Promise<void> {
+export interface MetricsStorageOptions {
+  path?: string;
+}
+
+export async function recordInjection(
+  record: InjectionRecord,
+  opts?: MetricsStorageOptions,
+): Promise<void> {
+  const metricsPath = opts?.path ?? METRICS_PATH;
   try {
-    await mkdir(dirname(METRICS_PATH), { recursive: true });
+    await mkdir(dirname(metricsPath), { recursive: true });
 
     let lines: string[] = [];
     try {
-      const raw = await readFile(METRICS_PATH, 'utf-8');
+      const raw = await readFile(metricsPath, 'utf-8');
       lines = raw.trim().split('\n').filter(Boolean);
     } catch {
       // file doesn't exist yet — start fresh
@@ -52,15 +60,18 @@ export async function recordInjection(record: InjectionRecord): Promise<void> {
     // Rolling cap — keep newest MAX_RECORDS
     if (lines.length > MAX_RECORDS) lines = lines.slice(lines.length - MAX_RECORDS);
 
-    await writeFile(METRICS_PATH, lines.join('\n') + '\n', 'utf-8');
+    await writeFile(metricsPath, lines.join('\n') + '\n', 'utf-8');
   } catch {
     // never let a metrics write break the hook
   }
 }
 
-export async function readMetrics(): Promise<InjectionRecord[]> {
+export async function readMetrics(
+  opts?: MetricsStorageOptions,
+): Promise<InjectionRecord[]> {
+  const metricsPath = opts?.path ?? METRICS_PATH;
   try {
-    const raw = await readFile(METRICS_PATH, 'utf-8');
+    const raw = await readFile(metricsPath, 'utf-8');
     return raw
       .trim()
       .split('\n')

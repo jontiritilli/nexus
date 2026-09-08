@@ -1,5 +1,14 @@
-import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir, unlink } from 'fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  open,
+  readFile,
+  writeFile,
+  mkdir,
+  readdir,
+  rename,
+  stat,
+  unlink,
+} from 'fs/promises';
 import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
@@ -12,6 +21,7 @@ import {
   lookupById,
 } from './embeddings.js';
 import { logEvent } from './provenance.js';
+import { sameProject } from './project.js';
 
 export type MemoryType =
   | 'preference'
@@ -146,6 +156,60 @@ function now(): string {
   return new Date().toISOString();
 }
 
+const MEMORY_LOCK_TIMEOUT_MS = 5_000;
+const MEMORY_LOCK_STALE_MS = 30_000;
+
+function memoryLockPath(vaultPath: string, id: string): string {
+  const key = createHash('sha256').update(id).digest('hex');
+  return join(vaultPath, '_locks', `${key}.lock`);
+}
+
+async function wait(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Serialize memory mutations across overlapping hook processes. */
+async function withMemoryLock<T>(
+  vaultPath: string,
+  id: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const lockPath = memoryLockPath(vaultPath, id);
+  await mkdir(dirname(lockPath), { recursive: true });
+  const started = Date.now();
+
+  while (true) {
+    try {
+      const handle = await open(lockPath, 'wx');
+      try {
+        await handle.writeFile(`${process.pid}\n${now()}\n`, 'utf-8');
+        return await operation();
+      } finally {
+        await handle.close().catch(() => {});
+        await unlink(lockPath).catch(() => {});
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+
+      // Recover from a process that exited while holding the lock.
+      try {
+        const info = await stat(lockPath);
+        if (Date.now() - info.mtimeMs > MEMORY_LOCK_STALE_MS) {
+          await unlink(lockPath).catch(() => {});
+          continue;
+        }
+      } catch {
+        continue;
+      }
+
+      if (Date.now() - started >= MEMORY_LOCK_TIMEOUT_MS) {
+        throw new Error(`Timed out waiting for memory lock: ${id}`);
+      }
+      await wait(20);
+    }
+  }
+}
+
 export async function saveMemory(params: {
   content: string;
   type: MemoryType;
@@ -203,7 +267,16 @@ export async function saveMemory(params: {
     project,
     filename,
   );
-  await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
+  const create = async () => {
+    // Imports and migrations can supply IDs. Refuse to create a second file
+    // for an existing logical memory; callers must use updateMemory instead.
+    if (params.id && await findMemoryByIdUncached(vaultPath, id)) {
+      throw new Error(`Memory already exists: ${id}`);
+    }
+    await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
+  };
+  if (params.id) await withMemoryLock(vaultPath, id, create);
+  else await create();
   invalidateCache();
 
   const memory: Memory = {
@@ -282,48 +355,66 @@ function sanitizeFrontmatter(data: Record<string, unknown>): void {
 
 export async function writeMemoryFile(filePath: string, content: string, data: Record<string, unknown>): Promise<void> {
   sanitizeFrontmatter(data);
-  await writeFile(filePath, matter.stringify(content, data), 'utf-8');
+  await mkdir(dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(temporaryPath, matter.stringify(content, data), 'utf-8');
+    await rename(temporaryPath, filePath);
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => {});
+    throw error;
+  }
 }
 
 export async function touchMemory(m: Memory): Promise<void> {
   try {
-    const raw = await readFile(m.filePath, 'utf-8');
-    const parsed = matter(raw);
-    const prevAccessed = parsed.data.last_accessed as string | undefined;
-    const prevCount = (parsed.data.access_count ?? 0) as number;
+    const vaultPath = await getVaultPath();
+    let reinforcement: { from: number; to: number } | undefined;
+    await withMemoryLock(vaultPath, m.id, async () => {
+      // Re-read under the lock. If another operation already deleted this
+      // memory, returning here prevents a late touch from recreating it.
+      const raw = await readFile(m.filePath, 'utf-8');
+      const current = parseMemoryFile(m.filePath, raw);
+      if (current.id !== m.id) return;
+      const parsed = matter(raw);
+      const prevAccessed = parsed.data.last_accessed as string | undefined;
+      const prevCount = finiteNumber(parsed.data.access_count, 0);
 
-    parsed.data.last_accessed = now();
-    parsed.data.access_count = prevCount + 1;
+      parsed.data.last_accessed = now();
+      parsed.data.access_count = prevCount + 1;
 
-    // Decisions are permanent — exempt from reinforcement (and decay).
-    if (m.type !== 'decision') {
-      const prevAccessedMs = finiteDateMs(prevAccessed);
-      const hoursSinceLast = prevAccessedMs !== null
-        ? (Date.now() - prevAccessedMs) / 3600000
-        : Infinity;
-      if (
-        hoursSinceLast > REINFORCE_GAP_HOURS &&
-        prevCount >= REINFORCE_MIN_ACCESSES
-      ) {
-        const prevWeight = finiteNumber(parsed.data.weight, 0.5);
-        parsed.data.weight = Math.min(
-          REINFORCE_WEIGHT_CAP,
-          Math.round((prevWeight + REINFORCE_BOOST) * 10000) / 10000,
-        );
-        const newWeight = parsed.data.weight as number;
-        getVaultPath().then((vp) =>
-          logEvent(vp, {
-            ts: new Date().toISOString(),
-            memory_id: m.id,
-            event: 'reinforced',
-            from: prevWeight,
-            to: newWeight,
-          }),
-        ).catch(() => {});
+      // Decisions are permanent — exempt from reinforcement (and decay).
+      if (current.type !== 'decision') {
+        const prevAccessedMs = finiteDateMs(prevAccessed);
+        const hoursSinceLast = prevAccessedMs !== null
+          ? (Date.now() - prevAccessedMs) / 3600000
+          : Infinity;
+        if (
+          hoursSinceLast > REINFORCE_GAP_HOURS &&
+          prevCount >= REINFORCE_MIN_ACCESSES
+        ) {
+          const prevWeight = finiteNumber(parsed.data.weight, 0.5);
+          const newWeight = Math.min(
+            REINFORCE_WEIGHT_CAP,
+            Math.round((prevWeight + REINFORCE_BOOST) * 10000) / 10000,
+          );
+          parsed.data.weight = newWeight;
+          reinforcement = { from: prevWeight, to: newWeight };
+        }
       }
-    }
 
-    await writeMemoryFile(m.filePath, parsed.content, parsed.data);
+      await writeMemoryFile(current.filePath, parsed.content, parsed.data);
+      invalidateCache();
+    });
+    if (reinforcement) {
+      logEvent(vaultPath, {
+        ts: now(),
+        memory_id: m.id,
+        event: 'reinforced',
+        from: reinforcement.from,
+        to: reinforcement.to,
+      }).catch(() => {});
+    }
   } catch {
     // non-fatal
   }
@@ -357,38 +448,61 @@ export function parseMemoryFile(
   };
 }
 
-export async function getMemory(id: string): Promise<Memory | null> {
-  const vaultPath = await getVaultPath();
-
+async function findMemoryByIdUncached(
+  vaultPath: string,
+  id: string,
+): Promise<Memory | null> {
   // Fast path: LanceDB has filePath indexed
-  const filePath = await lookupById(vaultPath, id);
+  let filePath: string | null = null;
+  try {
+    filePath = await lookupById(vaultPath, id);
+  } catch {
+    // The vector index is an optimization and may be absent, rebuilding, or
+    // stale. Disk remains the source of truth.
+  }
   if (filePath) {
     try {
       const raw = await readFile(filePath, 'utf-8');
-      const m = parseMemoryFile(filePath, raw, id);
-      touchMemory(m).catch(() => {});
-      return m;
+      const memory = parseMemoryFile(filePath, raw, id);
+      if (memory.id === id) return memory;
     } catch {
       // file missing or corrupted — fall through to scan
     }
   }
 
-  // Fallback: full scan (index not built or stale)
-  const all = await readAllMemories(vaultPath);
-  const m = all.find((m) => m.id === id) ?? null;
-  if (m) touchMemory(m).catch(() => {});
-  return m;
+  // Bypass the cache so mutations always observe the current on-disk state,
+  // including changes made by another Nexus process.
+  for (const candidate of await listCanonicalMemoryFiles(vaultPath)) {
+    try {
+      const raw = await readFile(candidate, 'utf-8');
+      const memory = parseMemoryFile(candidate, raw);
+      if (memory.id === id) return memory;
+    } catch {
+      // Skip malformed files.
+    }
+  }
+  return null;
+}
+
+/** Read a memory without changing its access metadata. */
+export async function getMemory(id: string): Promise<Memory | null> {
+  const vaultPath = await getVaultPath();
+  return findMemoryByIdUncached(vaultPath, id);
 }
 
 export async function deleteMemory(id: string): Promise<boolean> {
   const vaultPath = await getVaultPath();
-  const m = await getMemory(id);
-  if (!m) return false;
-  await unlink(m.filePath);
-  invalidateCache();
+  const deleted = await withMemoryLock(vaultPath, id, async () => {
+    const memory = await findMemoryByIdUncached(vaultPath, id);
+    if (!memory) return false;
+    await unlink(memory.filePath);
+    invalidateCache();
+    return true;
+  });
+  if (!deleted) return false;
   removeEmbedding(vaultPath, id).catch(() => {});
   logEvent(vaultPath, {
-    ts: new Date().toISOString(),
+    ts: now(),
     memory_id: id,
     event: 'deleted',
   }).catch(() => {});
@@ -402,33 +516,46 @@ export async function updateMemory(
     tags?: string[];
     weight?: number;
     confidence?: number;
+    derived_from?: string[];
   },
 ): Promise<Memory | null> {
-  const m = await getMemory(id);
-  if (!m) return null;
-
   const vaultPath = await getVaultPath();
-  const raw = await readFile(m.filePath, 'utf-8');
-  const parsed = matter(raw);
+  const updated = await withMemoryLock(vaultPath, id, async () => {
+    const memory = await findMemoryByIdUncached(vaultPath, id);
+    if (!memory) return null;
+    const raw = await readFile(memory.filePath, 'utf-8');
+    const parsed = matter(raw);
 
-  if (patch.tags !== undefined) parsed.data.tags = patch.tags;
-  if (patch.weight !== undefined) parsed.data.weight = patch.weight;
-  if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
-  parsed.data.last_accessed = now();
+    if (patch.tags !== undefined) parsed.data.tags = patch.tags;
+    if (patch.weight !== undefined) parsed.data.weight = patch.weight;
+    if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
+    if (patch.derived_from !== undefined) {
+      parsed.data.derived_from = patch.derived_from;
+    }
 
-  const newContent =
-    patch.content !== undefined ? patch.content : parsed.content.trim();
-  await writeMemoryFile(m.filePath, '\n' + newContent.trim(), parsed.data);
-  invalidateCache();
+    const newContent =
+      patch.content !== undefined ? patch.content : parsed.content.trim();
+    await writeMemoryFile(
+      memory.filePath,
+      '\n' + newContent.trim(),
+      parsed.data,
+    );
+    invalidateCache();
+    return parseMemoryFile(
+      memory.filePath,
+      matter.stringify('\n' + newContent.trim(), parsed.data),
+      id,
+    );
+  });
+  if (!updated) return null;
 
-  const updated = parseMemoryFile(
-    m.filePath,
-    matter.stringify('\n' + newContent.trim(), parsed.data),
-    id,
-  );
   // Re-embed when content OR tags change: memoryEmbedText folds tags into the
   // embedding input, so a tag-only edit would otherwise leave the vector stale.
-  if (patch.content !== undefined || patch.tags !== undefined) {
+  if (
+    patch.content !== undefined ||
+    patch.tags !== undefined ||
+    patch.derived_from !== undefined
+  ) {
     upsertEmbedding(vaultPath, id, memoryEmbedText(updated), {
       type: updated.type,
       tier: updated.tier,
@@ -436,11 +563,13 @@ export async function updateMemory(
       filePath: updated.filePath,
     }).catch(() => {});
   }
-  const changedFields = (['content', 'tags', 'weight', 'confidence'] as const)
+  const changedFields = (
+    ['content', 'tags', 'weight', 'confidence', 'derived_from'] as const
+  )
     .filter((f) => patch[f] !== undefined);
   if (changedFields.length) {
     logEvent(vaultPath, {
-      ts: updated.last_accessed,
+      ts: now(),
       memory_id: id,
       event: 'edited',
       fields: changedFields,
@@ -566,6 +695,8 @@ export async function listMemories(filter?: {
   type?: MemoryType;
   tier?: Tier;
   project?: string;
+  /** Global memories plus memories belonging to this active project. */
+  scopeProject?: string;
   tags?: string[];
 }): Promise<Memory[]> {
   const vaultPath = await getVaultPath();
@@ -574,7 +705,18 @@ export async function listMemories(filter?: {
   if (filter?.type) memories = memories.filter((m) => m.type === filter.type);
   if (filter?.tier) memories = memories.filter((m) => m.tier === filter.tier);
   if (filter?.project)
-    memories = memories.filter((m) => m.project === filter.project);
+    memories = memories.filter((m) => sameProject(m.project, filter.project!));
+  if (filter?.scopeProject !== undefined) {
+    memories = memories.filter(
+      (memory) =>
+        memory.tier === 'global' ||
+        (
+          memory.tier === 'project' &&
+          !!filter.scopeProject &&
+          sameProject(memory.project, filter.scopeProject)
+        ),
+    );
+  }
   if (filter?.tags?.length) {
     memories = memories.filter((m) =>
       filter.tags!.some((tag) => m.tags.includes(tag)),
@@ -590,6 +732,8 @@ export async function searchMemories(
     type?: MemoryType;
     tier?: Tier;
     project?: string;
+    /** Global memories plus memories belonging to this active project. */
+    scopeProject?: string;
     limit?: number;
     explain?: boolean;
   },
@@ -614,14 +758,24 @@ export async function searchMemories(
   if (opts?.type) memories = memories.filter((m) => m.type === opts.type);
   if (opts?.tier) memories = memories.filter((m) => m.tier === opts.tier);
   if (opts?.project)
-    memories = memories.filter((m) => m.project === opts.project);
+    memories = memories.filter((m) => sameProject(m.project, opts.project!));
+  if (opts?.scopeProject !== undefined) {
+    memories = memories.filter(
+      (memory) =>
+        memory.tier === 'global' ||
+        (
+          memory.tier === 'project' &&
+          !!opts.scopeProject &&
+          sameProject(memory.project, opts.scopeProject)
+        ),
+    );
+  }
 
   const terms = query.toLowerCase().split(/\s+/).filter((term) => term && !STOP_WORDS.has(term));
   const termPatterns = terms.map((term) => ({
     term,
     pattern: new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
   }));
-  const tierBoost: Record<Tier, number> = { project: 1.5, global: 1.0 };
   const now = Date.now();
 
   const scored = memories
@@ -656,7 +810,13 @@ export async function searchMemories(
       }
       termScore = bodyScore + structuredScore;
       const weightMul = 0.5 + m.weight;
-      const tierMul = tierBoost[m.tier] ?? 1;
+      const tierMul =
+        m.tier === 'project' &&
+        opts?.scopeProject !== undefined &&
+        !!opts.scopeProject &&
+        sameProject(m.project, opts.scopeProject)
+          ? 1.5
+          : 1;
       const lastDateMs = finiteDateMs(m.last_accessed) ?? finiteDateMs(m.created);
       const daysSince = lastDateMs === null ? 365 : (now - lastDateMs) / 86400000;
       const recencyMul = 1 + 1 / (daysSince + 1);
@@ -680,7 +840,6 @@ export async function searchMemories(
     .filter((m) => m.termScore >= relevanceFloor)
     .slice(0, opts?.limit ?? 5);
 
-  for (const m of results) touchMemory(m).catch(() => {});
   return results;
 }
 
@@ -695,7 +854,24 @@ export async function pruneMemories(opts?: {
   const conflicts: Array<[string, string]> = [];
   const maxAgeDays = opts?.maxAgeDays ?? 90;
   const minAccessCount = opts?.minAccessCount ?? 0;
-  const now = Date.now();
+  const pruneStartedAt = Date.now();
+
+  const shouldPrune = (memory: Memory): boolean => {
+    if (memory.type === 'decision') return false;
+    const lastDateMs =
+      finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created);
+    const ageDays = lastDateMs === null
+      ? Infinity
+      : (pruneStartedAt - lastDateMs) / 86400000;
+    const horizon = Math.floor(
+      maxAgeDays * Math.min(1, Math.max(0.1, memory.confidence)),
+    );
+    return (
+      ageDays > horizon &&
+      memory.access_count <= minAccessCount &&
+      memory.weight < 0.4
+    );
+  };
 
   // Detect same id in both tiers
   const byId = new Map<string, Memory[]>();
@@ -712,33 +888,35 @@ export async function pruneMemories(opts?: {
     }
   }
 
-  // Age out: unused, old, low weight (decisions never age out).
-  // Horizon is confidence-weighted: horizon = floor(maxAgeDays * confidence).
-  // A memory saved with confidence 0.6 ages out in 54 days instead of 90.
+  // Age out unused, old, low-weight memories. Re-check under the lock because
+  // a context injection may have touched the memory since the initial scan.
   for (const m of memories) {
-    if (m.type === 'decision') continue;
-    const lastDate = m.last_accessed || m.created;
-    const ageDays = lastDate
-      ? (now - new Date(lastDate).getTime()) / 86400000
-      : Infinity;
-    const horizon = Math.floor(
-      maxAgeDays * Math.min(1, Math.max(0.1, m.confidence)),
-    );
-    if (
-      ageDays > horizon &&
-      m.access_count <= minAccessCount &&
-      m.weight < 0.4
-    ) {
+    if (!shouldPrune(m)) continue;
+    if (opts?.dryRun) {
       removed.push(m.id);
-      if (!opts?.dryRun) {
-        await unlink(m.filePath).catch(() => {});
-        removeEmbedding(vaultPath, m.id).catch(() => {});
-        logEvent(vaultPath, {
-          ts: new Date().toISOString(),
-          memory_id: m.id,
-          event: 'pruned',
-        }).catch(() => {});
-      }
+      continue;
+    }
+
+    let pruned = false;
+    try {
+      pruned = await withMemoryLock(vaultPath, m.id, async () => {
+        const current = await findMemoryByIdUncached(vaultPath, m.id);
+        if (!current || !shouldPrune(current)) return false;
+        await unlink(current.filePath);
+        invalidateCache();
+        return true;
+      });
+    } catch {
+      // Another maintenance process can retry later.
+    }
+    if (pruned) {
+      removed.push(m.id);
+      removeEmbedding(vaultPath, m.id).catch(() => {});
+      logEvent(vaultPath, {
+        ts: now(),
+        memory_id: m.id,
+        event: 'pruned',
+      }).catch(() => {});
     }
   }
 
@@ -752,31 +930,50 @@ export async function applyFeedback(
   id: string,
   outcome: FeedbackOutcome,
 ): Promise<Memory | null> {
-  const m = await getMemory(id);
-  if (!m) return null;
+  const vaultPath = await getVaultPath();
+  const updated = await withMemoryLock(vaultPath, id, async () => {
+    const memory = await findMemoryByIdUncached(vaultPath, id);
+    if (!memory) return null;
+    const raw = await readFile(memory.filePath, 'utf-8');
+    const parsed = matter(raw);
 
-  const raw = await readFile(m.filePath, 'utf-8');
-  const parsed = matter(raw);
+    if (outcome === 'helpful') {
+      parsed.data.weight = Math.min(
+        1.0,
+        finiteNumber(parsed.data.weight, 0.5) + 0.05,
+      );
+    } else if (outcome === 'wrong') {
+      parsed.data.confidence = Math.max(
+        0,
+        finiteNumber(parsed.data.confidence, 1) - 0.2,
+      );
+      parsed.data.weight = Math.max(
+        0.1,
+        finiteNumber(parsed.data.weight, 0.5) - 0.1,
+      );
+    } else if (outcome === 'stale') {
+      parsed.data.confidence = Math.max(
+        0,
+        finiteNumber(parsed.data.confidence, 1) - 0.3,
+      );
+    }
 
-  if (outcome === 'helpful') {
-    parsed.data.weight = Math.min(1.0, finiteNumber(parsed.data.weight, 0.5) + 0.05);
-  } else if (outcome === 'wrong') {
-    parsed.data.confidence = Math.max(0, finiteNumber(parsed.data.confidence, 1) - 0.2);
-    parsed.data.weight = Math.max(0.1, finiteNumber(parsed.data.weight, 0.5) - 0.1);
-  } else if (outcome === 'stale') {
-    parsed.data.confidence = Math.max(0, finiteNumber(parsed.data.confidence, 1) - 0.3);
-  }
-
-  await writeMemoryFile(m.filePath, parsed.content, parsed.data);
-  invalidateCache();
-  getVaultPath().then((vp) =>
-    logEvent(vp, { ts: new Date().toISOString(), memory_id: id, event: 'feedback', outcome }),
-  ).catch(() => {});
-  return parseMemoryFile(
-    m.filePath,
-    matter.stringify(parsed.content, parsed.data),
-    id,
-  );
+    await writeMemoryFile(memory.filePath, parsed.content, parsed.data);
+    invalidateCache();
+    return parseMemoryFile(
+      memory.filePath,
+      matter.stringify(parsed.content, parsed.data),
+      id,
+    );
+  });
+  if (!updated) return null;
+  logEvent(vaultPath, {
+    ts: now(),
+    memory_id: id,
+    event: 'feedback',
+    outcome,
+  }).catch(() => {});
+  return updated;
 }
 
 const DECAY_RATE = 0.995; // per day; weight-0.5 hits prune floor (~0.4) in ~45 days of no access
@@ -797,46 +994,58 @@ export async function decayAllMemories(opts?: {
       continue;
     }
 
-    const lastDecayed = finiteDateMs(m.last_decayed) ?? finiteDateMs(m.created);
-    if (lastDecayed === null) {
-      if (!opts?.dryRun) {
-        try {
-          const raw = await readFile(m.filePath, 'utf-8');
-          const parsed = matter(raw);
-          parsed.data.last_decayed = new Date(nowMs).toISOString();
-          await writeMemoryFile(m.filePath, parsed.content, parsed.data);
-        } catch {
-          // Count malformed or unreadable memories as skipped below.
-        }
+    if (opts?.dryRun) {
+      const lastDecayed = finiteDateMs(m.last_decayed) ?? finiteDateMs(m.created);
+      if (
+        lastDecayed === null ||
+        (nowMs - lastDecayed) / 3600000 < MIN_DECAY_INTERVAL_HOURS
+      ) {
+        skipped++;
+      } else {
+        decayed++;
       }
-      skipped++;
-      continue;
-    }
-    const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
-    if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) {
-      skipped++;
       continue;
     }
 
-    const daysSinceDecay = hoursSinceDecay / 24;
-    const newWeight = Math.max(
-      0.1,
-      m.weight * Math.pow(DECAY_RATE, daysSinceDecay),
-    );
-
-    if (!opts?.dryRun) {
-      try {
-        const raw = await readFile(m.filePath, 'utf-8');
+    try {
+      const outcome = await withMemoryLock(vaultPath, m.id, async () => {
+        const current = await findMemoryByIdUncached(vaultPath, m.id);
+        if (!current) return 'skipped' as const;
+        const raw = await readFile(current.filePath, 'utf-8');
         const parsed = matter(raw);
+        const lastDecayed =
+          finiteDateMs(parsed.data.last_decayed) ??
+          finiteDateMs(parsed.data.created);
+
+        if (lastDecayed === null) {
+          parsed.data.last_decayed = new Date(nowMs).toISOString();
+          await writeMemoryFile(current.filePath, parsed.content, parsed.data);
+          invalidateCache();
+          return 'skipped' as const;
+        }
+
+        const hoursSinceDecay = (nowMs - lastDecayed) / 3600000;
+        if (hoursSinceDecay < MIN_DECAY_INTERVAL_HOURS) {
+          return 'skipped' as const;
+        }
+
+        const daysSinceDecay = hoursSinceDecay / 24;
+        const currentWeight = finiteNumber(parsed.data.weight, 0.5);
+        const newWeight = Math.max(
+          0.1,
+          currentWeight * Math.pow(DECAY_RATE, daysSinceDecay),
+        );
         parsed.data.weight = Math.round(newWeight * 10000) / 10000;
         parsed.data.last_decayed = new Date(nowMs).toISOString();
-        await writeMemoryFile(m.filePath, parsed.content, parsed.data);
-      } catch {
-        skipped++;
-        continue;
-      }
+        await writeMemoryFile(current.filePath, parsed.content, parsed.data);
+        invalidateCache();
+        return 'decayed' as const;
+      });
+      if (outcome === 'decayed') decayed++;
+      else skipped++;
+    } catch {
+      skipped++;
     }
-    decayed++;
   }
 
   if (!opts?.dryRun && decayed > 0) invalidateCache();
