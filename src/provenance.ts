@@ -18,6 +18,18 @@ function eventsPath(vaultPath: string): string {
   return join(vaultPath, '_provenance', 'events.jsonl');
 }
 
+function maintenanceEventsPath(vaultPath: string): string {
+  return join(vaultPath, '_provenance', 'maintenance.jsonl');
+}
+
+export interface MaintenanceEvent {
+  ts: string;
+  task: 'prune';
+  candidates: number;
+  removed: number;
+  conflicts: number;
+}
+
 export async function logEvent(vaultPath: string, event: ProvenanceEvent): Promise<void> {
   const path = eventsPath(vaultPath);
   await mkdir(dirname(path), { recursive: true });
@@ -44,6 +56,34 @@ export async function readEvents(
     }
     // Sort ascending by ts — file order is not guaranteed to be chronological
     // once the backfill has run (it writes synthetic events in scan order).
+    return events.sort((a, b) => a.ts.localeCompare(b.ts));
+  } catch {
+    return [];
+  }
+}
+
+export async function logMaintenanceEvent(
+  vaultPath: string,
+  event: MaintenanceEvent,
+): Promise<void> {
+  const path = maintenanceEventsPath(vaultPath);
+  await mkdir(dirname(path), { recursive: true });
+  await appendFile(path, `${JSON.stringify(event)}\n`, 'utf-8');
+}
+
+export async function readMaintenanceEvents(vaultPath: string): Promise<MaintenanceEvent[]> {
+  try {
+    const raw = await readFile(maintenanceEventsPath(vaultPath), 'utf-8');
+    const events: MaintenanceEvent[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const event = JSON.parse(line) as MaintenanceEvent;
+        if (event.task === 'prune' && typeof event.ts === 'string') events.push(event);
+      } catch {
+        // Skip malformed operational records while preserving valid history.
+      }
+    }
     return events.sort((a, b) => a.ts.localeCompare(b.ts));
   } catch {
     return [];

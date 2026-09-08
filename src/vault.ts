@@ -20,7 +20,12 @@ import {
   searchSimilar,
   lookupById,
 } from './embeddings.js';
-import { logEvent } from './provenance.js';
+import {
+  logEvent,
+  logMaintenanceEvent,
+  readMaintenanceEvents,
+  type MaintenanceEvent,
+} from './provenance.js';
 import { sameProject } from './project.js';
 
 export type MemoryType =
@@ -843,6 +848,65 @@ export async function searchMemories(
   return results;
 }
 
+export interface PruneEligibilityOptions {
+  maxAgeDays?: number;
+  minAccessCount?: number;
+  nowMs?: number;
+}
+
+function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
+  oldEnough: boolean;
+  lowWeight: boolean;
+  accessEligible: boolean;
+  protectedDecision: boolean;
+} {
+  const maxAgeDays = opts.maxAgeDays ?? 90;
+  const minAccessCount = opts.minAccessCount ?? 0;
+  const lastDateMs = finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created);
+  const ageDays = lastDateMs === null
+    ? Infinity
+    : ((opts.nowMs ?? Date.now()) - lastDateMs) / 86400000;
+  const horizon = Math.floor(
+    maxAgeDays * Math.min(1, Math.max(0.1, memory.confidence)),
+  );
+  return {
+    oldEnough: ageDays > horizon,
+    lowWeight: memory.weight < 0.4,
+    accessEligible: memory.access_count <= minAccessCount,
+    protectedDecision: memory.type === 'decision',
+  };
+}
+
+export function isPruneCandidate(
+  memory: Memory,
+  opts: PruneEligibilityOptions = {},
+): boolean {
+  const signals = pruneSignals(memory, opts);
+  return !signals.protectedDecision && signals.oldEnough && signals.lowWeight && signals.accessEligible;
+}
+
+export interface PruneMaintenanceStatus {
+  candidates: number;
+  oldLowWeightProtectedByAccess: number;
+  lastRun?: MaintenanceEvent;
+}
+
+export async function getPruneMaintenanceStatus(
+  opts: PruneEligibilityOptions = {},
+): Promise<PruneMaintenanceStatus> {
+  const vaultPath = await getVaultPath();
+  const [memories, runs] = await Promise.all([
+    readAllMemories(vaultPath),
+    readMaintenanceEvents(vaultPath),
+  ]);
+  const candidates = memories.filter((memory) => isPruneCandidate(memory, opts)).length;
+  const oldLowWeightProtectedByAccess = memories.filter((memory) => {
+    const signals = pruneSignals(memory, opts);
+    return !signals.protectedDecision && signals.oldEnough && signals.lowWeight && !signals.accessEligible;
+  }).length;
+  return { candidates, oldLowWeightProtectedByAccess, lastRun: runs.at(-1) };
+}
+
 export async function pruneMemories(opts?: {
   dryRun?: boolean;
   maxAgeDays?: number;
@@ -852,25 +916,11 @@ export async function pruneMemories(opts?: {
   const memories = await readAllMemories(vaultPath);
   const removed: string[] = [];
   const conflicts: Array<[string, string]> = [];
-  const maxAgeDays = opts?.maxAgeDays ?? 90;
-  const minAccessCount = opts?.minAccessCount ?? 0;
   const pruneStartedAt = Date.now();
-
-  const shouldPrune = (memory: Memory): boolean => {
-    if (memory.type === 'decision') return false;
-    const lastDateMs =
-      finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created);
-    const ageDays = lastDateMs === null
-      ? Infinity
-      : (pruneStartedAt - lastDateMs) / 86400000;
-    const horizon = Math.floor(
-      maxAgeDays * Math.min(1, Math.max(0.1, memory.confidence)),
-    );
-    return (
-      ageDays > horizon &&
-      memory.access_count <= minAccessCount &&
-      memory.weight < 0.4
-    );
+  const eligibility = {
+    maxAgeDays: opts?.maxAgeDays,
+    minAccessCount: opts?.minAccessCount,
+    nowMs: pruneStartedAt,
   };
 
   // Detect same id in both tiers
@@ -891,7 +941,7 @@ export async function pruneMemories(opts?: {
   // Age out unused, old, low-weight memories. Re-check under the lock because
   // a context injection may have touched the memory since the initial scan.
   for (const m of memories) {
-    if (!shouldPrune(m)) continue;
+    if (!isPruneCandidate(m, eligibility)) continue;
     if (opts?.dryRun) {
       removed.push(m.id);
       continue;
@@ -901,7 +951,7 @@ export async function pruneMemories(opts?: {
     try {
       pruned = await withMemoryLock(vaultPath, m.id, async () => {
         const current = await findMemoryByIdUncached(vaultPath, m.id);
-        if (!current || !shouldPrune(current)) return false;
+        if (!current || !isPruneCandidate(current, eligibility)) return false;
         await unlink(current.filePath);
         invalidateCache();
         return true;
@@ -921,6 +971,15 @@ export async function pruneMemories(opts?: {
   }
 
   if (!opts?.dryRun && removed.length > 0) invalidateCache();
+  if (!opts?.dryRun) {
+    await logMaintenanceEvent(vaultPath, {
+      ts: now(),
+      task: 'prune',
+      candidates: memories.filter((memory) => isPruneCandidate(memory, eligibility)).length,
+      removed: removed.length,
+      conflicts: conflicts.length,
+    }).catch(() => {});
+  }
   return { removed, conflicts };
 }
 
