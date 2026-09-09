@@ -1,0 +1,531 @@
+# Nexus Memory-System Upgrades
+
+Status: active; P0-B implemented locally and awaiting review
+Owner: Nexus maintainers
+Started: 2026-09-08
+Branch: `users/jon.tiritilli/nexus-memory-p1-upgrades`
+Base: `main` at `d6996d4` (memory-integrity PR #18 merged)
+
+This is the living plan for improving how Nexus captures, represents, repairs,
+retrieves, and explains durable memories. Update this document as decisions are
+made and in the same commits that change phase status or acceptance evidence.
+
+## Objective
+
+Make Nexus memory trustworthy over time:
+
+- new sessions should produce fewer duplicates and better updates;
+- existing memories should be repairable without destructive, opaque rewrites;
+- project, lifecycle, temporal, and sensitivity boundaries should be explicit;
+- retrieval should favor concise, active, well-supported memories;
+- every build and migration should be identifiable, testable, and reversible.
+
+## Current baseline
+
+P0 memory integrity merged in PR #18. It established:
+
+- side-effect-free inspection and search;
+- access tracking only for memories actually injected into context;
+- atomic Markdown replacement and cross-process mutation locks;
+- safe in-place reflection with identity and provenance preservation;
+- reflection validation and project/type-scoped batches;
+- active-project isolation for context and SessionStart episodes;
+- deterministic episode sorting before limits;
+- test isolation from live hooks, metrics, and vault state.
+
+The merged implementation passed 144 tests and a compiled disposable-vault
+smoke test. `~/.local/bin/nexus` currently points to this repository's `dist`
+directory, so rebuilding here affects subsequent local hook and MCP processes.
+
+### Known baseline gaps
+
+- Extraction uses one global cursor instead of per-transcript state.
+- Multiple Stop hooks can overlap extraction work.
+- Extraction has no durable retry/backoff or useful health status.
+- Extraction can create memories but cannot update or supersede them.
+- The current schema cannot explicitly represent lifecycle, evidence, temporal
+  validity, sensitivity, or injection policy.
+- Existing duplicates, empty memories, compound memories, type errors, project
+  aliases, and prose-only supersession require a controlled backfill.
+- Pruning is manual and has never produced a recorded prune event. Its current
+  `access_count == 0` rule permanently protects any memory injected even once,
+  so decay can work while stale memories remain forever.
+- Long memory bodies exceed the embedding model's useful input window.
+- MCP list/get responses omit metadata needed for auditing and bulk review.
+- Runtime CLI and MCP versions are hardcoded as `1.0.0`; builds are currently
+  distinguishable only by Git branch and commit.
+
+## Non-negotiable principles
+
+1. Markdown remains the source of truth. LanceDB is always rebuildable.
+2. Existing version-1 memories remain readable throughout the upgrade.
+3. No automatic migration writes occur at startup or during retrieval.
+4. Retroactive changes are proposed first, reviewed, and applied separately.
+5. Applying a migration requires a vault snapshot and a stable plan hash.
+6. Tests never read or write the live vault, Claude settings, hooks, or metrics.
+7. Sensitive memories are denied injection unless policy explicitly allows it.
+8. Reflection and extraction never change type, tier, or project implicitly.
+9. Every mutation preserves identity and emits sufficient provenance.
+10. Each deployed build reports a package version and source revision.
+
+## Program phases
+
+The upgrade is organized into four program phases. Milestones below are the
+implementation units within those phases.
+
+| Phase | Outcome | Included work | Status |
+|---|---|---|---|
+| P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | implemented; P0-B awaiting review/merge |
+| P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | not started |
+| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | not started |
+| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | not started |
+
+### P0: integrity and operational safety
+
+P0 ensures Nexus cannot corrupt, leak, or silently lose memory state before
+more sophisticated automation is introduced.
+
+#### P0-A: merged in PR #18
+
+- Side-effect-free inspection and search.
+- Access tracking only for memories actually injected.
+- Atomic Markdown writes and cross-process mutation locks.
+- Safe update, touch, feedback, delete, prune, and decay operations.
+- Reflection updates in place and preserves identity and provenance.
+- Reflection rejects invalid and cross-scope plans.
+- Context and episodes are isolated to global plus the active project.
+- Episode sorting occurs before result limiting.
+- Tests cannot mutate live hooks, metrics, or vault state.
+
+#### P0-B: implemented on the development branch
+
+- Per-transcript extraction state and conservative legacy-state migration are
+  implemented using versioned, atomic state writes.
+- Per-transcript leases, stale-lock recovery, and repeated-Stop debounce prevent
+  overlapping write sets while allowing separate transcripts to progress.
+- Durable failure state and bounded exponential retry/backoff retain the cursor
+  until parsing and all accepted memory/episode writes succeed.
+- `nexus status` now reports credential availability, extraction attempts,
+  success, backlog, retries, locks, and categorized last failure.
+- Stale-memory status now exposes current prune candidates, memories blocked by
+  the lifetime-access rule, and the last recorded prune run. Completed prune
+  runs are recorded even when they remove nothing.
+
+P0 does not introduce automatic hard deletion. It makes stale-memory state
+visible and safe to act on; lifecycle-aware archival and supersession arrive in
+P1, while reviewed bulk cleanup arrives in P2.
+
+### P1: prospective memory quality
+
+P1 improves every memory created or changed after rollout:
+
+- Add backward-compatible schema version 2.
+- Represent active, superseded, contested, and archived lifecycle states.
+- Add canonical project identity, summaries, temporal validity, evidence,
+  sensitivity, and injection policy.
+- Make extraction choose explicit create, update, supersede, or ignore actions.
+- Ground automatic changes in transcript/session evidence.
+- Replace lifetime `access_count == 0` prune eligibility with lifecycle state
+  and recent-use/relevance signals.
+- Report stale candidates without automatically deleting them.
+
+### P2: retroactive corpus improvement
+
+P2 derives improvements from what Nexus has already stored:
+
+- Detect exact and semantic duplicates.
+- Remove or archive empty and malformed memories through reviewed actions.
+- Normalize project aliases, types, tiers, and tags.
+- Split compound memories into atomic facts while preserving ancestry.
+- Convert prose-only supersession into structured lifecycle relationships.
+- Generate summaries and sensitivity/injection-policy proposals.
+- Apply only approved actions using snapshots, a journal, resume, and rollback.
+- Rebuild affected vectors and verify retrieval against historical episodes.
+
+### P3: retrieval quality and production readiness
+
+P3 makes the upgraded corpus explainable and deployable:
+
+- Preserve semantic coverage for long memories.
+- Enforce lifecycle, project, temporal, and sensitivity filters everywhere.
+- Add MCP pagination and complete audit metadata.
+- Record retrieval source, rank, score components, and extraction outcomes.
+- Establish regression fixtures and latency/context-size budgets.
+- Introduce shared runtime version/build identity.
+- Rehearse migration, ship `1.1.0` release candidates, observe, and roll back if
+  acceptance criteria fail.
+
+## Milestone map
+
+| Milestone | Program phase | Scope | Status |
+|---|---|---|---|
+| 0 | P0-B | Extraction reliability gate | implemented; awaiting review/merge |
+| 1 | P1 | Versioned memory schema and compatibility | not started |
+| 2 | P1 | Lifecycle-aware extraction and mutation | not started |
+| 3 | P2 | Proposal-first retroactive audit and migration | not started |
+| 4 | P3 | Retrieval, MCP, and observability improvements | not started |
+| 5 | P3 | Release, migration rehearsal, and rollout | not started |
+
+Milestone 0 was classified as P0 during the audit. It is intentionally the
+first work on the P1 development branch because reliable extraction is a
+prerequisite for introducing richer schema and lifecycle actions.
+
+## Milestone 0 [P0-B]: extraction reliability gate
+
+### State model
+
+- Replace `~/.nexus/extract-state.json`'s single cursor with versioned,
+  per-transcript state.
+- Key transcript state by a stable transcript/session identifier, not basename
+  alone.
+- Track at least `last_uuid`, `last_attempt_at`, `last_success_at`,
+  `consecutive_failures`, and `next_retry_at`.
+- Write state atomically and preserve unknown future fields.
+- Migrate the legacy cursor conservatively without replaying every transcript.
+
+### Concurrency and scheduling
+
+- Acquire a per-transcript extraction lock before reading state or a transcript.
+- Treat an already-held lock as a successful no-op for Stop-hook callers.
+- Recover stale locks without allowing two owners to mutate state concurrently.
+- Debounce repeated Stop events for the same transcript.
+- Advance the cursor only after the extraction result has been parsed and all
+  accepted writes have completed.
+- Bound retries with exponential backoff and jitter.
+
+### Health and authentication
+
+- Add extraction health to `nexus status` with last success, last error,
+  backlog, active locks, retry time, and credential availability.
+- Differentiate missing credentials, authorization failure, rate limiting,
+  transient API failure, malformed model output, and local I/O failure.
+- Keep Stop hooks non-blocking and fail-open for the host application.
+- Avoid logging transcript content, credentials, or raw sensitive prompts.
+
+### Gate acceptance
+
+- Parallel extraction attempts for one transcript produce one write set.
+- Separate transcripts progress independently.
+- Failure never advances a transcript cursor.
+- A successful retry advances exactly once.
+- Legacy state migration is covered by tests.
+- Health output explains a disabled or unhealthy extractor without log digging.
+
+### Implementation evidence (2026-09-08)
+
+- 164 automated tests pass, including overlapping Stop events, independent
+  transcripts, legacy cursor migration, corrupt-state fail-closed behavior,
+  stale-lock recovery, debounce, backoff, partial-write retry, raw-response
+  redaction, health reporting, and prune-run visibility.
+- TypeScript source and migration type-checks pass.
+- A disposable compiled build completed a successful extraction, suppressed an
+  immediate duplicate Stop through debounce, and reported the expected healthy
+  state without changing the repository's live `dist` build.
+- The package/runtime version remains `1.0.0`; shared version plus source
+  revision identity remains explicitly scheduled for P3.
+
+## Milestone 1 [P1]: versioned memory schema
+
+Introduce schema version 2 using optional frontmatter fields with conservative
+defaults for existing files.
+
+| Field | Purpose | Default for existing memories |
+|---|---|---|
+| `schema_version` | Enables compatible parsing and migrations | `1` |
+| `canonical_project_id` | Stable normalized project scope | normalized `project` |
+| `summary` | Concise retrieval and embedding representation | first meaningful line |
+| `status` | `active`, `superseded`, `contested`, or `archived` | `active` |
+| `supersedes` | IDs replaced by this memory | `[]` |
+| `observed_at` | When the fact or preference was observed | `created` |
+| `valid_from` | Earliest known validity | absent |
+| `expires_at` | Known review/expiry boundary | absent |
+| `evidence_refs` | Episode, transcript, or source references | `[]` |
+| `sensitivity` | `normal`, `personal`, `confidential`, or `restricted` | `normal` |
+| `injection_policy` | `automatic`, `on_request`, or `never` | `automatic` |
+
+### Schema behavior
+
+- Parsers expose resolved defaults without rewriting old files.
+- New writes use schema version 2 after compatibility tests pass.
+- `status != active` is excluded from ordinary context retrieval.
+- `on_request` and `never` memories are excluded from automatic hooks.
+- Decisions remain decay-exempt, but can still be explicitly superseded.
+- Stale eligibility uses lifecycle state, last access time, decayed relevance,
+  confidence, and evidence—not lifetime access count as a permanent veto.
+- Automatic maintenance may mark or propose archival, but cannot hard-delete.
+- Type, tier, and canonical project changes use a dedicated move operation,
+  never a generic content patch.
+- Supersession updates both the successor and predecessor under locks and emits
+  provenance events.
+
+### Gate acceptance
+
+- Version-1 and version-2 files can coexist in one vault.
+- Round trips preserve unknown frontmatter fields.
+- Default retrieval behavior is unchanged for ordinary version-1 memories.
+- Lifecycle and injection-policy filters are enforced in keyword, semantic,
+  high-weight, CLI, MCP, and hook paths.
+- Schema fixtures cover every status, sensitivity, and policy combination.
+
+## Milestone 2 [P1]: lifecycle-aware extraction
+
+Expand extraction output from create-only candidates to explicit actions:
+
+```json
+{
+  "actions": [
+    { "action": "create", "memory": {} },
+    { "action": "update", "id": "...", "patch": {} },
+    { "action": "supersede", "id": "...", "replacement": {} },
+    { "action": "ignore", "reason": "..." }
+  ]
+}
+```
+
+The exact schema will be finalized in code and tests before prompt changes.
+
+### Candidate selection
+
+- Retrieve existing candidates from the active project plus global scope.
+- Combine keyword and semantic candidates instead of showing an arbitrary first
+  page of memories.
+- Include IDs, type, scope, summary, lifecycle state, timestamps, confidence,
+  and evidence in the model input.
+- Detect duplicate and contradictory actions within the same extraction batch.
+- Require grounding in transcript turns and attach evidence references.
+
+### Action rules
+
+- Prefer `update` for clearer or additive knowledge with the same meaning.
+- Prefer `supersede` when a newer fact invalidates an earlier one.
+- Use `create` only when no compatible memory exists.
+- Never delete directly from automatic extraction.
+- Never change sensitivity or injection policy to a less restrictive value
+  automatically.
+- Reject cross-project targets and invalid IDs mechanically.
+
+### Gate acceptance
+
+- Repeated processing of the same turns is idempotent.
+- Explicit corrections supersede or update instead of duplicating.
+- Same-batch duplicates collapse before writing.
+- Invalid model actions cause no partial mutations.
+- Provenance connects actions to transcript/session evidence.
+
+## Milestone 3 [P2]: retroactive audit and migration
+
+Build a two-stage workflow: analyze into a durable plan, then apply an approved
+plan. Analysis must never mutate the vault.
+
+### Audit findings
+
+The analyzer should propose, with confidence and reasons:
+
+- exact duplicate IDs or content;
+- semantic duplicates and near-duplicates;
+- empty or malformed memories;
+- incorrect type or tier assignments;
+- project aliases and path-shaped project names;
+- tag normalization and singleton-tag cleanup;
+- prose-only supersession that should become structured lifecycle data;
+- memories whose lifetime access count currently masks clear staleness;
+- compound memories that should split into atomic memories;
+- missing summaries and truncated embedding coverage;
+- sensitive content requiring restricted injection policy.
+
+### Plan artifact
+
+Each proposed action contains:
+
+- a stable action ID;
+- action type and affected memory IDs;
+- before and proposed after state;
+- confidence, evidence, and explanation;
+- dependencies on other actions;
+- risk level and whether human review is mandatory.
+
+The complete artifact records schema version, vault fingerprint, generation
+time, tool/build version, and a deterministic plan hash.
+
+### Apply and rollback
+
+- Require an explicit plan file and matching vault fingerprint.
+- Support selecting or rejecting individual actions before apply.
+- Snapshot affected Markdown and provenance files before mutation.
+- Apply actions in dependency order with a journal and resumable checkpoints.
+- Abort before mutation if validation fails.
+- Rebuild affected embeddings after successful application.
+- Emit an apply report and support rollback from the snapshot.
+- Make reapplying a completed plan a safe no-op.
+
+### Gate acceptance
+
+- Dry-run against a copied real vault produces zero source-vault changes.
+- Exact duplicates and empty memories are found deterministically.
+- LLM-assisted proposals remain review-only.
+- An induced mid-apply failure can resume or roll back without data loss.
+- A second application is idempotent.
+
+## Milestone 4 [P3]: retrieval, MCP, and observability
+
+### Retrieval representation
+
+- Embed the concise summary plus structured identity fields.
+- For long memories, add deterministic chunks or a multi-vector strategy so
+  tail content remains discoverable.
+- Keep chunk vectors rebuildable and mapped to one canonical memory ID.
+- Retrieve active memories only and enforce injection policy before ranking.
+- Prefer active-project memories without allowing unrelated project leakage.
+- Evaluate keyword, semantic, and high-weight contributions separately.
+
+### MCP and CLI
+
+- Return full metadata from `get_memory` without recording access.
+- Add cursor-based pagination to `list_memories` and episode listing.
+- Include lifecycle, scope, confidence, access, sensitivity, and provenance
+  summaries in audit-oriented responses.
+- Add explicit audit/plan/apply commands without overloading `reflect`.
+- Show stale-candidate counts, last prune/audit run, and the reason each memory
+  is retained or proposed for archival.
+- Keep mutation tools narrow and mechanically validated.
+
+### Metrics
+
+- Record canonical project, retrieval source, rank, and score components.
+- Do not store raw prompts by default; use a non-reversible query fingerprint
+  when correlation is required.
+- Track extraction attempts, outcomes, backlog, retries, action types, and
+  duplicate avoidance.
+- Add retrieval evaluation fixtures derived from historical episodes.
+- Establish latency and context-size budgets before rollout.
+
+### Gate acceptance
+
+- Long-memory tail facts are retrievable in integration tests.
+- Automatic injection never returns restricted or unrelated-project memories.
+- MCP list pagination is stable across repeated reads.
+- Metrics can explain why an injected memory was selected.
+- Retrieval latency stays within the agreed hook budget.
+
+## Milestone 5 [P3]: versioning and rollout
+
+### Build identity
+
+- Use `package.json` as the release-version source.
+- Expose the same version through CLI, MCP server metadata, and status output.
+- Add a build revision sourced from Git or CI without modifying tracked files.
+- Make `nexus --version` report both values, for example
+  `1.1.0-rc.1+g<sha>`.
+- Tag release candidates and releases (`v1.1.0-rc.1`, then `v1.1.0`).
+
+The proposed P1 release line is `1.1.0` because schema, extraction, and retrieval
+behavior are expanding rather than receiving a patch-only fix.
+
+### Rollout sequence
+
+1. Build into an isolated worktree/output path; do not overwrite live `dist`.
+2. Run unit, integration, type, and formatting checks.
+3. Smoke-test a disposable vault containing both schema versions.
+4. Export and copy the real vault for migration rehearsal.
+5. Run audit and dry-run against the copy.
+6. Review proposals, apply to the copy, rebuild its index, and evaluate recall.
+7. Tag and install a release candidate.
+8. Observe extraction health, hook latency, and retrieval quality.
+9. Promote to `1.1.0` only after the observation window passes.
+
+### Rollback
+
+- Retain the previous build and executable target.
+- Retain the pre-migration vault snapshot and plan/apply journal.
+- Restore the previous executable and snapshot independently.
+- Never require the new LanceDB layout to read the Markdown backup.
+
+## Testing strategy
+
+Every milestone adds tests before or with implementation.
+
+| Layer | Required coverage |
+|---|---|
+| Unit | schema defaults, action validation, locks, backoff, plan validation |
+| Integration | concurrent extraction, mixed-schema vault, migration failure recovery |
+| CLI | status health, version output, audit/dry-run/apply contracts |
+| MCP | pagination, complete metadata, lifecycle and sensitivity filters |
+| Retrieval | project isolation, long-memory recall, lifecycle filtering |
+| Manual | copied-vault rehearsal and release-candidate observation |
+
+Required checks at each milestone boundary:
+
+1. `pnpm type-check`
+2. `pnpm test`
+3. `pnpm build` in an isolated output/worktree
+4. `git diff --check`
+5. Disposable-vault smoke test
+
+Tests that create temporary vaults must wait for background embedding work or
+inject a deterministic embedding stub before deleting their directories. This
+prevents LanceDB cleanup warnings and catches real asynchronous write leaks.
+
+## Proposed implementation order
+
+Keep commits independently reviewable in this order:
+
+1. Extraction state schema, lock, and legacy-state migration.
+2. Extraction health/status and failure taxonomy.
+3. Shared build/version identity.
+4. Version-2 parser types and backward-compatible defaults.
+5. Lifecycle and injection-policy filtering.
+6. Atomic supersede/move operations and provenance.
+7. Extraction action schema and candidate retrieval.
+8. Audit plan schema and deterministic analyzers.
+9. LLM-assisted proposal generation.
+10. Apply journal, snapshot, resume, and rollback.
+11. Long-memory embedding representation.
+12. MCP pagination, rich metadata, and expanded metrics.
+13. Copied-vault rehearsal and release-candidate rollout.
+
+## Phase exit gates
+
+| Phase | Exit gate |
+|---|---|
+| P0 | Extraction concurrency, state migration, retry, and health tests pass; no cursor advances on failure |
+| P1 | Mixed schema versions work; lifecycle/sensitivity filters cover every retrieval path; extraction actions are idempotent |
+| P2 | Copied-vault audit is review-only; apply is snapshot-backed, resumable, reversible, and idempotent |
+| P3 | Long-memory recall, MCP metadata, metrics, build identity, release rehearsal, and rollback checks pass |
+
+Starting a later phase requires the prior phase's automated gate to pass. Work
+may be designed in parallel, but it must not be enabled in the live system out
+of order.
+
+## Out of scope for the P0-P3 program
+
+- Fully autonomous destructive cleanup of the live vault.
+- Multi-user or cloud synchronization.
+- Replacing Markdown as the source of truth.
+- Changing the embedding model solely for benchmark gains.
+- A visualizer redesign unrelated to audit/review needs.
+- Automatically relaxing sensitivity or injection restrictions.
+
+## Program definition of done
+
+The memory-system upgrade is complete when:
+
+- extraction is concurrency-safe, observable, and resumable;
+- new memories use schema version 2 while old memories remain readable;
+- automatic extraction can safely create, update, and supersede;
+- retroactive cleanup is proposal-first, reviewable, reversible, and rehearsed;
+- retrieval respects lifecycle, project, temporal, and sensitivity boundaries;
+- long memories retain semantic coverage;
+- MCP and metrics explain what was retrieved and why;
+- CLI and MCP report a distinct `1.1.0` build identity;
+- the full automated suite and copied-vault rehearsal pass;
+- release and rollback procedures are documented and exercised.
+
+## Decision log
+
+| Date | Decision | Rationale |
+|---|---|---|
+| 2026-09-08 | Branch P1 from merged P0 on `main` | Avoid a stacked branch after PR #18 merged |
+| 2026-09-08 | Treat extraction reliability as milestone 0 | It is residual P0 and gates schema-aware automation |
+| 2026-09-08 | Organize the program as P0 through P3 | Separate integrity, prospective quality, retroactive repair, and production readiness |
+| 2026-09-08 | Use proposal-first retroactive migration | Existing memories must not be rewritten opaquely |
+| 2026-09-08 | Recommend the `1.1.0` release line | P1 expands schema and runtime behavior |

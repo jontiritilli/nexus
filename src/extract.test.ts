@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, readFile } from 'fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -187,6 +187,245 @@ describe('extract deduplication', () => {
   });
 });
 
+describe('extract reliability (P0-B)', () => {
+  let tempDir: string;
+  let transcriptPath: string;
+  let paths: {
+    statePath: string;
+    logPath: string;
+    metricsPath: string;
+    locksDir: string;
+  };
+
+  const response = (payload: unknown) => ({
+    text: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0 },
+    stopReason: 'end_turn',
+  });
+
+  const memoryPayload = {
+    content: 'A durable preference',
+    type: 'preference' as const,
+    title: 'durable-preference',
+    confidence: 0.8,
+    tags: ['test'],
+  };
+
+  function runtime(overrides: Record<string, unknown> = {}) {
+    return {
+      getVaultPath: vi.fn(async () => join(tempDir, 'vault')),
+      listMemories: vi.fn(async () => []),
+      callClaude: vi.fn(async () => response({ memories: [], episode: null })),
+      lastLLMFailure: vi.fn(() => null),
+      findBatchDuplicates: vi.fn(async (_vault, memories: unknown[]) => memories.map(() => null)),
+      saveMemory: vi.fn(async () => ({ id: 'saved-memory' } as any)),
+      saveEpisode: vi.fn(async () => ({ id: 'saved-episode' } as any)),
+      now: () => new Date('2026-09-08T12:00:00.000Z'),
+      random: () => 0.5,
+      ...overrides,
+    } as any;
+  }
+
+  async function writeTranscript(records = [
+    { type: 'user', uuid: 'uuid-1', message: { content: 'first turn' } },
+    { type: 'assistant', uuid: 'uuid-2', message: { content: 'second turn' } },
+  ]) {
+    await writeFile(transcriptPath, records.map((record) => JSON.stringify(record)).join('\n'), 'utf-8');
+  }
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'nexus-extract-integration-test-'));
+    transcriptPath = join(tempDir, 'transcript.jsonl');
+    paths = {
+      statePath: join(tempDir, 'extract-state.json'),
+      logPath: join(tempDir, 'extract.log'),
+      metricsPath: join(tempDir, 'extract-metrics.jsonl'),
+      locksDir: join(tempDir, 'extract-locks'),
+    };
+    await writeTranscript();
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('advances the cursor only after accepted writes complete', async () => {
+    const { extract } = await import('./extract.js');
+    const { loadExtractState, transcriptKey } = await import('./extract-state.js');
+    let announceSave!: () => void;
+    let finishSave!: () => void;
+    const saveStarted = new Promise<void>((resolve) => { announceSave = resolve; });
+    const saveMayFinish = new Promise<void>((resolve) => { finishSave = resolve; });
+    const deps = runtime({
+      callClaude: vi.fn(async () => response({ memories: [memoryPayload], episode: null })),
+      saveMemory: vi.fn(async () => {
+        announceSave();
+        await saveMayFinish;
+        return { id: 'saved-memory' } as any;
+      }),
+    });
+
+    const pending = extract({ transcriptPath, sessionId: 'session', paths, deps });
+    await saveStarted;
+    const during = await loadExtractState(paths);
+    expect(during.transcripts[transcriptKey(transcriptPath)].last_uuid).toBeUndefined();
+
+    finishSave();
+    await expect(pending).resolves.toMatchObject({ status: 'success', saved: 1 });
+    const after = await loadExtractState(paths);
+    expect(after.transcripts[transcriptKey(transcriptPath)].last_uuid).toBe('uuid-2');
+  });
+
+  it('retains the cursor on a partial write and retries successfully once backoff expires', async () => {
+    const { extract } = await import('./extract.js');
+    const { loadExtractState, transcriptKey } = await import('./extract-state.js');
+    const callClaude = vi.fn(async () => response({ memories: [memoryPayload], episode: null }));
+    const failingDeps = runtime({
+      callClaude,
+      saveMemory: vi.fn(async () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); }),
+    });
+
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps: failingDeps })).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'memory-write',
+    });
+    const failed = await loadExtractState(paths);
+    expect(failed.transcripts[transcriptKey(transcriptPath)].last_uuid).toBeUndefined();
+
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps: failingDeps })).resolves.toMatchObject({
+      status: 'skipped',
+      reason: 'backoff',
+    });
+    expect(callClaude).toHaveBeenCalledTimes(1);
+
+    const retryDeps = runtime({
+      now: () => new Date('2026-09-08T12:01:01.000Z'),
+      callClaude,
+    });
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps: retryDeps })).resolves.toMatchObject({
+      status: 'success',
+      saved: 1,
+    });
+    const recovered = await loadExtractState(paths);
+    expect(recovered.transcripts[transcriptKey(transcriptPath)]).toMatchObject({
+      last_uuid: 'uuid-2',
+      consecutive_failures: 0,
+    });
+    expect(callClaude).toHaveBeenCalledTimes(2);
+  });
+
+  it('turns an overlapping Stop event into a successful no-op', async () => {
+    const { extract } = await import('./extract.js');
+    let announceCall!: () => void;
+    let finishCall!: () => void;
+    const callStarted = new Promise<void>((resolve) => { announceCall = resolve; });
+    const callMayFinish = new Promise<void>((resolve) => { finishCall = resolve; });
+    const deps = runtime({
+      callClaude: vi.fn(async () => {
+        announceCall();
+        await callMayFinish;
+        return response({ memories: [], episode: null });
+      }),
+    });
+
+    const first = extract({ transcriptPath, paths, deps });
+    await callStarted;
+    await expect(extract({ transcriptPath, paths, deps })).resolves.toMatchObject({
+      status: 'skipped',
+      reason: 'locked',
+    });
+    finishCall();
+    await expect(first).resolves.toMatchObject({ status: 'success' });
+    expect(deps.callClaude).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets separate transcripts progress independently', async () => {
+    const { extract } = await import('./extract.js');
+    const secondTranscript = join(tempDir, 'transcript-2.jsonl');
+    await writeFile(secondTranscript, JSON.stringify({
+      type: 'user', uuid: 'other-1', message: { content: 'independent' },
+    }), 'utf-8');
+    const deps = runtime();
+
+    const outcomes = await Promise.all([
+      extract({ transcriptPath, paths, deps }),
+      extract({ transcriptPath: secondTranscript, paths, deps }),
+    ]);
+    expect(outcomes.map((item) => item.status)).toEqual(['success', 'success']);
+    expect(deps.callClaude).toHaveBeenCalledTimes(2);
+  });
+
+  it('migrates a legacy cursor only when it belongs to the transcript', async () => {
+    const { extract } = await import('./extract.js');
+    const { loadExtractState, transcriptKey } = await import('./extract-state.js');
+    await writeFile(paths.statePath, JSON.stringify({ lastUuid: 'uuid-1' }), 'utf-8');
+    const callClaude = vi.fn(async ({ prompt }: { prompt: string }) => {
+      expect(prompt).not.toContain('first turn');
+      expect(prompt).toContain('second turn');
+      return response({ memories: [], episode: null });
+    });
+
+    await expect(extract({ transcriptPath, sessionId: 'legacy-session', paths, deps: runtime({ callClaude }) })).resolves.toMatchObject({
+      status: 'success',
+    });
+    const state = await loadExtractState(paths);
+    const key = transcriptKey(transcriptPath);
+    expect(state.legacy?.claimed_by).toBe(key);
+    expect(state.transcripts[key].last_uuid).toBe('uuid-2');
+  });
+
+  it('records malformed model output without logging the raw response or advancing', async () => {
+    const { extract } = await import('./extract.js');
+    const { loadExtractState, transcriptKey } = await import('./extract-state.js');
+    const sensitiveRaw = 'not json sk-ant-api03-this-should-never-be-logged';
+
+    await expect(extract({
+      transcriptPath,
+      paths,
+      deps: runtime({ callClaude: vi.fn(async () => response(sensitiveRaw)) }),
+    })).resolves.toMatchObject({ status: 'failed', reason: 'parse' });
+
+    const state = await loadExtractState(paths);
+    expect(state.transcripts[transcriptKey(transcriptPath)].last_uuid).toBeUndefined();
+    const log = await readFile(paths.logPath, 'utf-8');
+    expect(log).not.toContain(sensitiveRaw);
+    expect(log).not.toContain('sk-ant-api03-this-should-never-be-logged');
+  });
+
+  it('contains unexpected failures so a Stop hook never rejects', async () => {
+    const { extract } = await import('./extract.js');
+    const { loadExtractState, transcriptKey } = await import('./extract-state.js');
+    const result = await extract({
+      transcriptPath,
+      paths,
+      deps: runtime({ callClaude: vi.fn(async () => { throw new Error('unexpected SDK failure'); }) }),
+    });
+    expect(result).toMatchObject({ status: 'failed', reason: 'state-io' });
+    expect((await loadExtractState(paths)).transcripts[transcriptKey(transcriptPath)]).toMatchObject({
+      consecutive_failures: 1,
+      last_error: { kind: 'state-io' },
+    });
+  });
+
+  it('reports credential availability alongside extraction state health', async () => {
+    const { getExtractionHealth } = await import('./extract.js');
+    const health = await getExtractionHealth({
+      paths,
+      resolveAuth: vi.fn(async () => ({
+        kind: 'authToken' as const,
+        value: 'secret-value',
+        source: 'stored token' as const,
+      })),
+    });
+    expect(health).toMatchObject({
+      stateVersion: 2,
+      credentialsAvailable: true,
+      credentialSource: 'stored token',
+    });
+    expect(JSON.stringify(health)).not.toContain('secret-value');
+  });
+});
+
 // T2.6: Usage logging writes a structured record with required fields + rolling cap
 describe('logUsage / extract-metrics.jsonl (T2.6)', () => {
   let tempDir: string;
@@ -202,17 +441,15 @@ describe('logUsage / extract-metrics.jsonl (T2.6)', () => {
   });
 
   it('writes required fields to extract-metrics.jsonl', async () => {
-    // logUsage is private in extract.ts; test via the exported constants and the
-    // shape of what extract() would write — we verify the metrics path and format
-    // by inspecting the source rather than running an integration path that needs
-    // a real Anthropic API key.
-    const { readFile } = await import('fs/promises');
-    const src = await readFile(new URL('./extract.ts', import.meta.url).pathname, 'utf-8');
-    expect(src).toContain('inputTokens');
-    expect(src).toContain('outputTokens');
-    expect(src).toContain('cacheReadTokens');
-    expect(src).toContain('model');
-    expect(src).toContain('extract-metrics.jsonl');
-    expect(src).toContain('EXTRACT_METRICS_CAP');
+    const { logUsage } = await import('./extract.js');
+    const record = {
+      model: 'test-model',
+      inputTokens: 12,
+      outputTokens: 4,
+      cacheReadTokens: 8,
+      ts: '2026-09-08T12:00:00.000Z',
+    };
+    await logUsage(record, metricsPath);
+    expect(JSON.parse((await readFile(metricsPath, 'utf-8')).trim())).toEqual(record);
   });
 });

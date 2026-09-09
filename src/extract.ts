@@ -1,6 +1,5 @@
 import { readFile, appendFile, writeFile, mkdir } from 'fs/promises';
-import { join } from 'path';
-import { homedir } from 'os';
+import { dirname } from 'path';
 import {
   saveMemory,
   getVaultPath,
@@ -11,10 +10,22 @@ import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
 import { deriveProjectFromCwd } from './project.js';
+import { resolveAuth, redactTokens } from './auth.js';
+import {
+  acquireTranscriptLease,
+  beginExtractionAttempt,
+  claimLegacyCursor,
+  extractionGate,
+  getExtractionStateHealth,
+  getTranscriptExtractState,
+  recordExtractionFailure,
+  recordExtractionSuccess,
+  resolveExtractPaths,
+  transcriptKey,
+  type ExtractPaths,
+  type ExtractionFailureKind,
+} from './extract-state.js';
 
-const LOG_PATH = join(homedir(), '.nexus', 'extract.log');
-const METRICS_PATH = join(homedir(), '.nexus', 'extract-metrics.jsonl');
-const STATE_PATH = join(homedir(), '.nexus', 'extract-state.json');
 export const SIMILARITY_THRESHOLD = 0.9;
 const EXTRACT_METRICS_CAP = 1000;
 
@@ -62,78 +73,64 @@ interface TranscriptMessage {
   uuid?: string;
 }
 
-interface ExtractState {
-  lastUuid?: string;
-}
-
-async function log(msg: string): Promise<void> {
+async function log(msg: string, logPath = resolveExtractPaths().logPath): Promise<void> {
   try {
-    await mkdir(join(homedir(), '.nexus'), { recursive: true });
+    await mkdir(dirname(logPath), { recursive: true });
     const ts = new Date().toISOString();
-    await appendFile(LOG_PATH, `[${ts}] ${msg}\n`, 'utf-8');
+    await appendFile(logPath, `[${ts}] ${redactTokens(msg)}\n`, 'utf-8');
   } catch {
     // non-fatal
   }
 }
 
-async function loadState(): Promise<ExtractState> {
-  try {
-    const raw = await readFile(STATE_PATH, 'utf-8');
-    return JSON.parse(raw) as ExtractState;
-  } catch {
-    return {};
-  }
-}
-
-async function saveState(state: ExtractState): Promise<void> {
-  try {
-    await mkdir(join(homedir(), '.nexus'), { recursive: true });
-    await writeFile(STATE_PATH, JSON.stringify(state, null, 2), 'utf-8');
-  } catch {
-    // non-fatal
-  }
-}
-
-async function logUsage(record: {
+export async function logUsage(record: {
   model: string;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   ts: string;
-}): Promise<void> {
+}, metricsPath = resolveExtractPaths().metricsPath): Promise<void> {
   try {
-    await mkdir(join(homedir(), '.nexus'), { recursive: true });
+    await mkdir(dirname(metricsPath), { recursive: true });
     let lines: string[] = [];
     try {
-      const raw = await readFile(METRICS_PATH, 'utf-8');
+      const raw = await readFile(metricsPath, 'utf-8');
       lines = raw.trim().split('\n').filter(Boolean);
     } catch {
       // file doesn't exist yet
     }
     lines.push(JSON.stringify(record));
     if (lines.length > EXTRACT_METRICS_CAP) lines = lines.slice(lines.length - EXTRACT_METRICS_CAP);
-    await writeFile(METRICS_PATH, lines.join('\n') + '\n', 'utf-8');
+    await writeFile(metricsPath, lines.join('\n') + '\n', 'utf-8');
   } catch {
     // non-fatal
   }
 }
 
-function readTranscriptTurns(
+export function readTranscriptTurns(
   lines: string[],
   sinceUuid?: string,
-): { turns: Array<{ role: 'user' | 'assistant'; text: string }>; lastUuid: string | undefined } {
+): {
+  turns: Array<{ role: 'user' | 'assistant'; text: string }>;
+  lastUuid: string | undefined;
+  cursorFound: boolean;
+} {
   const records = lines
     .map((l) => { try { return JSON.parse(l) as TranscriptMessage; } catch { return null; } })
     .filter((r): r is TranscriptMessage => r !== null && (r.type === 'user' || r.type === 'assistant'));
 
   let startIdx = 0;
+  let cursorFound = !sinceUuid;
   if (sinceUuid) {
     const idx = records.findIndex((r) => r.uuid === sinceUuid);
-    if (idx !== -1) startIdx = idx + 1;
+    if (idx !== -1) {
+      startIdx = idx + 1;
+      cursorFound = true;
+    }
   }
 
   const fresh = records.slice(startIdx);
-  if (fresh.length === 0) return { turns: [], lastUuid: sinceUuid };
+  if (fresh.length === 0) return { turns: [], lastUuid: sinceUuid, cursorFound };
 
   const turns = fresh.map((r) => {
     let text = '';
@@ -149,7 +146,7 @@ function readTranscriptTurns(
   }).filter((t) => t.text.length > 0);
 
   const lastUuid = fresh[fresh.length - 1]?.uuid;
-  return { turns, lastUuid };
+  return { turns, lastUuid, cursorFound };
 }
 
 // Static block — eligible for prompt caching once it grows past the minimum prefix.
@@ -255,133 +252,373 @@ export async function findBatchDuplicates(
   return Promise.all(memories.map((memory) => check(vaultPath, memory, threshold)));
 }
 
+export interface ExtractOutcome {
+  status: 'success' | 'skipped' | 'failed';
+  reason?:
+    | 'no-content'
+    | 'locked'
+    | 'debounce'
+    | 'backoff'
+    | ExtractionFailureKind;
+  saved: number;
+  skipped: number;
+  transcriptKey: string;
+}
+
+export interface ExtractDependencies {
+  callClaude: typeof callClaude;
+  lastLLMFailure: typeof lastLLMFailure;
+  getVaultPath: typeof getVaultPath;
+  listMemories: typeof listMemories;
+  saveMemory: typeof saveMemory;
+  saveEpisode: typeof saveEpisode;
+  findBatchDuplicates: typeof findBatchDuplicates;
+  now: () => Date;
+  random: () => number;
+}
+
+const DEFAULT_EXTRACT_DEPENDENCIES: ExtractDependencies = {
+  callClaude,
+  lastLLMFailure,
+  getVaultPath,
+  listMemories,
+  saveMemory,
+  saveEpisode,
+  findBatchDuplicates,
+  now: () => new Date(),
+  random: Math.random,
+};
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException).code ?? 'I/O error';
+}
+
+async function recordFailureSafely(
+  key: string,
+  sessionId: string | undefined,
+  kind: ExtractionFailureKind,
+  message: string,
+  paths: ExtractPaths,
+  deps: ExtractDependencies,
+  status?: number,
+): Promise<void> {
+  try {
+    await recordExtractionFailure(
+      key,
+      sessionId,
+      { kind, message: redactTokens(message), status },
+      paths,
+      deps.now(),
+      deps.random,
+    );
+  } catch (stateError) {
+    await log(
+      `Could not persist extraction failure (${errorCode(stateError)}).`,
+      paths.logPath,
+    );
+  }
+}
+
 export async function extract(opts: {
   transcriptPath: string;
   sessionId?: string;
   cwd?: string;
-}): Promise<void> {
-  const { project, tier } = deriveProjectFromCwd(opts.cwd || process.cwd());
-  const vaultPath = await getVaultPath();
+  paths?: Partial<ExtractPaths>;
+  deps?: Partial<ExtractDependencies>;
+}): Promise<ExtractOutcome> {
+  const paths = resolveExtractPaths(opts.paths);
+  const deps = { ...DEFAULT_EXTRACT_DEPENDENCIES, ...opts.deps };
+  const key = transcriptKey(opts.transcriptPath);
+  const outcome = (
+    status: ExtractOutcome['status'],
+    reason?: ExtractOutcome['reason'],
+    saved = 0,
+    skipped = 0,
+  ): ExtractOutcome => ({ status, reason, saved, skipped, transcriptKey: key });
 
-  const state = await loadState();
-
-  let lines: string[];
+  let lease;
   try {
-    const raw = await readFile(opts.transcriptPath, 'utf-8');
-    lines = raw.split('\n').filter((l) => l.trim());
-  } catch (e) {
-    await log(`Failed to read transcript: ${e}`);
-    return;
+    lease = await acquireTranscriptLease(key, paths, deps.now);
+  } catch (error) {
+    await log(`Could not acquire extraction lock (${errorCode(error)}).`, paths.logPath);
+    return outcome('failed', 'state-io');
+  }
+  if (!lease) {
+    await log(`Extraction already running for transcript ${key}; Stop event skipped.`, paths.logPath);
+    return outcome('skipped', 'locked');
   }
 
-  const { turns, lastUuid } = readTranscriptTurns(lines, state.lastUuid);
-  if (turns.length === 0) {
-    await log('No new transcript content since last extract — skipping');
-    return;
-  }
+  try {
+    let snapshot;
+    try {
+      snapshot = await getTranscriptExtractState(key, paths);
+    } catch (error) {
+      // Invalid/corrupt state fails closed. Treating it as empty would replay an
+      // entire transcript and create duplicate memories.
+      await log(`Extraction state unavailable; refusing replay (${errorCode(error)}).`, paths.logPath);
+      return outcome('failed', 'state-io');
+    }
 
-  const existing = await listMemories();
-  const existingSummary = existing.map((m) => ({
-    id: m.id,
-    title: m.title,
-    content: m.content,
-  }));
+    const gate = extractionGate(snapshot.state, deps.now());
+    if (gate) {
+      await log(`Extraction ${gate.reason} active for transcript ${key} until ${gate.retryAt}.`, paths.logPath);
+      return outcome('skipped', gate.reason);
+    }
 
-  const model = resolveExtractModel();
-  const userMessage = buildExtractionUserMessage(turns, existingSummary);
-  await log(`Extracting from ${turns.length} new turns (session: ${opts.sessionId ?? 'unknown'}, model: ${model})`);
+    let lines: string[];
+    try {
+      const raw = await readFile(opts.transcriptPath, 'utf-8');
+      lines = raw.split('\n').filter((line) => line.trim());
+    } catch (error) {
+      const message = `Transcript could not be read (${errorCode(error)}).`;
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'transcript-io', message, paths, deps);
+      return outcome('failed', 'transcript-io');
+    }
 
-  const response = await callClaude({
-    model,
-    system: EXTRACTION_SYSTEM_PROMPT,
-    prompt: userMessage,
-    maxTokens: 4096,
-  });
+    let cursor = snapshot.state?.last_uuid;
+    if (!snapshot.state && snapshot.legacyLastUuid) {
+      const legacyProbe = readTranscriptTurns(lines, snapshot.legacyLastUuid);
+      cursor = await claimLegacyCursor(
+        key,
+        opts.sessionId,
+        legacyProbe.cursorFound,
+        paths,
+        deps.now(),
+      );
+    }
 
-  if (!response) {
-    // Runs from a backgrounded Stop hook — never prompt, just log the reason.
-    // describeLLMFailure distinguishes bad credentials from a 429, a 500, or an
-    // offline machine; blaming credentials for all of them sends users to
-    // re-authenticate when nothing is wrong with their token.
-    await log(`Extraction skipped — ${describeLLMFailure(lastLLMFailure())}`);
-    return;
-  }
+    let transcript = readTranscriptTurns(lines, cursor);
+    if (cursor && !transcript.cursorFound) {
+      const message = 'Stored extraction cursor is not present in this transcript; refusing a full replay.';
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+      return outcome('failed', 'state-io');
+    }
+    if (transcript.turns.length === 0) {
+      await log(`No new transcript content for ${key}; extraction skipped.`, paths.logPath);
+      return outcome('skipped', 'no-content');
+    }
+    if (!transcript.lastUuid) {
+      const message = 'New transcript content has no stable UUID; refusing writes that could be replayed.';
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'transcript-io', message, paths, deps);
+      return outcome('failed', 'transcript-io');
+    }
 
-  // Log usage
-  const usageRecord = {
-    model,
-    inputTokens: response.usage.inputTokens,
-    outputTokens: response.usage.outputTokens,
-    cacheReadTokens: response.usage.cacheReadTokens,
-    ts: new Date().toISOString(),
-  };
-  await log(`Usage: input=${usageRecord.inputTokens} output=${usageRecord.outputTokens} cacheRead=${usageRecord.cacheReadTokens}`);
-  await logUsage(usageRecord);
+    let attempt;
+    try {
+      attempt = await beginExtractionAttempt(key, opts.sessionId, paths, deps.now());
+    } catch (error) {
+      await log(`Could not begin extraction attempt (${errorCode(error)}).`, paths.logPath);
+      return outcome('failed', 'state-io');
+    }
+    if (!attempt.allowed) {
+      return outcome('skipped', attempt.reason);
+    }
+    if (attempt.lastUuid !== cursor) {
+      transcript = readTranscriptTurns(lines, attempt.lastUuid);
+      if (!transcript.cursorFound || transcript.turns.length === 0 || !transcript.lastUuid) {
+        const message = 'Extraction cursor changed unexpectedly while preparing the attempt.';
+        await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+        return outcome('failed', 'state-io');
+      }
+    }
 
-  const result = parseResult(response.text);
-  if (!result) {
-    await log(`Failed to parse Claude response: ${response.text.slice(0, 200)}`);
-    return;
-  }
+    const { project, tier } = deriveProjectFromCwd(opts.cwd || process.cwd());
+    let vaultPath: string;
+    let existing;
+    try {
+      vaultPath = await deps.getVaultPath();
+      existing = await deps.listMemories();
+    } catch (error) {
+      const message = `Vault could not be read (${errorCode(error)}).`;
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'vault-io', message, paths, deps);
+      return outcome('failed', 'vault-io');
+    }
+    const existingSummary = existing.map((memory) => ({
+      id: memory.id,
+      title: memory.title,
+      content: memory.content,
+    }));
 
-  let saved = 0;
-  let skipped = 0;
-  const savedMemoryIds: string[] = [];
+    const model = resolveExtractModel();
+    const userMessage = buildExtractionUserMessage(transcript.turns, existingSummary);
+    await log(
+      `Extracting ${transcript.turns.length} new turns (session: ${opts.sessionId ?? 'unknown'}, transcript: ${key}, model: ${model}).`,
+      paths.logPath,
+    );
 
-  const memories = (result.memories ?? []).filter((memory) => {
-    if (memory.content && memory.type && memory.title) return true;
-    skipped++;
-    return false;
-  });
-  // Checks can run concurrently. Intra-batch duplicates were not caught by the
-  // sequential version either because embedding upserts are fire-and-forget.
-  const dedupResults = await findBatchDuplicates(vaultPath, memories, SIMILARITY_THRESHOLD);
+    const response = await deps.callClaude({
+      model,
+      system: EXTRACTION_SYSTEM_PROMPT,
+      prompt: userMessage,
+      maxTokens: 4096,
+    });
 
-  for (const [index, m] of memories.entries()) {
-    const duplicate = dedupResults[index];
-    if (duplicate) {
-      await log(`Skipped "${m.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)})`);
+    if (!response) {
+      const failure = deps.lastLLMFailure();
+      const kind = failure?.kind ?? 'api';
+      const message = describeLLMFailure(failure);
+      await log(`Extraction failed — ${message}`, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, kind, message, paths, deps, failure?.status);
+      return outcome('failed', kind);
+    }
+
+    const usageRecord = {
+      model,
+      inputTokens: response.usage.inputTokens,
+      outputTokens: response.usage.outputTokens,
+      cacheReadTokens: response.usage.cacheReadTokens,
+      ts: deps.now().toISOString(),
+    };
+    await log(
+      `Usage: input=${usageRecord.inputTokens} output=${usageRecord.outputTokens} cacheRead=${usageRecord.cacheReadTokens}`,
+      paths.logPath,
+    );
+    await logUsage(usageRecord, paths.metricsPath);
+
+    const result = parseResult(response.text);
+    if (!result) {
+      const message = 'Claude returned malformed extraction JSON.';
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'parse', message, paths, deps);
+      return outcome('failed', 'parse');
+    }
+
+    let saved = 0;
+    let skipped = 0;
+    const savedMemoryIds: string[] = [];
+    const memories = (result.memories ?? []).filter((memory) => {
+      if (memory.content && memory.type && memory.title) return true;
       skipped++;
-      continue;
+      return false;
+    });
+
+    let dedupResults;
+    try {
+      dedupResults = await deps.findBatchDuplicates(vaultPath, memories, SIMILARITY_THRESHOLD);
+    } catch (error) {
+      const message = `Candidate comparison failed (${errorCode(error)}).`;
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'vault-io', message, paths, deps);
+      return outcome('failed', 'vault-io', saved, skipped);
+    }
+
+    for (const [index, memory] of memories.entries()) {
+      const duplicate = dedupResults[index];
+      if (duplicate) {
+        await log(
+          `Skipped "${memory.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)}).`,
+          paths.logPath,
+        );
+        skipped++;
+        continue;
+      }
+
+      try {
+        const savedMemory = await deps.saveMemory({
+          content: memory.content,
+          type: memory.type,
+          title: memory.title,
+          confidence: Math.min(1, Math.max(0.5, memory.confidence ?? 0.6)),
+          tags: memory.tags ?? [],
+          tier,
+          project,
+          source: 'extract',
+          session_id: opts.sessionId,
+          weight: 0.5,
+        });
+        savedMemoryIds.push(savedMemory.id);
+        await log(`Saved memory: "${memory.title}" (${memory.type}).`, paths.logPath);
+        saved++;
+      } catch (error) {
+        const message = `Memory write failed (${errorCode(error)}); cursor retained for retry.`;
+        await log(message, paths.logPath);
+        await recordFailureSafely(key, opts.sessionId, 'memory-write', message, paths, deps);
+        return outcome('failed', 'memory-write', saved, skipped);
+      }
+    }
+
+    if (result.episode) {
+      try {
+        await deps.saveEpisode({
+          title: result.episode.title,
+          summary: result.episode.summary,
+          project: project || undefined,
+          tags: result.episode.tags ?? [],
+          memoryIds: savedMemoryIds,
+        });
+        await log(`Saved episode: "${result.episode.title}".`, paths.logPath);
+      } catch (error) {
+        const message = `Episode write failed (${errorCode(error)}); cursor retained for retry.`;
+        await log(message, paths.logPath);
+        await recordFailureSafely(key, opts.sessionId, 'episode-write', message, paths, deps);
+        return outcome('failed', 'episode-write', saved, skipped);
+      }
     }
 
     try {
-      const savedMemory = await saveMemory({
-        content: m.content,
-        type: m.type,
-        title: m.title,
-        confidence: Math.min(1, Math.max(0.5, m.confidence ?? 0.6)),
-        tags: m.tags ?? [],
-        tier,
-        project,
-        source: 'extract',
-        session_id: opts.sessionId,
-        weight: 0.5,
-      });
-      savedMemoryIds.push(savedMemory.id);
-      await log(`Saved memory: "${m.title}" (${m.type}, confidence=${m.confidence})`);
-      saved++;
-    } catch (e) {
-      await log(`Failed to save memory "${m.title}": ${e}`);
+      await recordExtractionSuccess(
+        key,
+        opts.sessionId,
+        transcript.lastUuid,
+        paths,
+        deps.now(),
+      );
+    } catch (error) {
+      await log(`Writes completed but cursor state could not be saved (${errorCode(error)}).`, paths.logPath);
+      return outcome('failed', 'state-io', saved, skipped);
     }
-  }
 
-  if (result.episode) {
+    await log(`Done: ${saved} saved, ${skipped} skipped.`, paths.logPath);
+    return outcome('success', undefined, saved, skipped);
+  } catch (error) {
+    // A Stop hook must never fail the host application. Keep unexpected errors
+    // observable and retain the cursor so a later, bounded retry can recover.
+    const message = `Unexpected extraction failure (${errorCode(error)}); cursor retained for retry.`;
+    await log(message, paths.logPath);
+    await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+    return outcome('failed', 'state-io');
+  } finally {
     try {
-      await saveEpisode({
-        title: result.episode.title,
-        summary: result.episode.summary,
-        project: project || undefined,
-        tags: result.episode.tags ?? [],
-        memoryIds: savedMemoryIds,
-      });
-      await log(`Saved episode: "${result.episode.title}"`);
-    } catch (e) {
-      await log(`Failed to save episode: ${e}`);
+      await lease.release();
+    } catch (error) {
+      await log(`Could not release extraction lock (${errorCode(error)}).`, paths.logPath);
     }
   }
+}
 
-  await log(`Done: ${saved} saved, ${skipped} skipped`);
+export interface ExtractionHealth {
+  stateVersion: number;
+  transcriptCount: number;
+  latestAttemptAt?: string;
+  latestSuccessAt?: string;
+  backlogCount: number;
+  retryCount: number;
+  lastError?: { kind: ExtractionFailureKind; at: string; message: string; status?: number };
+  stateError?: string;
+  activeLocks: number;
+  staleLocks: number;
+  credentialsAvailable: boolean;
+  credentialSource: string;
+  credentialWarning?: string;
+}
 
-  if (lastUuid) await saveState({ lastUuid });
+export async function getExtractionHealth(opts: {
+  paths?: Partial<ExtractPaths>;
+  resolveAuth?: typeof resolveAuth;
+  now?: Date;
+} = {}): Promise<ExtractionHealth> {
+  const [state, auth] = await Promise.all([
+    getExtractionStateHealth(opts.paths, opts.now),
+    (opts.resolveAuth ?? resolveAuth)(),
+  ]);
+  return {
+    ...state,
+    credentialsAvailable: auth.kind !== 'none' && Boolean(auth.value),
+    credentialSource: auth.source,
+    credentialWarning: auth.warning ? redactTokens(auth.warning) : undefined,
+  };
 }
