@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import matter from 'gray-matter';
-import { analyzeVault } from './audit.js';
+import { analyzeVault, compoundStructure } from './audit.js';
 import { computeActionId, computePlanHash, fingerprintVault, validateAuditPlan } from './audit-plan.js';
 
 const roots: string[] = [];
@@ -166,10 +166,36 @@ describe('analyzeVault', () => {
   it('reports scope, tags, summaries, staleness, compound content, long coverage, and sensitive content', async () => {
     const root = await makeRoot();
     const old = '2020-01-01T00:00:00.000Z';
+    // An earlier memory in the same scope sharing tags, so the temporal-change
+    // prose in `signals` has a plausible predecessor to link to.
+    await writeMemory(
+      root,
+      'sqlite-project-persistence',
+      'This project stored local persistence in SQLite.',
+      {
+        project: '/Users/person/dev/Nexus',
+        canonical_project_id: '',
+        tags: [' Project Notes ', 'project_notes', 'Misc'],
+        created: '2019-01-01T00:00:00.000Z',
+        observed_at: '2019-01-01T00:00:00.000Z',
+      },
+      join('projects', 'nexus', 'context'),
+    );
     await writeMemory(
       root,
       'signals',
-      `Previously this project used SQLite. It now uses Postgres.\n- API key: super-secret-value\n- Database migration is complete.\n- Deployment migration is complete.\n${'Tail content. '.repeat(150)}`,
+      [
+        'Previously this project used SQLite. It now uses Postgres.',
+        '- API key: super-secret-value',
+        '- Database migration is complete.',
+        '- Deployment migration is complete.',
+        '',
+        `DATABASE MIGRATION: ${'Tail content. '.repeat(140)}`,
+        '',
+        `DEPLOYMENT MIGRATION: ${'More content. '.repeat(140)}`,
+        '',
+        `OBSERVABILITY NOTES: ${'Extra content. '.repeat(140)}`,
+      ].join('\n'),
       {
         project: '/Users/person/dev/Nexus',
         canonical_project_id: '',
@@ -232,5 +258,157 @@ describe('analyzeVault', () => {
     const action = result.plan.actions.find((candidate) => candidate.source === 'llm');
     expect(action).toMatchObject({ review_required: true, risk: 'high', decision: 'pending' });
     expect(action?.mutation.kind).toBe('manual');
+  });
+
+  it('does not propose a compound split for a well-formed short preference', async () => {
+    const root = await makeRoot();
+    // The house "Why: / How to apply:" convention is a bullet list, and used to
+    // trip the old `length > 240 && bullets >= 3` rule.
+    await writeMemory(
+      root,
+      'atomic-commits',
+      [
+        'Write commit messages scoped to the single atomic change being made.',
+        '',
+        'Why: Broad commit messages lose the why behind each individual change.',
+        '',
+        'How to apply: Each commit describes exactly the one thing it does.',
+        '- refactor(docs-tool): remove unused isEnglish helper',
+        '- feat(docs-tool): drop non-english result when an english counterpart exists',
+        '- refactor(docs-tool): replace sourceUrls ArrayList with LinkedHashSet',
+        '- NOT: feat(docs-tool): deduplicate multilingual results (too broad)',
+      ].join('\n'),
+      { type: 'preference' },
+      join('global', 'preferences'),
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+
+    expect(result.plan.actions.some((action) => action.action_type === 'compound-memory')).toBe(false);
+  });
+
+  it('proposes a compound split only for long, multi-section records', async () => {
+    const root = await makeRoot();
+    await writeMemory(
+      root,
+      'sectioned',
+      [
+        `=== ROOT CAUSE ===\n${'Detail sentence. '.repeat(130)}`,
+        `=== HARD CONSTRAINT ===\n${'Other detail. '.repeat(130)}`,
+        `=== ARCHAEOLOGY ===\n${'More detail. '.repeat(130)}`,
+      ].join('\n\n'),
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    const action = result.plan.actions.find((item) => item.action_type === 'compound-memory');
+
+    expect(action).toBeDefined();
+    expect(action?.mutation.kind).toBe('manual');
+    expect(action?.evidence.some((line) => line.startsWith('section_count='))).toBe(true);
+  });
+
+  it('skips compound and supersession proposals for non-active records', async () => {
+    const root = await makeRoot();
+    await writeMemory(
+      root,
+      'retired',
+      [
+        'This approach replaces the previous one and is no longer current.',
+        `=== FIRST SECTION ===\n${'Detail sentence. '.repeat(130)}`,
+        `=== SECOND SECTION ===\n${'Other detail. '.repeat(130)}`,
+        `=== THIRD SECTION ===\n${'More detail. '.repeat(130)}`,
+      ].join('\n\n'),
+      { status: 'archived' },
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    const types = new Set(result.plan.actions.map((action) => action.action_type));
+
+    expect(types.has('compound-memory')).toBe(false);
+    expect(types.has('prose-supersession')).toBe(false);
+  });
+
+  it('stays silent on temporal-change prose when no predecessor exists', async () => {
+    const root = await makeRoot();
+    // "--replace" and "Replace with" are the real-world false positives: the
+    // prose is self-describing, and nothing in the corpus is being superseded.
+    await writeMemory(
+      root,
+      'lonely-change',
+      'The container runs with --replace so a new connection replaces any stale named instance.',
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+
+    expect(result.plan.actions.some((action) => action.action_type === 'prose-supersession')).toBe(false);
+  });
+
+  it('names the candidate predecessor when one plausibly exists', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'deployment-pipeline-jenkins', 'The deployment pipeline runs on Jenkins.', {
+      tags: ['deploy', 'tooling'],
+      created: '2019-01-01T00:00:00.000Z',
+      observed_at: '2019-01-01T00:00:00.000Z',
+    });
+    await writeMemory(
+      root,
+      'deployment-pipeline-actions',
+      'The deployment pipeline no longer uses Jenkins. It now runs on GitHub Actions.',
+      { tags: ['deploy', 'tooling'] },
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    const action = result.plan.actions.find((item) => item.action_type === 'prose-supersession');
+
+    expect(action?.memory_ids).toEqual(['deployment-pipeline-actions']);
+    expect(action?.evidence).toContain('candidate_predecessor=deployment-pipeline-jenkins');
+  });
+
+  it('does not re-propose supersession once the link is already encoded', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'deployment-pipeline-jenkins', 'The deployment pipeline runs on Jenkins.', {
+      tags: ['deploy', 'tooling'],
+      created: '2019-01-01T00:00:00.000Z',
+      observed_at: '2019-01-01T00:00:00.000Z',
+      status: 'superseded',
+    });
+    await writeMemory(
+      root,
+      'deployment-pipeline-actions',
+      'The deployment pipeline no longer uses Jenkins. It now runs on GitHub Actions.',
+      { tags: ['deploy', 'tooling'], supersedes: ['deployment-pipeline-jenkins'] },
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+
+    expect(result.plan.actions.some((action) => action.action_type === 'prose-supersession')).toBe(false);
+  });
+
+  it('counts headings, rule dividers, and caps labels as topical sections', () => {
+    expect(compoundStructure('## One\n\n## Two').sectionCount).toBe(2);
+    expect(compoundStructure('=== ONE ===\n=== TWO ===').sectionCount).toBe(2);
+    expect(compoundStructure('STORAGE DECISION: keep it\nHARD CONSTRAINT: avoid it').sectionCount).toBe(2);
+    expect(compoundStructure('- a\n- b\nPlain prose line.').sectionCount).toBe(0);
+    expect(compoundStructure(`${'x'.repeat(250)}\n\n${'y'.repeat(250)}`).paragraphCount).toBe(2);
+  });
+
+  it('ignores mechanical uses of the trigger word even when a scope-mate exists', async () => {
+    const root = await makeRoot();
+    // Real corpus false positives: the word describes behaviour, not lineage.
+    await writeMemory(root, 'mulligan-simulator', 'The mulligan simulator draws an opening hand.', {
+      tags: ['mulligan', 'simulator'],
+      created: '2019-01-01T00:00:00.000Z',
+      observed_at: '2019-01-01T00:00:00.000Z',
+    });
+    await writeMemory(
+      root,
+      'mulligan-simulator-limits',
+      'The mulligan simulator independently replaces up to three Atlas cards per pile.',
+      { tags: ['mulligan', 'simulator'] },
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+
+    expect(result.plan.actions.some((action) => action.action_type === 'prose-supersession')).toBe(false);
   });
 });

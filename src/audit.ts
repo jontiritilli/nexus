@@ -753,37 +753,154 @@ function addStaleActions(
   }
 }
 
+/**
+ * A compound record must be both long and structurally multi-part. Section
+ * markers cover the three conventions actually present in the corpus: Markdown
+ * headings, `=== RULE ===` dividers, and ALL-CAPS label lines.
+ */
+export function compoundStructure(content: string): {
+  bulletCount: number;
+  headingCount: number;
+  sectionCount: number;
+  paragraphCount: number;
+  sentenceCount: number;
+  characters: number;
+} {
+  const lines = content.split('\n');
+  const headingCount = lines.filter((line) => /^\s*#{2,}\s+/.test(line)).length;
+  const ruleCount = lines.filter((line) => /^\s*={3,}[^=]+={3,}\s*$/.test(line)).length;
+  const capLabelCount = lines.filter((line) => /^\s*[A-Z][A-Z0-9 ,'()/+&-]{7,}\s*[:=]/.test(line)).length;
+  return {
+    bulletCount: lines.filter((line) => /^\s*[-*]\s+/.test(line)).length,
+    headingCount,
+    sectionCount: headingCount + ruleCount + capLabelCount,
+    paragraphCount: content.split(/\n\s*\n/).map((block) => block.trim()).filter((block) => block.length > 200).length,
+    sentenceCount: content.split(/[.!?](?:\s|$)/).filter((sentence) => sentence.trim().length > 20).length,
+    characters: content.length,
+  };
+}
+
+/** Length floor for a compound-split proposal. See COMPOUND_MIN_CHARACTERS rationale in the P4 plan. */
+const COMPOUND_MIN_CHARACTERS = 5500;
+
+/**
+ * Words long enough to carry meaning, with UUID-ish hex runs dropped so a
+ * generated identifier never counts as a shared term.
+ */
+function meaningfulTokens(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((token) => token.length >= 4 && !/^[0-9a-f]{8,}$/.test(token)),
+  );
+}
+
+function titleTokens(memory: Memory): Set<string> {
+  return meaningfulTokens(`${memory.title ?? ''} ${memory.id}`);
+}
+
+const SUPERSESSION_TRIGGER = /\b(replaces?|supersedes?|no longer|used to|previously)\b/i;
+
+/**
+ * Temporal-change prose is only actionable if the sentence carrying the trigger
+ * word actually names something else in the corpus. Whole-memory tag overlap is
+ * far too loose a proxy: it matched five unrelated records for every real one,
+ * and it fires on mechanical uses of the word ("simulateMulligan replaces up to
+ * three Atlas cards", "run with --replace"). Requiring the trigger sentence to
+ * name the candidate keeps only prose that is genuinely about lineage.
+ */
+function findPlausiblePredecessor(record: ScannedMemory, records: ScannedMemory[]): ScannedMemory | undefined {
+  const subject = record.memory;
+  const subjectTitle = titleTokens(subject);
+  const subjectCreated = Date.parse(subject.created || '') || 0;
+
+  const triggerTokens = meaningfulTokens(
+    subject.content
+      .split(/(?<=[.!?])\s+/)
+      .filter((sentence) => SUPERSESSION_TRIGGER.test(sentence))
+      .join(' '),
+  );
+  if (!triggerTokens.size) return undefined;
+
+  return records.find((candidate) => {
+    const other = candidate.memory;
+    if (other.id === subject.id) return false;
+    if (other.tier !== subject.tier) return false;
+    if (other.canonical_project_id !== subject.canonical_project_id) return false;
+    const otherCreated = Date.parse(other.created || '') || 0;
+    if (!(otherCreated < subjectCreated)) return false;
+    // The naming token must be distinctive to the candidate. Tokens the subject
+    // already has in its own title only prove the two records share a topic —
+    // "the mulligan simulator replaces up to three cards" names its own subject,
+    // not a predecessor. Either the trigger sentence names the candidate
+    // unambiguously (two distinctive tokens), or it names it once and the two
+    // records are already on the same subject.
+    const otherTitle = [...titleTokens(other)];
+    const distinctive = otherTitle.filter((token) => triggerTokens.has(token) && !subjectTitle.has(token)).length;
+    if (distinctive >= 2) return true;
+    const sharedTopic = otherTitle.filter((token) => subjectTitle.has(token)).length;
+    return distinctive >= 1 && sharedTopic >= 2;
+  });
+}
+
 function addHeuristicReviewActions(actions: AuditAction[], records: ScannedMemory[]): void {
   for (const record of records) {
     const content = record.memory.content;
-    if (/\b(replaces?|supersedes?|no longer|used to|previously)\b/i.test(content) && record.memory.status === 'active') {
-      actions.push(makeAction({
-        action_type: 'prose-supersession',
-        memory_ids: [record.memory.id],
-        before: { [record.memory.id]: record.state },
-        after: { [record.memory.id]: record.state },
-        confidence: 0.65,
-        evidence: [record.state.file_path, 'temporal-change language detected'],
-        explanation: 'The prose describes a change over time but does not yet encode a structured predecessor/successor link.',
-        risk: 'high',
-        review_required: true,
-        source: 'deterministic',
-        mutation: { kind: 'manual', instructions: 'Identify the predecessor and successor, then approve a structured supersession.' },
-      }));
+    if (
+      SUPERSESSION_TRIGGER.test(content) &&
+      record.memory.status === 'active' &&
+      !record.memory.supersedes.length
+    ) {
+      const predecessor = findPlausiblePredecessor(record, records);
+      if (predecessor) {
+        actions.push(makeAction({
+          action_type: 'prose-supersession',
+          memory_ids: [record.memory.id],
+          before: { [record.memory.id]: record.state },
+          after: { [record.memory.id]: record.state },
+          confidence: 0.65,
+          evidence: [
+            record.state.file_path,
+            'temporal-change language detected',
+            `candidate_predecessor=${predecessor.memory.id}`,
+          ],
+          explanation: 'The prose describes a change over time but does not yet encode a structured predecessor/successor link.',
+          risk: 'high',
+          review_required: true,
+          source: 'deterministic',
+          mutation: {
+            kind: 'manual',
+            instructions: `Confirm whether ${predecessor.memory.id} is the predecessor, then approve a structured supersession.`,
+          },
+        }));
+      }
     }
 
-    const bulletCount = content.split('\n').filter((line) => /^\s*[-*]\s+/.test(line)).length;
-    const headingCount = content.split('\n').filter((line) => /^\s*#{2,}\s+/.test(line)).length;
-    const sentenceCount = content.split(/[.!?](?:\s|$)/).filter((sentence) => sentence.trim().length > 20).length;
-    if (content.length > 240 && (bulletCount >= 3 || headingCount >= 2)) {
+    // Archived and superseded records are dead; proposing a split for them
+    // recurs on every run and can never be actioned.
+    if (record.memory.status !== 'active') continue;
+
+    const structure = compoundStructure(content);
+    if (
+      structure.characters >= COMPOUND_MIN_CHARACTERS &&
+      (structure.sectionCount >= 2 || structure.paragraphCount >= 4)
+    ) {
       actions.push(makeAction({
         action_type: 'compound-memory',
         memory_ids: [record.memory.id],
         before: { [record.memory.id]: record.state },
         after: { [record.memory.id]: record.state },
-        confidence: bulletCount >= 4 || headingCount >= 3 ? 0.85 : 0.75,
-        evidence: [`bullet_count=${bulletCount}`, `heading_count=${headingCount}`, `sentence_count=${sentenceCount}`, `characters=${content.length}`],
-        explanation: 'This memory may contain several independently useful facts that should be reviewed for an atomic split.',
+        confidence: structure.sectionCount >= 3 || structure.paragraphCount >= 5 ? 0.85 : 0.75,
+        evidence: [
+          `characters=${structure.characters}`,
+          `section_count=${structure.sectionCount}`,
+          `paragraph_count=${structure.paragraphCount}`,
+          `bullet_count=${structure.bulletCount}`,
+          `heading_count=${structure.headingCount}`,
+          `sentence_count=${structure.sentenceCount}`,
+        ],
+        explanation: 'This memory is long and splits into several distinct sections that are each independently useful.',
         risk: 'high',
         review_required: true,
         source: 'deterministic',
