@@ -291,6 +291,21 @@ async function withMemoryLocks<T>(
   return acquire(0);
 }
 
+/**
+ * Deduplicate, trim, lowercase, and sort tags at the write path so newly saved
+ * memories do not immediately trip the audit's tag-normalization detector.
+ * The detector additionally drops generic singleton tags, which depends on
+ * corpus-wide frequency and so cannot be replicated here.
+ */
+export function normalizeMemoryTags(tags: readonly string[] | undefined): string[] {
+  if (!tags?.length) return [];
+  const normalized = tags
+    .filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.trim().toLowerCase().replace(/\s+/g, '-'))
+    .filter(Boolean);
+  return [...new Set(normalized)].sort();
+}
+
 export async function saveMemory(params: {
   content: string;
   type: MemoryType;
@@ -386,12 +401,14 @@ export async function saveMemory(params: {
     created: ts,
   });
 
+  const normalizedTags = normalizeMemoryTags(params.tags);
+
   const frontmatter: Record<string, unknown> = {
     id,
     type: params.type,
     tier,
     project,
-    tags: params.tags || [],
+    tags: normalizedTags,
     created: ts,
     last_accessed: ts,
     last_decayed: ts,
@@ -418,7 +435,7 @@ export async function saveMemory(params: {
     type: params.type,
     tier,
     project,
-    tags: params.tags || [],
+    tags: normalizedTags,
     created: ts,
     last_accessed: ts,
     last_decayed: ts,
@@ -867,7 +884,7 @@ export async function updateMemory(
     const raw = await readFile(memory.filePath, 'utf-8');
     const parsed = matter(raw);
 
-    if (patch.tags !== undefined) parsed.data.tags = patch.tags;
+    if (patch.tags !== undefined) parsed.data.tags = normalizeMemoryTags(patch.tags);
     if (patch.weight !== undefined) parsed.data.weight = patch.weight;
     if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
     if (patch.derived_from !== undefined) {

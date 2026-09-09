@@ -635,10 +635,13 @@ describe('memory mutation integrity', () => {
         weight: before.weight,
         source: before.source,
         session_id: before.session_id,
-        tags: ['original', 'improved'],
+        // Tags are normalized and sorted at the write path so a freshly
+        // written memory does not trip the audit tag-normalization detector.
+        tags: ['improved', 'original'],
         derived_from: ['older-id', 'merged-id'],
       });
       expect(updated?.content).toBe('Improved content.');
+      expect(updated?.tags).toEqual(['improved', 'original']);
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
