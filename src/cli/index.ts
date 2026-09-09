@@ -13,6 +13,7 @@ import {
   pruneMemories,
   applyFeedback,
   decayAllMemories,
+  getPruneMaintenanceStatus,
   loadConfig,
   saveConfig,
   getVaultPath,
@@ -30,7 +31,7 @@ import {
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
-import { extract } from '../extract.js';
+import { extract, getExtractionHealth } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
@@ -673,9 +674,13 @@ export function runCli() {
 
   program
     .command('status')
-    .description('Show vault stats')
+    .description('Show vault and extraction health')
     .action(async () => {
-      const memories = await listMemories();
+      const [memories, extraction, pruning] = await Promise.all([
+        listMemories(),
+        getExtractionHealth(),
+        getPruneMaintenanceStatus(),
+      ]);
       const global = memories.filter((m) => m.tier === 'global').length;
       const byProject = new Map<string, number>();
       for (const m of memories.filter((m) => m.tier === 'project')) {
@@ -686,6 +691,30 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+      console.log('');
+      console.log('extraction:');
+      console.log(`  credentials: ${extraction.credentialsAvailable ? `available (${extraction.credentialSource})` : 'unavailable'}`);
+      console.log(`  state: v${extraction.stateVersion}${extraction.stateError ? ' (unhealthy)' : ''}`);
+      console.log(`  transcripts: ${extraction.transcriptCount}`);
+      console.log(`  last attempt: ${extraction.latestAttemptAt ?? 'never'}`);
+      console.log(`  last success: ${extraction.latestSuccessAt ?? 'never'}`);
+      console.log(`  backlog: ${extraction.backlogCount}`);
+      console.log(`  retrying: ${extraction.retryCount}`);
+      console.log(`  locks: ${extraction.activeLocks} active, ${extraction.staleLocks} stale`);
+      if (extraction.lastError) {
+        console.log(`  last error: ${extraction.lastError.kind} at ${extraction.lastError.at} — ${extraction.lastError.message}`);
+      }
+      if (extraction.stateError) console.log(`  state error: ${extraction.stateError}`);
+      if (extraction.credentialWarning) console.log(`  credential warning: ${extraction.credentialWarning}`);
+      console.log('');
+      console.log('stale-memory maintenance:');
+      console.log(`  prune candidates: ${pruning.candidates}`);
+      console.log(`  old/low-weight but protected by lifetime access: ${pruning.oldLowWeightProtectedByAccess}`);
+      if (pruning.lastRun) {
+        console.log(`  last prune run: ${pruning.lastRun.ts} — ${pruning.lastRun.removed}/${pruning.lastRun.candidates} removed, ${pruning.lastRun.conflicts} conflicts`);
+      } else {
+        console.log('  last prune run: never recorded');
+      }
     });
 
   program

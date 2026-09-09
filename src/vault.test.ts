@@ -77,15 +77,50 @@ describe('numeric frontmatter parsing', () => {
 });
 
 describe('pruneMemories thresholds', () => {
-  it('prunes only when all three conditions met', () => {
-    // Logic test: a memory with weight >= 0.4 should NOT be pruned
-    const shouldPrune = (ageDays: number, accessCount: number, weight: number) =>
-      ageDays > 90 && accessCount === 0 && weight < 0.4;
+  it('exposes the same eligibility rule used by prune and status', async () => {
+    const { isPruneCandidate } = await import('./vault.js');
+    const nowMs = Date.parse('2026-09-08T00:00:00Z');
+    const memory = {
+      id: 'candidate',
+      type: 'context',
+      tier: 'global',
+      project: '',
+      tags: [],
+      created: '2026-01-01T00:00:00Z',
+      last_accessed: '2026-01-01T00:00:00Z',
+      last_decayed: '2026-01-01T00:00:00Z',
+      access_count: 0,
+      confidence: 1,
+      weight: 0.3,
+      content: 'old memory',
+      filePath: '/tmp/candidate.md',
+    } as const;
 
-    expect(shouldPrune(100, 0, 0.3)).toBe(true);   // all conditions met
-    expect(shouldPrune(100, 0, 0.4)).toBe(false);  // weight too high
-    expect(shouldPrune(100, 1, 0.3)).toBe(false);  // has been accessed
-    expect(shouldPrune(80, 0, 0.3)).toBe(false);   // not old enough
+    expect(isPruneCandidate(memory as any, { nowMs })).toBe(true);
+    expect(isPruneCandidate({ ...memory, weight: 0.4 } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, access_count: 1 } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, last_accessed: '2026-09-01T00:00:00Z' } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, type: 'decision' } as any, { nowMs })).toBe(false);
+  });
+
+  it('records completed prune runs even when nothing is removed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-prune-status-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { getPruneMaintenanceStatus, pruneMemories } = await import('./vault.js');
+      await pruneMemories();
+      const status = await getPruneMaintenanceStatus();
+      expect(status).toMatchObject({
+        candidates: 0,
+        oldLowWeightProtectedByAccess: 0,
+        lastRun: { task: 'prune', candidates: 0, removed: 0, conflicts: 0 },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
   });
 });
 
