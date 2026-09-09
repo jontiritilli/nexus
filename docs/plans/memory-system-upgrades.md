@@ -564,6 +564,107 @@ behavior are expanding rather than receiving a patch-only fix.
 - Restore the previous executable and snapshot independently.
 - Never require the new LanceDB layout to read the Markdown backup.
 
+## Milestone 6 [P4]: post-audit detector precision and review surfaces
+
+Milestone 6 is the remediation pass that the first full audit of the live vault
+made necessary. It carries no schema change and no new capability; it corrects
+detectors that were wrong in practice and finishes the review surfaces that the
+P1-P3 schema work left unrendered.
+
+### Evidence that motivates this milestone
+
+The first end-to-end audit against the real vault (2026-09-09, 159 memories,
+191 proposed actions) resolved to 160 mechanically applied actions and 31
+findings needing human review. **27 of those 31 were noise.** A review step that
+is wrong 87% of the time trains the operator to skip it, which defeats the
+proposal-first principle P2 was built on.
+
+Separately, `computeVizData` was extended this week to emit lifecycle, scope,
+temporal, provenance, and prune fields, but `src/viz/template.ts` references
+none of them. The visualizer therefore renders archived and superseded
+memories as if they were live — a correctness problem, not a cosmetic one, and
+one this session created six instances of.
+
+### Detector precision
+
+- [ ] Gate `compound-memory` (audit.ts:780) on `status === 'active'`. It is the
+  only detector missing a status check, so it re-proposes splits against
+  archived and superseded records on every run, forever.
+- [ ] Retune the `compound-memory` threshold. Current rule is
+  `content.length > 240 && (bulletCount >= 3 || headingCount >= 2)`. The house
+  "Why: / How to apply:" convention uses bullet lists, so the bullet path fires
+  on well-formed short preferences. The discriminating signal for a genuine
+  compound record is **multiple distinct topical sections**, not bullet count.
+- [ ] Add a predecessor-existence gate to `prose-supersession` (audit.ts:759).
+  It currently fires on `/\b(replaces?|supersedes?|no longer|used to|previously)\b/i`
+  alone, with no check that anything exists to link to. When no plausible
+  predecessor exists, silence is the correct output.
+- [ ] Normalize and sort tags in `saveMemory` so newly created memories do not
+  immediately trip `tag-normalization`.
+
+Deliberately **not** changed: `empty-memory` firing on archived records is a
+designed two-stage lifecycle (archive active/contested, then propose delete once
+archived), and the integrity/security detectors `schema-upgrade`,
+`malformed-memory`, `duplicate-id`, and `sensitive-content` must keep covering
+the whole corpus including archived records. No blanket status filter is applied
+across detectors. `prose-supersession`, `stale-memory`, and `semantic-duplicate`
+are already correctly gated.
+
+The generic-singleton-tag removal in `addTagActions` depends on corpus-wide tag
+frequency and is intentionally not ported to the write path.
+
+### Visualizer review surfaces
+
+In scope because the program excludes only "a visualizer redesign unrelated to
+audit/review needs." These are audit/review needs. Extend the existing node
+rendering and filter idiom in `template.ts`; do not redesign it.
+
+- [ ] Render lifecycle `status`, visually distinguishing active from contested,
+  archived, and superseded.
+- [ ] Draw `supersedes` as edges, reusing the existing edge concept.
+- [ ] Surface `prune_candidate` and `prune_reason`.
+- [ ] Add a `byStatus` metric tile and a `build.display` stamp.
+
+### Gate acceptance
+
+- A `--no-semantic` re-analyze of the live vault flags the two genuine compound
+  records and none of the nine rejected as false positives. Measured offline
+  against the corpus before implementation: the chosen rule scores 2/2 genuine
+  and 0/9 false, where the shipped rule scored 1/2 and 9/9.
+- `prose-supersession` proposes at most one finding on the live corpus, and it
+  is `1ad3af43` — the only record whose prose explicitly claims to supersede
+  something ("Supersedes several earlier positions").
+- A newly saved memory produces no `tag-normalization` finding.
+- Total `--no-semantic` findings against the live vault drop from 38 to 4.
+
+Threshold calibration note: `COMPOUND_MIN_CHARACTERS = 5500` sits between a
+record the owner declined to split (5097 characters) and one he chose to split
+(5635). Structure alone does not separate those two — the declined record has
+*more* sections and paragraphs — because the real accept/reject call was about
+how long the knowledge would stay useful, which no deterministic detector can
+read. The detector therefore aims only to eliminate obvious false positives and
+leave the judgment to review.
+
+The predecessor gate went through five measured variants. Whole-memory tag
+overlap yielded 5 false positives per true positive. Requiring the *sentence
+containing the trigger word* to name a token distinctive to the candidate — not
+merely shared with it — is what collapsed the noise, because it rejects
+mechanical uses of the word ("simulateMulligan replaces up to three Atlas
+cards", "run with `--replace`") that describe behaviour rather than lineage.
+- Archived and superseded memories are visually distinct from active ones in the
+  visualizer, and `computeVizData`'s injectable `nowMs` seam is used to test
+  prune-candidacy rendering deterministically.
+- The full automated suite and both TypeScript checks pass.
+
+### Known gap, deliberately deferred
+
+`supersede_memory` is 1:1. The guard at vault.ts:1100 rejects an
+already-superseded predecessor, so a 1:N compound split cannot be expressed as
+supersession and must be recorded as archive-the-original plus `evidence_refs`
+lineage on each successor. Relaxing that guard to permit additional distinct
+successors is a feature, not a defect, and is kept out of this milestone so the
+detector review stays reviewable on its own.
+
 ## Testing strategy
 
 Every milestone adds tests before or with implementation.
@@ -655,3 +756,7 @@ The memory-system upgrade is complete when:
 | 2026-09-08 | Recommend the `1.1.0` release line | P1 expands schema and runtime behavior |
 | 2026-09-09 | Use deterministic overlapping chunks for P3 retrieval | Preserve tail recall while keeping Markdown canonical and public results memory-shaped |
 | 2026-09-09 | Store routing metadata in the rebuildable vector cache | Filter lifecycle, time, policy, and project before semantic ranking without changing the source of truth |
+| 2026-09-09 | Tune detectors against the live corpus, not by reasoning | The shipped compound rule was wrong on 9 of 11 real records; candidate rules were scored before selection |
+| 2026-09-09 | Gate prose-supersession on the trigger sentence naming a distinctive token | Whole-memory tag overlap produced 5 false positives per true positive |
+| 2026-09-09 | Keep detector status filtering per-detector, never blanket | empty-memory intentionally escalates archived records to delete, and integrity checks must cover the whole corpus |
+| 2026-09-09 | Ship prune eligibility to the visualizer instead of reimplementing it | The template duplicated the thresholds behind a hand-sync comment |
