@@ -36,6 +36,7 @@ import {
   type AuditRisk,
   fingerprintVault,
 } from './audit-plan.js';
+import { BUILD_INFO } from './version.js';
 
 const TYPE_TO_SUBDIR: Record<MemoryType, string> = {
   preference: 'preferences',
@@ -1011,7 +1012,7 @@ export async function analyzeVault(
     tool: {
       name: 'nexus',
       version: AUDIT_TOOL_VERSION,
-      build: options.build ?? process.env.NEXUS_BUILD_ID ?? 'source',
+      build: options.build ?? BUILD_INFO.display,
     },
     actions: sortedActions,
   });

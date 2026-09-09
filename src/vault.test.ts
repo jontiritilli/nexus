@@ -258,7 +258,7 @@ describe('memory schema v2 integration', () => {
 
 describe('pruneMemories thresholds', () => {
   it('exposes the same eligibility rule used by prune and status', async () => {
-    const { isPruneCandidate } = await import('./vault.js');
+    const { assessPruneEligibility, isPruneCandidate } = await import('./vault.js');
     const nowMs = Date.parse('2026-09-08T00:00:00Z');
     const memory = {
       id: 'candidate',
@@ -283,6 +283,15 @@ describe('pruneMemories thresholds', () => {
     expect(isPruneCandidate({ ...memory, type: 'decision' } as any, { nowMs })).toBe(false);
     expect(isPruneCandidate({ ...memory, status: 'contested' } as any, { nowMs })).toBe(false);
     expect(isPruneCandidate({ ...memory, status: 'archived', weight: 0.9 } as any, { nowMs })).toBe(true);
+    expect(assessPruneEligibility(memory as any, { nowMs })).toMatchObject({
+      candidate: true,
+      reason: expect.stringContaining('stale candidate'),
+      horizonDays: 90,
+    });
+    expect(assessPruneEligibility({ ...memory, type: 'decision' } as any, { nowMs }).reason)
+      .toContain('permanently protected');
+    expect(assessPruneEligibility({ ...memory, status: 'contested' } as any, { nowMs }).reason)
+      .toContain('human resolution');
   });
 
   it('records completed prune runs even when nothing is removed', async () => {

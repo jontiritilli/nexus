@@ -97,6 +97,13 @@ export interface RollbackAuditOptions {
   rebuild?: typeof rebuildIndex;
 }
 
+export interface AuditMaintenanceStatus {
+  reportCount: number;
+  lastRun?: Pick<AuditApplyReport,
+    'plan_hash' | 'status' | 'started_at' | 'completed_at' | 'completed_action_ids'
+  >;
+}
+
 function migrationRoot(vaultPath: string): string {
   return join(vaultPath, MIGRATION_DIR);
 }
@@ -787,5 +794,39 @@ export function auditArtifactPaths(vaultPath: string, planHash: string): {
     journal: journalPath(vaultPath, planHash),
     report: reportPath(vaultPath, planHash),
     snapshot: snapshotPath(vaultPath, planHash),
+  };
+}
+
+/** Read the latest valid apply report for operational status output. */
+export async function getAuditMaintenanceStatus(vaultPath: string): Promise<AuditMaintenanceStatus> {
+  const reportsDir = join(migrationRoot(vaultPath), 'reports');
+  let files: string[];
+  try {
+    files = (await readdir(reportsDir)).filter((file) => file.endsWith('.json'));
+  } catch {
+    return { reportCount: 0 };
+  }
+  const reports: AuditApplyReport[] = [];
+  for (const file of files) {
+    try {
+      const report = await readJson<AuditApplyReport>(join(reportsDir, file));
+      if (report) reports.push(validateReport(report));
+    } catch {
+      // Ignore malformed or tampered reports in status; apply/rollback remain strict.
+    }
+  }
+  reports.sort((left, right) => right.completed_at.localeCompare(left.completed_at));
+  const latest = reports[0];
+  return {
+    reportCount: reports.length,
+    ...(latest ? {
+      lastRun: {
+        plan_hash: latest.plan_hash,
+        status: latest.status,
+        started_at: latest.started_at,
+        completed_at: latest.completed_at,
+        completed_action_ids: latest.completed_action_ids,
+      },
+    } : {}),
   };
 }

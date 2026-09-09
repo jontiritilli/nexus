@@ -1446,6 +1446,8 @@ export interface PruneEligibilityOptions {
 }
 
 function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
+  ageDays: number;
+  horizonDays: number;
   oldEnough: boolean;
   lowWeight: boolean;
   protectedDecision: boolean;
@@ -1468,6 +1470,8 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
     lifecycleMultiplier *
     evidenceMultiplier);
   return {
+    ageDays,
+    horizonDays: horizon,
     oldEnough: ageDays > horizon,
     lowWeight: status === 'active' ? memory.weight < 0.4 : true,
     protectedDecision: memory.type === 'decision',
@@ -1475,15 +1479,47 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
   };
 }
 
+export interface PruneAssessment {
+  candidate: boolean;
+  reason: string;
+  ageDays: number;
+  horizonDays: number;
+}
+
+/** Explain the exact stale-handling decision without mutating the memory. */
+export function assessPruneEligibility(
+  memory: Memory,
+  opts: PruneEligibilityOptions = {},
+): PruneAssessment {
+  const signals = pruneSignals(memory, opts);
+  let reason: string;
+  if (signals.protectedDecision) {
+    reason = 'retained: decisions are permanently protected';
+  } else if (signals.protectedContested) {
+    reason = 'retained: contested memories require human resolution';
+  } else if (!signals.oldEnough) {
+    reason = `retained: age is within the ${signals.horizonDays}-day evidence/lifecycle horizon`;
+  } else if (!signals.lowWeight) {
+    reason = 'retained: active memory weight is at or above 0.4';
+  } else {
+    reason = `stale candidate: age exceeds the ${signals.horizonDays}-day horizon and weight is below 0.4`;
+  }
+  return {
+    candidate: !signals.protectedDecision &&
+      !signals.protectedContested &&
+      signals.oldEnough &&
+      signals.lowWeight,
+    reason,
+    ageDays: signals.ageDays,
+    horizonDays: signals.horizonDays,
+  };
+}
+
 export function isPruneCandidate(
   memory: Memory,
   opts: PruneEligibilityOptions = {},
 ): boolean {
-  const signals = pruneSignals(memory, opts);
-  return !signals.protectedDecision &&
-    !signals.protectedContested &&
-    signals.oldEnough &&
-    signals.lowWeight;
+  return assessPruneEligibility(memory, opts).candidate;
 }
 
 export interface PruneMaintenanceStatus {

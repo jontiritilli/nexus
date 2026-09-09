@@ -1,4 +1,6 @@
 import { listEpisodes } from '../episodes.js';
+import { normalizeProjectId } from '../project.js';
+import { paginateByCreated } from '../pagination.js';
 
 export const episodeListTool = {
   definition: {
@@ -19,7 +21,11 @@ export const episodeListTool = {
         },
         limit: {
           type: 'number',
-          description: 'Max episodes to return (default 5).',
+          description: 'Page size from 1 to 100 (default 5).',
+        },
+        cursor: {
+          type: 'string',
+          description: 'Opaque next cursor returned by the previous page.',
         },
         year_month: {
           type: 'string',
@@ -34,26 +40,36 @@ export const episodeListTool = {
       const episodes = await listEpisodes({
         project: args.project,
         tags: args.tags,
-        limit: args.limit ?? 5,
         yearMonth: args.year_month,
       });
+      const scope = JSON.stringify({
+        project: normalizeProjectId(args.project ?? ''),
+        tags: Array.isArray(args.tags) ? [...args.tags].sort() : [],
+        yearMonth: args.year_month ?? '',
+      });
+      const page = paginateByCreated(episodes, {
+        kind: 'episode',
+        scope,
+        limit: Number(args.limit ?? 5),
+        cursor: args.cursor,
+      });
 
-      if (episodes.length === 0) {
+      if (page.items.length === 0) {
         return {
-          content: [{ type: 'text', text: 'No episodes found.' }],
+          content: [{ type: 'text', text: `No episodes found on this page. Total matching: ${page.total}.` }],
         };
       }
 
-      const lines = episodes.map(
+      const lines = page.items.map(
         (e) =>
-          `### ${e.id}\n**${e.title}** — ${e.created}${e.project ? ` (${e.project})` : ''}\nTags: ${e.tags.join(', ') || 'none'}\n\n${e.summary}`
+          `### ${e.id}\n**${e.title}** — ${e.created}${e.project ? ` (${e.project})` : ''}\nTags: ${e.tags.join(', ') || 'none'}\nMemory IDs: ${e.memoryIds.join(', ') || 'none'}\n\n${e.summary}`
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: `${episodes.length} episodes:\n\n${lines.join('\n\n---\n\n')}`,
+            text: `Showing ${page.items.length} of ${page.total} matching episodes.\n${page.nextCursor ? `Next cursor: ${page.nextCursor}` : 'End of results.'}\n\n${lines.join('\n\n---\n\n')}`,
           },
         ],
       };

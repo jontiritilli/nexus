@@ -67,7 +67,7 @@ nexus audit rollback <apply-report-path>
 
 The analyzer reports exact and semantic duplicates, duplicate IDs, empty or
 malformed files, scope and project aliases, tag cleanup, stale records,
-legacy schema upgrades, prose-only supersession, compound and long memories, missing summaries, and
+legacy schema upgrades, prose-only supersession, compound memories, missing summaries, and
 credential-like content. Every finding includes stable IDs, before/after state,
 confidence, evidence, risk, dependencies, and whether human review is required.
 Memory bodies are represented by hashes and lengths in the plan rather than
@@ -114,6 +114,10 @@ its lifecycle-adjusted age horizon has passed and it is not protected:
 The base horizon is 90 days multiplied by confidence. Evidence extends it by
 50%. Age is measured from `last_accessed`, falling back to `created`. Lifetime
 access count is reported for audit purposes but no longer blocks stale handling.
+`nexus status` reports the candidate count and last prune/audit-apply runs;
+`nexus status --stale-details` explains the exact retention or stale decision
+for every memory. The MCP `get_memory` and paginated `list_memories` responses
+expose the same read-only explanation alongside lifecycle and provenance data.
 
 ---
 

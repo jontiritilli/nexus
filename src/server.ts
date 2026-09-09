@@ -15,12 +15,13 @@ import { feedbackTool } from './tools/feedback.js';
 import { episodeSaveTool } from './tools/episode-save.js';
 import { episodeListTool } from './tools/episode-list.js';
 import { episodeDeleteTool } from './tools/episode-delete.js';
+import { RUNTIME_VERSION } from './version.js';
 
 const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, updateTool, moveTool, supersedeTool, similarTool, feedbackTool, episodeSaveTool, episodeListTool, episodeDeleteTool];
 
 export async function startMcpServer(): Promise<void> {
   const server = new Server(
-    { name: 'nexus', version: '1.0.0' },
+    { name: 'nexus', version: RUNTIME_VERSION },
     { capabilities: { tools: {} } }
   );
 

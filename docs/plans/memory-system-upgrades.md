@@ -1,6 +1,6 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0–P2 merged, P3 retrieval quality in progress
+Status: active; P0–P2 merged, P3 parts 1–2 and build identity complete locally
 Owner: Nexus maintainers
 Started: 2026-09-08
 Branch: `codex/nexus-memory-p3-retrieval`
@@ -49,9 +49,9 @@ rebuilding here affects subsequent local hook and MCP processes.
   reviewed backfill.
 - Older indexes still use one vector per memory until rebuilt; current builds
   preserve long-body coverage with deterministic chunks.
-- MCP list/get responses omit metadata needed for auditing and bulk review.
-- Runtime CLI and MCP versions are hardcoded as `1.0.0`; builds are currently
-  distinguishable only by Git branch and commit.
+- Retrieval/extraction metrics still need source/rank/component attribution and
+  non-reversible query correlation.
+- Release-candidate observation, promotion, and rollback rehearsal remain.
 
 ## Non-negotiable principles
 
@@ -76,7 +76,7 @@ implementation units within those phases.
 | P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | complete; merged in PRs #18 and #19 |
 | P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | complete; merged in PR #20 |
 | P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | complete; merged in PR #21 |
-| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | part 1 complete locally |
+| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | parts 1–2 and build identity complete locally |
 
 ### P0: integrity and operational safety
 
@@ -161,8 +161,8 @@ P3 makes the upgraded corpus explainable and deployable:
 | 1 | P1 | Versioned memory schema and compatibility | complete; merged in PR #20 |
 | 2 | P1 | Lifecycle-aware extraction and mutation | complete; merged in PR #20 |
 | 3 | P2 | Proposal-first retroactive audit and migration | complete; merged in PR #21 |
-| 4 | P3 | Retrieval, MCP, and observability improvements | retrieval representation complete locally; MCP/observability next |
-| 5 | P3 | Release, migration rehearsal, and rollout | not started |
+| 4 | P3 | Retrieval, MCP, and observability improvements | retrieval and MCP/CLI complete locally; metrics next |
+| 5 | P3 | Release, migration rehearsal, and rollout | build identity complete locally; rehearsal and rollout pending |
 
 Milestone 0 was classified as P0 during the audit. It is intentionally the
 first work on the P1 development branch because reliable extraction is a
@@ -219,8 +219,8 @@ prerequisite for introducing richer schema and lifecycle actions.
 - A disposable compiled build completed a successful extraction, suppressed an
   immediate duplicate Stop through debounce, and reported the expected healthy
   state without changing the repository's live `dist` build.
-- The package/runtime version remains `1.0.0`; shared version plus source
-  revision identity remains explicitly scheduled for P3.
+- At this P0-B checkpoint the package/runtime version remained `1.0.0`; shared
+  version plus source revision identity was subsequently delivered in P3.
 
 ## Milestone 1 [P1]: versioned memory schema
 
@@ -474,14 +474,35 @@ excluded.
 
 ### MCP and CLI
 
-- Return full metadata from `get_memory` without recording access.
-- Add cursor-based pagination to `list_memories` and episode listing.
-- Include lifecycle, scope, confidence, access, sensitivity, and provenance
+- [x] Return full metadata from `get_memory` without recording access.
+- [x] Add filter-bound, cursor-based pagination to `list_memories` and episode
+  listing, ordered by creation time and canonical ID.
+- [x] Include lifecycle, scope, temporal, confidence, access, sensitivity, and provenance
   summaries in audit-oriented responses.
-- Add explicit audit/plan/apply commands without overloading `reflect`.
-- Show stale-candidate counts, last prune/audit run, and the reason each memory
+- [x] Add explicit audit/plan/apply commands without overloading `reflect`
+  (delivered in P2).
+- [x] Show stale-candidate counts, last prune/audit-apply run, and the reason each memory
   is retained or proposed for archival.
-- Keep mutation tools narrow and mechanically validated.
+- [x] Keep mutation tools narrow and mechanically validated; part 2 changes
+  read-only surfaces only.
+
+Part 2 adds stable keyset pages that do not repeat older records when new items
+arrive between reads. Cursors are opaque, bound to the tool and active filters,
+and rejected when malformed or reused with a different query. Memory reads now
+include schema, lifecycle, temporal, scope, access, confidence, evidence,
+ancestry, sensitivity, provenance-event summary, and the same stale-handling
+decision used by maintenance. Episode pages include linked memory IDs. CLI
+status scans only checksum-valid audit apply reports and can print every
+memory's retention reason with `--stale-details`.
+
+Part 2 implementation evidence (2026-09-09): 231 automated tests pass across
+22 files, including stable insertion-safe pages, creation-time tie-breaking,
+malformed and cross-filter cursor rejection, full metadata without access
+mutation, episode memory links, prune-decision explanations, and latest valid
+audit-report discovery. Both TypeScript checks, the production build, and a
+compiled `nexus status` smoke test pass against the local 159-memory vault.
+Compiled MCP handlers also returned the first of 159 memory records and the
+first of 41 Nexus episodes with opaque continuation cursors.
 
 ### Metrics
 
@@ -505,12 +526,21 @@ excluded.
 
 ### Build identity
 
-- Use `package.json` as the release-version source.
-- Expose the same version through CLI, MCP server metadata, and status output.
-- Add a build revision sourced from Git or CI without modifying tracked files.
-- Make `nexus --version` report both values, for example
+- [x] Use `package.json` as the release-version source (`1.1.0-rc.1`).
+- [x] Expose the same version through CLI, MCP server metadata, status output,
+  and audit plans.
+- [x] Add a build revision sourced from Git or CI without modifying tracked
+  files; build metadata is generated only inside ignored `dist/` output.
+- [x] Make `nexus --version` report both values, for example
   `1.1.0-rc.1+g<sha>`.
-- Tag release candidates and releases (`v1.1.0-rc.1`, then `v1.1.0`).
+- [ ] Tag release candidates and releases (`v1.1.0-rc.1`, then `v1.1.0`).
+
+Build-identity evidence (2026-09-09): the compiled CLI reports
+`1.1.0-rc.1+g70cf945a683d.dirty`, correctly identifying both its source commit
+and uncommitted P3 part 2/version work. Package, CLI, MCP, status, and audit code
+all consume the shared runtime identity. Clean committed builds omit `.dirty`.
+The complete suite passes 233 tests across 23 files, both TypeScript checks, and
+the production build.
 
 The proposed P1 release line is `1.1.0` because schema, extraction, and retrieval
 behavior are expanding rather than receiving a patch-only fix.
