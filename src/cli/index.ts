@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
 import { spawnSync } from 'child_process';
+import { resolve } from 'node:path';
 import { resolveAuth } from '../auth.js';
 import { registerAuthCommands } from './auth-commands.js';
 import {
@@ -44,6 +45,16 @@ import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import { mergeSemanticHits } from '../context.js';
+import { analyzeVault } from '../audit.js';
+import { requestLlmAuditSuggestions } from '../audit-llm.js';
+import { verifyHistoricalRetrieval } from '../audit-verify.js';
+import { readAuditPlan, writeAuditPlan } from '../audit-plan.js';
+import {
+  applyAuditPlan,
+  auditArtifactPaths,
+  reviewAuditPlan,
+  rollbackAuditApply,
+} from '../audit-apply.js';
 import {
   deriveProjectFromCwd,
   normalizeProjectId,
@@ -64,6 +75,14 @@ export function parseUnitFloat(value: string): number {
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0 || number > 1) {
     throw new InvalidArgumentError('must be a number between 0 and 1');
+  }
+  return number;
+}
+
+function parsePositiveInt(value: string): number {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number <= 0) {
+    throw new InvalidArgumentError('must be a positive integer');
   }
   return number;
 }
@@ -709,6 +728,144 @@ export function runCli() {
       console.log(`${prefix}Repairs: ${Object.entries(repaired).map(([field, count]) => `${field}=${count}`).join(', ')}`);
       if (reindexed > 0) console.log(`Rebuilt vector index (${reindexed} memories).`);
       if (opts.dryRun) console.log('Dry run: no files were written.');
+    });
+
+  const audit = program
+    .command('audit')
+    .description('Analyze, review, apply, or roll back a durable memory migration plan');
+
+  audit
+    .command('verify')
+    .description('Measure recall of memories linked from historical episodes')
+    .option('--top-k <n>', 'Retrieval cutoff (1–100)', parsePositiveInt, 10)
+    .option('--episodes <n>', 'Maximum recent episodes to evaluate', parsePositiveInt, 100)
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const verification = await verifyHistoricalRetrieval(vaultPath, {
+        topK: opts.topK,
+        episodeLimit: opts.episodes,
+      });
+      console.log(`Evaluated ${verification.episodes_evaluated} of ${verification.episodes_scanned} scanned episodes.`);
+      console.log(`Episode hit rate @${verification.top_k}: ${verification.episode_hit_rate === null ? 'n/a' : `${(verification.episode_hit_rate * 100).toFixed(1)}%`}`);
+      console.log(`Linked-memory recall @${verification.top_k}: ${verification.linked_memory_recall === null ? 'n/a' : `${(verification.linked_memory_recall * 100).toFixed(1)}%`}`);
+      console.log(`Broken historical links: ${verification.broken_links}`);
+      if (verification.misses.length) console.log(`Miss samples: ${verification.misses.map((miss) => miss.episode_id).join(', ')}`);
+    });
+
+  audit
+    .command('analyze')
+    .description('Analyze the vault without changing it and write a reviewable plan')
+    .option('-o, --out <path>', 'Plan output path')
+    .option('--no-semantic', 'Skip semantic near-duplicate analysis')
+    .option('--llm', 'Add Claude-assisted review-only proposals')
+    .option('--threshold <n>', 'Semantic duplicate threshold (0–1)', parseUnitFloat, 0.88)
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const llmSuggestions = opts.llm
+        ? await requestLlmAuditSuggestions(vaultPath)
+        : undefined;
+      const analysis = await analyzeVault(vaultPath, {
+        semantic: opts.semantic,
+        semanticThreshold: opts.threshold,
+        llmSuggestions,
+      });
+      const outputPath = resolve(
+        opts.out ?? `nexus-audit-${analysis.plan.vault_fingerprint.slice(0, 12)}.json`,
+      );
+      await writeAuditPlan(outputPath, analysis.plan);
+      console.log(`Scanned ${analysis.scanned} memories (${analysis.malformed} malformed).`);
+      console.log(`Proposed ${analysis.plan.actions.length} actions:`);
+      for (const [type, count] of Object.entries(analysis.counts).sort()) {
+        console.log(`  ${type}: ${count}`);
+      }
+      console.log(`Plan: ${outputPath}`);
+      console.log(`Hash: ${analysis.plan.plan_hash}`);
+      console.log('No vault files were changed. Review the plan before applying it.');
+    });
+
+  audit
+    .command('plan <plan>')
+    .description('Show action IDs and review state for an audit plan')
+    .option('--pending', 'Show only pending actions')
+    .action(async (planPath, opts) => {
+      const plan = await readAuditPlan(resolve(planPath));
+      const actions = opts.pending
+        ? plan.actions.filter((action) => action.decision === 'pending')
+        : plan.actions;
+      console.log(`Plan ${plan.plan_hash}`);
+      console.log(`Vault ${plan.vault_fingerprint}`);
+      console.log(`${actions.length} actions:`);
+      for (const action of actions) {
+        console.log(
+          `  ${action.action_id} [${action.decision}/${action.risk}] ${action.action_type} — ${action.explanation}`,
+        );
+        console.log(`    memories: ${action.memory_ids.join(', ')}`);
+        if (action.depends_on.length) console.log(`    requires: ${action.depends_on.join(', ')}`);
+      }
+    });
+
+  audit
+    .command('review <plan>')
+    .description('Approve or reject individual actions in a plan')
+    .option('--approve <ids>', 'Comma-separated action IDs to approve')
+    .option('--reject <ids>', 'Comma-separated action IDs to reject')
+    .option('--approve-safe', 'Approve all low-risk actions that do not require review')
+    .action(async (planPath, opts) => {
+      const ids = (value?: string): string[] => value
+        ? value.split(',').map((id) => id.trim()).filter(Boolean)
+        : [];
+      const updated = await reviewAuditPlan(resolve(planPath), {
+        approve: ids(opts.approve),
+        reject: ids(opts.reject),
+        approveSafe: opts.approveSafe,
+      });
+      const counts = updated.actions.reduce<Record<string, number>>((result, action) => {
+        result[action.decision] = (result[action.decision] ?? 0) + 1;
+        return result;
+      }, {});
+      console.log(`Updated plan: ${resolve(planPath)}`);
+      console.log(`Hash: ${updated.plan_hash}`);
+      console.log(`Approved: ${counts.approved ?? 0} | Rejected: ${counts.rejected ?? 0} | Pending: ${counts.pending ?? 0}`);
+    });
+
+  audit
+    .command('apply <plan>')
+    .description('Apply approved actions with snapshot, journal, resume, and rollback support')
+    .option('--actions <ids>', 'Apply only these approved comma-separated action IDs')
+    .option('--dry-run', 'Validate the plan and selected actions without writing anything')
+    .action(async (planPath, opts) => {
+      const resolvedPlan = resolve(planPath);
+      const vaultPath = await getVaultPath();
+      const actionIds = typeof opts.actions === 'string'
+        ? opts.actions.split(',').map((id: string) => id.trim()).filter(Boolean)
+        : undefined;
+      const report = await applyAuditPlan(resolvedPlan, vaultPath, {
+        actionIds,
+        dryRun: opts.dryRun,
+      });
+      console.log(`${report.status === 'dry-run' ? 'Validated' : report.no_op ? 'Already applied' : 'Applied'} ${report.selected_action_ids.length} actions.`);
+      console.log(`Original vault: ${report.original_vault_fingerprint}`);
+      console.log(`Current vault:  ${report.applied_vault_fingerprint}`);
+      if (report.status !== 'dry-run') {
+        const paths = auditArtifactPaths(vaultPath, report.plan_hash);
+        console.log(`Snapshot: ${paths.snapshot}`);
+        console.log(`Journal:  ${paths.journal}`);
+        console.log(`Report:   ${paths.report}`);
+        if (report.retrieval_verification) {
+          const verification = report.retrieval_verification;
+          console.log(`Historical episode hit rate @${verification.top_k}: ${verification.episode_hit_rate === null ? 'n/a' : `${(verification.episode_hit_rate * 100).toFixed(1)}%`}`);
+        }
+      }
+    });
+
+  audit
+    .command('rollback <report>')
+    .description('Restore a completed or interrupted apply from its verified snapshot')
+    .action(async (applyReportPath) => {
+      const vaultPath = await getVaultPath();
+      const report = await rollbackAuditApply(resolve(applyReportPath), vaultPath);
+      console.log(report.no_op ? 'Migration was already rolled back.' : 'Migration rolled back successfully.');
+      console.log(`Restored vault: ${report.original_vault_fingerprint}`);
     });
 
   program

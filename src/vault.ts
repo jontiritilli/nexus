@@ -9,7 +9,7 @@ import {
   stat,
   unlink,
 } from 'fs/promises';
-import { basename, join, dirname } from 'path';
+import { basename, isAbsolute, join, dirname, relative, resolve, sep } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
@@ -88,6 +88,9 @@ const TYPE_TO_SUBDIR: Record<MemoryType, string> = {
   style: 'style',
   decision: 'decisions',
 };
+const SUBDIR_TO_TYPE = new Map(
+  Object.entries(TYPE_TO_SUBDIR).map(([type, subdir]) => [subdir, type as MemoryType]),
+);
 
 const CONFIG_PATH = join(homedir(), '.nexus', 'config.json');
 const DEFAULT_VAULT_PATH = join(homedir(), 'obsidian', 'nexus');
@@ -177,6 +180,7 @@ function now(): string {
 
 const MEMORY_LOCK_TIMEOUT_MS = 5_000;
 const MEMORY_LOCK_STALE_MS = 30_000;
+const MIGRATION_LOCK_PATH = join('_migrations', 'apply.lock');
 
 function memoryLockPath(vaultPath: string, id: string): string {
   const key = createHash('sha256').update(id).digest('hex');
@@ -187,12 +191,36 @@ async function wait(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function assertNoForeignMigrationLock(vaultPath: string): Promise<void> {
+  try {
+    const path = join(vaultPath, MIGRATION_LOCK_PATH);
+    const raw = await readFile(path, 'utf-8');
+    const ownerPid = Number.parseInt(raw.split('\n')[0], 10);
+    if (ownerPid === process.pid) return;
+    if (Number.isInteger(ownerPid) && ownerPid > 0) {
+      try {
+        process.kill(ownerPid, 0);
+      } catch (processError) {
+        if ((processError as NodeJS.ErrnoException).code === 'ESRCH') {
+          await unlink(path).catch(() => {});
+          return;
+        }
+      }
+    }
+    throw new Error('Memory writes are paused while an audit migration is applying or rolling back.');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+}
+
 /** Serialize memory mutations across overlapping hook processes. */
 async function withMemoryLock<T>(
   vaultPath: string,
   id: string,
   operation: () => Promise<T>,
 ): Promise<T> {
+  await assertNoForeignMigrationLock(vaultPath);
   const lockPath = memoryLockPath(vaultPath, id);
   await mkdir(dirname(lockPath), { recursive: true });
   const started = Date.now();
@@ -202,6 +230,10 @@ async function withMemoryLock<T>(
       const handle = await open(lockPath, 'wx');
       try {
         await handle.writeFile(`${process.pid}\n${now()}\n`, 'utf-8');
+        // Close the race where a migration lock was acquired after the first
+        // check but before this memory lock. The migration waits for existing
+        // memory locks to drain before snapshotting.
+        await assertNoForeignMigrationLock(vaultPath);
         return await operation();
       } finally {
         await handle.close().catch(() => {});
@@ -210,10 +242,28 @@ async function withMemoryLock<T>(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 
-      // Recover from a process that exited while holding the lock.
+      // Recover only locks with a verifiably dead owner. A live operation may
+      // legitimately hold the lock beyond the age threshold while indexing.
       try {
         const info = await stat(lockPath);
-        if (Date.now() - info.mtimeMs > MEMORY_LOCK_STALE_MS) {
+        let ownerPid = Number.NaN;
+        try {
+          ownerPid = Number.parseInt((await readFile(lockPath, 'utf-8')).split('\n')[0], 10);
+        } catch {
+          // A fresh lock can briefly be empty before its owner writes the PID.
+        }
+        let ownerDead = false;
+        const hasValidOwner = Number.isInteger(ownerPid) && ownerPid > 0;
+        if (hasValidOwner) {
+          try {
+            process.kill(ownerPid, 0);
+          } catch (processError) {
+            ownerDead = (processError as NodeJS.ErrnoException).code === 'ESRCH';
+          }
+        }
+        const unverifiableAndStale = !hasValidOwner &&
+          Date.now() - info.mtimeMs > MEMORY_LOCK_STALE_MS;
+        if (ownerDead || unverifiableAndStale) {
           await unlink(lockPath).catch(() => {});
           continue;
         }
@@ -364,18 +414,6 @@ export async function saveMemory(params: {
     project,
     filename,
   );
-  const create = async () => {
-    // Imports and migrations can supply IDs. Refuse to create a second file
-    // for an existing logical memory; callers must use updateMemory instead.
-    if (params.id && await findMemoryByIdUncached(vaultPath, id)) {
-      throw new Error(`Memory already exists: ${id}`);
-    }
-    await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
-  };
-  if (params.id) await withMemoryLock(vaultPath, id, create);
-  else await create();
-  invalidateCache();
-
   const memory: Memory = {
     id,
     type: params.type,
@@ -396,22 +434,32 @@ export async function saveMemory(params: {
     ...(params.session_id ? { session_id: params.session_id } : {}),
     ...(params.derived_from?.length ? { derived_from: params.derived_from } : {}),
   };
-  upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
-    type: memory.type,
-    tier: memory.tier,
-    project: memory.project,
-    filePath: memory.filePath,
-  }).catch(() => {});
-  if ((params.provenance ?? 'created') === 'created') {
-    logEvent(vaultPath, {
-      ts,
-      memory_id: id,
-      event: 'created',
-      ...(params.source ? { source: params.source } : {}),
-      ...(params.session_id ? { session_id: params.session_id } : {}),
-      ...(memory.evidence_refs.length ? { evidence_refs: memory.evidence_refs } : {}),
+  const create = async () => {
+    // Imports and migrations can supply IDs. Refuse to create a second file
+    // for an existing logical memory; callers must use updateMemory instead.
+    if (params.id && await findMemoryByIdUncached(vaultPath, id)) {
+      throw new Error(`Memory already exists: ${id}`);
+    }
+    await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
+    await upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
+      type: memory.type,
+      tier: memory.tier,
+      project: memory.project,
+      filePath: memory.filePath,
     }).catch(() => {});
-  }
+    if ((params.provenance ?? 'created') === 'created') {
+      await logEvent(vaultPath, {
+        ts,
+        memory_id: id,
+        event: 'created',
+        ...(params.source ? { source: params.source } : {}),
+        ...(params.session_id ? { session_id: params.session_id } : {}),
+        ...(memory.evidence_refs.length ? { evidence_refs: memory.evidence_refs } : {}),
+      }).catch(() => {});
+    }
+  };
+  await withMemoryLock(vaultPath, id, create);
+  invalidateCache();
   return memory;
 }
 
@@ -453,6 +501,15 @@ function frontmatterDate(value: unknown, fallback = ''): string {
   return typeof value === 'string' && value ? value : fallback;
 }
 
+function frontmatterTags(value: unknown): string[] {
+  const tags = Array.isArray(value)
+    ? value.filter((tag): tag is string => typeof tag === 'string')
+    : typeof value === 'string'
+      ? value.split(',')
+      : [];
+  return tags.map((tag) => tag.trim()).filter(Boolean);
+}
+
 function sanitizeFrontmatter(data: Record<string, unknown>): void {
   data.weight = finiteNumber(data.weight, 0.5);
   data.confidence = finiteNumber(data.confidence, 1);
@@ -475,8 +532,8 @@ export async function writeMemoryFile(filePath: string, content: string, data: R
 export async function touchMemory(m: Memory): Promise<void> {
   try {
     const vaultPath = await getVaultPath();
-    let reinforcement: { from: number; to: number } | undefined;
     await withMemoryLock(vaultPath, m.id, async () => {
+      let reinforcement: { from: number; to: number } | undefined;
       // Re-read under the lock. If another operation already deleted this
       // memory, returning here prevents a late touch from recreating it.
       const raw = await readFile(m.filePath, 'utf-8');
@@ -511,16 +568,16 @@ export async function touchMemory(m: Memory): Promise<void> {
 
       await writeMemoryFile(current.filePath, parsed.content, parsed.data);
       invalidateCache();
+      if (reinforcement) {
+        await logEvent(vaultPath, {
+          ts: now(),
+          memory_id: m.id,
+          event: 'reinforced',
+          from: reinforcement.from,
+          to: reinforcement.to,
+        }).catch(() => {});
+      }
     });
-    if (reinforcement) {
-      logEvent(vaultPath, {
-        ts: now(),
-        memory_id: m.id,
-        event: 'reinforced',
-        from: reinforcement.from,
-        to: reinforcement.to,
-      }).catch(() => {});
-    }
   } catch {
     // non-fatal
   }
@@ -534,15 +591,30 @@ export function parseMemoryFile(
   const parsed = matter(raw);
   const d = parsed.data;
   const content = parsed.content.trim();
-  const project = d.project || '';
+  const parentDir = dirname(filePath);
+  const typeDir = basename(parentDir);
+  const scopeDir = dirname(parentDir);
+  const scopeName = basename(scopeDir);
+  const inferredType = SUBDIR_TO_TYPE.get(typeDir);
+  const inferredTier: Tier = scopeName === 'global' ? 'global' : 'project';
+  const inferredProject = inferredTier === 'project' && basename(dirname(scopeDir)) === 'projects'
+    ? scopeName
+    : '';
+  const project = typeof d.project === 'string' && d.project
+    ? d.project
+    : inferredProject;
   const created = frontmatterDate(d.created);
   const schema = resolveMemorySchema(d, { content, project, created });
   return {
     id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
-    type: (d.type || 'preference') as MemoryType,
-    tier: (d.tier || 'global') as Tier,
+    type: TYPE_DIRS.includes(d.type as MemoryType)
+      ? d.type as MemoryType
+      : inferredType ?? 'preference',
+    tier: ['global', 'project'].includes(d.tier as string)
+      ? d.tier as Tier
+      : inferredTier,
     project,
-    tags: d.tags || [],
+    tags: frontmatterTags(d.tags),
     created,
     last_accessed: frontmatterDate(d.last_accessed, created),
     last_decayed: frontmatterDate(d.last_decayed, created),
@@ -559,6 +631,23 @@ export function parseMemoryFile(
   };
 }
 
+export function resolveIndexedMemoryPath(vaultPath: string, filePath: string): string | null {
+  const indexedPath = isAbsolute(filePath)
+    ? resolve(filePath)
+    : resolve(vaultPath, filePath);
+  const relativePath = relative(resolve(vaultPath), indexedPath);
+  const parts = relativePath.split(sep);
+  const canonical = relativePath !== '' &&
+    relativePath !== '..' &&
+    !relativePath.startsWith(`..${sep}`) &&
+    (
+      (parts[0] === 'global' && parts.length === 3 && SUBDIR_TO_TYPE.has(parts[1])) ||
+      (parts[0] === 'projects' && parts.length === 4 && SUBDIR_TO_TYPE.has(parts[2]))
+    ) &&
+    indexedPath.endsWith('.md');
+  return canonical ? indexedPath : null;
+}
+
 async function findMemoryByIdUncached(
   vaultPath: string,
   id: string,
@@ -572,9 +661,11 @@ async function findMemoryByIdUncached(
     // stale. Disk remains the source of truth.
   }
   if (filePath) {
+    const indexedPath = resolveIndexedMemoryPath(vaultPath, filePath);
     try {
-      const raw = await readFile(filePath, 'utf-8');
-      const memory = parseMemoryFile(filePath, raw, id);
+      if (!indexedPath) throw new Error('Indexed memory path is outside the active vault.');
+      const raw = await readFile(indexedPath, 'utf-8');
+      const memory = parseMemoryFile(indexedPath, raw, id);
       if (memory.id === id) return memory;
     } catch {
       // file missing or corrupted — fall through to scan
@@ -608,16 +699,15 @@ export async function deleteMemory(id: string): Promise<boolean> {
     if (!memory) return false;
     await unlink(memory.filePath);
     invalidateCache();
+    await removeEmbedding(vaultPath, id).catch(() => {});
+    await logEvent(vaultPath, {
+      ts: now(),
+      memory_id: id,
+      event: 'deleted',
+    }).catch(() => {});
     return true;
   });
-  if (!deleted) return false;
-  removeEmbedding(vaultPath, id).catch(() => {});
-  logEvent(vaultPath, {
-    ts: now(),
-    memory_id: id,
-    event: 'deleted',
-  }).catch(() => {});
-  return true;
+  return deleted;
 }
 
 export interface MemoryUpdatePatch {
@@ -634,6 +724,116 @@ export interface MemoryUpdatePatch {
   evidence_refs?: string[];
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
+}
+
+/** Canonical metadata materialized by the reviewed P2 migration workflow. */
+export interface MemoryRepairPatch {
+  id: string;
+  type: MemoryType;
+  tier: Tier;
+  project: string;
+  canonical_project_id: string;
+  tags: string[];
+  created: string;
+  last_accessed: string;
+  last_decayed: string;
+  access_count: number;
+  confidence: number;
+  weight: number;
+  schema_version: number;
+  summary: string;
+  status: MemoryStatus;
+  supersedes: string[];
+  observed_at: string;
+  valid_from?: string;
+  expires_at?: string;
+  evidence_refs: string[];
+  sensitivity: MemorySensitivity;
+  injection_policy: MemoryInjectionPolicy;
+}
+
+/**
+ * Materialize a complete canonical metadata record without changing physical
+ * location. This path is intentionally separate from ordinary user updates;
+ * it exists for reviewed, fingerprinted audit plans repairing legacy files.
+ */
+export async function repairMemoryMetadata(
+  lookupId: string,
+  patch: MemoryRepairPatch,
+): Promise<Memory | null> {
+  if (patch.id !== lookupId) throw new Error('Metadata repair cannot change a memory ID.');
+  if (!TYPE_DIRS.includes(patch.type)) throw new Error('Invalid repair memory type.');
+  if (!['global', 'project'].includes(patch.tier)) throw new Error('Invalid repair memory tier.');
+  if (patch.tier === 'project' && !normalizeProjectId(patch.canonical_project_id || patch.project)) {
+    throw new Error('Project metadata repair requires a canonical project ID.');
+  }
+  if (!isMemoryStatus(patch.status)) throw new Error('Invalid repair memory status.');
+  if (!isMemorySensitivity(patch.sensitivity)) throw new Error('Invalid repair memory sensitivity.');
+  if (!isMemoryInjectionPolicy(patch.injection_policy)) throw new Error('Invalid repair injection policy.');
+  for (const [field, value] of [
+    ['created', patch.created],
+    ['last_accessed', patch.last_accessed],
+    ['last_decayed', patch.last_decayed],
+    ['observed_at', patch.observed_at],
+    ['valid_from', patch.valid_from],
+    ['expires_at', patch.expires_at],
+  ] as const) {
+    if (value !== undefined && value !== '' && !Number.isFinite(Date.parse(value))) {
+      throw new Error(`${field} must be a valid timestamp.`);
+    }
+  }
+  if (
+    !Number.isFinite(patch.weight) || patch.weight < 0 || patch.weight > 1 ||
+    !Number.isFinite(patch.confidence) || patch.confidence < 0 || patch.confidence > 1 ||
+    !Number.isFinite(patch.access_count) || patch.access_count < 0
+  ) {
+    throw new Error('Repair numeric fields must be finite and within their valid ranges.');
+  }
+  const vaultPath = await getVaultPath();
+  const updated = await withMemoryLock(vaultPath, lookupId, async () => {
+    const memory = await findMemoryByIdUncached(vaultPath, lookupId);
+    if (!memory) return null;
+    const raw = await readFile(memory.filePath, 'utf-8');
+    const document = matter(raw);
+    const fields: Array<keyof MemoryRepairPatch> = [
+      'id',
+      'type',
+      'tier',
+      'project',
+      'canonical_project_id',
+      'tags',
+      'created',
+      'last_accessed',
+      'last_decayed',
+      'access_count',
+      'confidence',
+      'weight',
+      'schema_version',
+      'summary',
+      'status',
+      'supersedes',
+      'observed_at',
+      'evidence_refs',
+      'sensitivity',
+      'injection_policy',
+    ];
+    for (const field of fields) document.data[field] = patch[field];
+    for (const field of ['valid_from', 'expires_at'] as const) {
+      if (patch[field]) document.data[field] = patch[field];
+      else delete document.data[field];
+    }
+    await writeMemoryFile(memory.filePath, document.content, document.data);
+    invalidateCache();
+    const repaired = parseMemoryFile(memory.filePath, matter.stringify(document.content, document.data), lookupId);
+    await logEvent(vaultPath, {
+      ts: now(),
+      memory_id: lookupId,
+      event: 'edited',
+      fields: ['schema_version', 'type', 'tier', 'project', 'canonical_project_id', 'summary'],
+    }).catch(() => {});
+    return repaired;
+  });
+  return updated;
 }
 
 export async function updateMemory(
@@ -666,8 +866,8 @@ export async function updateMemory(
     }
   }
   const vaultPath = await getVaultPath();
-  let refreshedDerivedSummary = false;
   const updated = await withMemoryLock(vaultPath, id, async () => {
+    let refreshedDerivedSummary = false;
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
     const raw = await readFile(memory.filePath, 'utf-8');
@@ -728,60 +928,56 @@ export async function updateMemory(
       parsed.data,
     );
     invalidateCache();
-    return parseMemoryFile(
+    const result = parseMemoryFile(
       memory.filePath,
       matter.stringify('\n' + newContent.trim(), parsed.data),
       id,
     );
+    // Keep derived index/provenance writes inside the memory lock so a
+    // migration cannot snapshot between the canonical write and its side effects.
+    if (
+      patch.content !== undefined ||
+      patch.tags !== undefined ||
+      patch.derived_from !== undefined
+    ) {
+      await upsertEmbedding(vaultPath, id, memoryEmbedText(result), {
+        type: result.type,
+        tier: result.tier,
+        project: result.project,
+        filePath: result.filePath,
+      }).catch(() => {});
+    }
+    const changedFields = (
+      [
+        'content',
+        'tags',
+        'weight',
+        'confidence',
+        'derived_from',
+        'summary',
+        'status',
+        'observed_at',
+        'valid_from',
+        'expires_at',
+        'evidence_refs',
+        'sensitivity',
+        'injection_policy',
+      ] as const
+    ).filter((field) => patch[field] !== undefined);
+    if (refreshedDerivedSummary && !changedFields.includes('summary')) changedFields.push('summary');
+    if (changedFields.length) {
+      await logEvent(vaultPath, {
+        ts: now(),
+        memory_id: id,
+        event: 'edited',
+        fields: changedFields,
+        ...(opts.source ? { source: opts.source } : {}),
+        ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+        ...(opts.evidenceRefs?.length ? { evidence_refs: opts.evidenceRefs } : {}),
+      }).catch(() => {});
+    }
+    return result;
   });
-  if (!updated) return null;
-
-  // Re-embed when content OR tags change: memoryEmbedText folds tags into the
-  // embedding input, so a tag-only edit would otherwise leave the vector stale.
-  if (
-    patch.content !== undefined ||
-    patch.tags !== undefined ||
-    patch.derived_from !== undefined
-  ) {
-    upsertEmbedding(vaultPath, id, memoryEmbedText(updated), {
-      type: updated.type,
-      tier: updated.tier,
-      project: updated.project,
-      filePath: updated.filePath,
-    }).catch(() => {});
-  }
-  const changedFields = (
-    [
-      'content',
-      'tags',
-      'weight',
-      'confidence',
-      'derived_from',
-      'summary',
-      'status',
-      'observed_at',
-      'valid_from',
-      'expires_at',
-      'evidence_refs',
-      'sensitivity',
-      'injection_policy',
-    ] as const
-  )
-    .filter((f) => patch[f] !== undefined);
-  if (refreshedDerivedSummary && !changedFields.includes('summary')) {
-    changedFields.push('summary');
-  }
-  if (changedFields.length) {
-    logEvent(vaultPath, {
-      ts: now(),
-      memory_id: id,
-      event: 'edited',
-      fields: changedFields,
-      ...(opts.source ? { source: opts.source } : {}),
-      ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
-      ...(opts.evidenceRefs?.length ? { evidence_refs: opts.evidenceRefs } : {}),
-    }).catch(() => {});
-  }
   return updated;
 }
 
@@ -852,32 +1048,28 @@ export async function moveMemory(
       }
     }
     invalidateCache();
-    return {
-      before: current,
-      after: parseMemoryFile(
-        destinationPath,
-        matter.stringify(document.content, document.data),
-        id,
-      ),
-    };
+    const after = parseMemoryFile(
+      destinationPath,
+      matter.stringify(document.content, document.data),
+      id,
+    );
+    await upsertEmbedding(vaultPath, id, memoryEmbedText(after), {
+      type: after.type,
+      tier: after.tier,
+      project: after.project,
+      filePath: after.filePath,
+    }).catch(() => {});
+    await logEvent(vaultPath, {
+      ts: now(),
+      memory_id: id,
+      event: 'moved',
+      fields: ['type', 'tier', 'project', 'canonical_project_id'],
+      from_scope: memoryScope(current),
+      to_scope: memoryScope(after),
+    }).catch(() => {});
+    return after;
   });
-  if (!moved) return null;
-
-  upsertEmbedding(vaultPath, id, memoryEmbedText(moved.after), {
-    type: moved.after.type,
-    tier: moved.after.tier,
-    project: moved.after.project,
-    filePath: moved.after.filePath,
-  }).catch(() => {});
-  await logEvent(vaultPath, {
-    ts: now(),
-    memory_id: id,
-    event: 'moved',
-    fields: ['type', 'tier', 'project', 'canonical_project_id'],
-    from_scope: memoryScope(moved.before),
-    to_scope: memoryScope(moved.after),
-  }).catch(() => {});
-  return moved.after;
+  return moved;
 }
 
 export interface SupersessionResult {
@@ -956,7 +1148,7 @@ export async function supersedeMemory(
     }
 
     invalidateCache();
-    return {
+    const result = {
       predecessor: parseMemoryFile(
         predecessor.filePath,
         matter.stringify(predecessorDocument.content, predecessorDocument.data),
@@ -969,24 +1161,23 @@ export async function supersedeMemory(
       ),
       changed: true,
     };
+    await removeEmbedding(vaultPath, predecessorId).catch(() => {});
+    await upsertEmbedding(vaultPath, successorId, memoryEmbedText(result.successor), {
+      type: result.successor.type,
+      tier: result.successor.tier,
+      project: result.successor.project,
+      filePath: result.successor.filePath,
+    }).catch(() => {});
+    await logEvent(vaultPath, {
+      ts: now(),
+      memory_id: predecessorId,
+      event: 'superseded',
+      related_memory_id: successorId,
+      evidence_refs: opts.evidenceRefs ?? [],
+      ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+    }).catch(() => {});
+    return result;
   });
-  if (!result || !result.changed) return result;
-
-  removeEmbedding(vaultPath, predecessorId).catch(() => {});
-  upsertEmbedding(vaultPath, successorId, memoryEmbedText(result.successor), {
-    type: result.successor.type,
-    tier: result.successor.tier,
-    project: result.successor.project,
-    filePath: result.successor.filePath,
-  }).catch(() => {});
-  await logEvent(vaultPath, {
-    ts: now(),
-    memory_id: predecessorId,
-    event: 'superseded',
-    related_memory_id: successorId,
-    evidence_refs: opts.evidenceRefs ?? [],
-    ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
-  }).catch(() => {});
   return result;
 }
 
@@ -1052,19 +1243,13 @@ export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
 
   const memories: Memory[] = [];
 
-  async function scanDir(
-    dir: string,
-    defaultTier: Tier,
-    defaultProject: string,
-  ) {
+  async function scanDir(dir: string) {
     try {
       const files = await listMarkdownFiles(dir);
       for (const filePath of files) {
         try {
           const raw = await readFile(filePath, 'utf-8');
           const m = parseMemoryFile(filePath, raw);
-          if (!m.tier || m.tier === 'global') m.tier = defaultTier;
-          if (!m.project) m.project = defaultProject;
           if (!m.canonical_project_id) {
             m.canonical_project_id = normalizeProjectId(m.project);
           }
@@ -1079,11 +1264,7 @@ export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
   }
 
   for (const type of TYPE_DIRS) {
-    await scanDir(
-      join(vaultPath, 'global', TYPE_TO_SUBDIR[type]),
-      'global',
-      '',
-    );
+    await scanDir(join(vaultPath, 'global', TYPE_TO_SUBDIR[type]));
   }
 
   try {
@@ -1091,11 +1272,7 @@ export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
     const projects = await readdir(projectsDir);
     for (const proj of projects) {
       for (const type of TYPE_DIRS) {
-        await scanDir(
-          join(projectsDir, proj, TYPE_TO_SUBDIR[type]),
-          'project',
-          proj,
-        );
+        await scanDir(join(projectsDir, proj, TYPE_TO_SUBDIR[type]));
       }
     }
   } catch {
@@ -1392,6 +1569,12 @@ export async function pruneMemories(opts?: {
         if (!current || !isPruneCandidate(current, eligibility)) return false;
         await unlink(current.filePath);
         invalidateCache();
+        await removeEmbedding(vaultPath, m.id).catch(() => {});
+        await logEvent(vaultPath, {
+          ts: now(),
+          memory_id: m.id,
+          event: 'pruned',
+        }).catch(() => {});
         return true;
       });
     } catch {
@@ -1399,12 +1582,6 @@ export async function pruneMemories(opts?: {
     }
     if (pruned) {
       removed.push(m.id);
-      removeEmbedding(vaultPath, m.id).catch(() => {});
-      logEvent(vaultPath, {
-        ts: now(),
-        memory_id: m.id,
-        event: 'pruned',
-      }).catch(() => {});
     }
   }
 
@@ -1428,8 +1605,8 @@ export async function applyFeedback(
   outcome: FeedbackOutcome,
 ): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
-  let lifecycleChanged = false;
   const updated = await withMemoryLock(vaultPath, id, async () => {
+    let lifecycleChanged = false;
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
     const raw = await readFile(memory.filePath, 'utf-8');
@@ -1468,24 +1645,24 @@ export async function applyFeedback(
 
     await writeMemoryFile(memory.filePath, parsed.content, parsed.data);
     invalidateCache();
-    return parseMemoryFile(
+    const result = parseMemoryFile(
       memory.filePath,
       matter.stringify(parsed.content, parsed.data),
       id,
     );
+    await logEvent(vaultPath, {
+      ts: now(),
+      memory_id: id,
+      event: 'feedback',
+      outcome,
+      fields: [
+        ...(outcome === 'helpful' || outcome === 'wrong' ? ['weight'] : []),
+        ...(outcome === 'wrong' || outcome === 'stale' ? ['confidence'] : []),
+        ...(lifecycleChanged ? ['status'] : []),
+      ],
+    }).catch(() => {});
+    return result;
   });
-  if (!updated) return null;
-  logEvent(vaultPath, {
-    ts: now(),
-    memory_id: id,
-    event: 'feedback',
-    outcome,
-    fields: [
-      ...(outcome === 'helpful' || outcome === 'wrong' ? ['weight'] : []),
-      ...(outcome === 'wrong' || outcome === 'stale' ? ['confidence'] : []),
-      ...(lifecycleChanged ? ['status'] : []),
-    ],
-  }).catch(() => {});
   return updated;
 }
 

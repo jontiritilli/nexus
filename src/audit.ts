@@ -1,0 +1,1037 @@
+import { basename, isAbsolute, posix, relative, sep } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
+import matter from 'gray-matter';
+import {
+  deriveMemorySummary,
+  MEMORY_INJECTION_POLICIES,
+  MEMORY_SENSITIVITIES,
+  MEMORY_STATUSES,
+} from './memory-schema.js';
+import { embed, memoryEmbedText } from './embeddings.js';
+import { normalizeProjectId } from './project.js';
+import {
+  isPruneCandidate,
+  listCanonicalMemoryFiles,
+  parseMemoryFile,
+  type Memory,
+  type MemoryMovePatch,
+  type MemoryRepairPatch,
+  type MemoryType,
+  type MemoryUpdatePatch,
+  type Tier,
+} from './vault.js';
+import {
+  AUDIT_PLAN_SCHEMA_VERSION,
+  AUDIT_TOOL_VERSION,
+  computeActionId,
+  finalizePlan,
+  memoryToAuditState,
+  patchAuditState,
+  type AuditAction,
+  type AuditActionSource,
+  type AuditActionType,
+  type AuditMemoryState,
+  type AuditMutation,
+  type AuditPlan,
+  type AuditRisk,
+  fingerprintVault,
+} from './audit-plan.js';
+
+const TYPE_TO_SUBDIR: Record<MemoryType, string> = {
+  preference: 'preferences',
+  pattern: 'patterns',
+  context: 'context',
+  style: 'style',
+  decision: 'decisions',
+};
+const SUBDIR_TO_TYPE = new Map(
+  Object.entries(TYPE_TO_SUBDIR).map(([type, subdir]) => [subdir, type as MemoryType]),
+);
+const MEMORY_TYPES = Object.keys(TYPE_TO_SUBDIR) as MemoryType[];
+const LONG_MEMORY_CHARACTER_THRESHOLD = 1_600;
+const GENERIC_SINGLETON_TAGS = new Set(['general', 'memory', 'misc', 'note', 'notes', 'other']);
+
+interface ScannedMemory {
+  memory: Memory;
+  state: AuditMemoryState;
+  data: Record<string, unknown>;
+  physical: { tier: Tier; project: string; type: MemoryType };
+  repair?: {
+    patch: MemoryRepairPatch;
+    reasons: string[];
+    reviewRequired: boolean;
+  };
+}
+
+export interface MalformedAuditRecord {
+  id: string;
+  file_path: string;
+  issues: string[];
+}
+
+export interface LlmAuditSuggestion {
+  action_type: 'compound-memory' | 'prose-supersession' | 'scope-normalization';
+  memory_ids: string[];
+  confidence: number;
+  evidence: string[];
+  explanation: string;
+  instructions: string;
+}
+
+export interface AnalyzeVaultOptions {
+  generatedAt?: string;
+  build?: string;
+  semantic?: boolean;
+  semanticThreshold?: number;
+  embedder?: (text: string) => Promise<number[]>;
+  llmSuggestions?: LlmAuditSuggestion[];
+  nowMs?: number;
+}
+
+export interface AuditAnalysis {
+  plan: AuditPlan;
+  scanned: number;
+  malformed: number;
+  counts: Partial<Record<AuditActionType, number>>;
+}
+
+interface ActionInput {
+  action_type: AuditActionType;
+  memory_ids: string[];
+  before: Record<string, AuditMemoryState | null>;
+  after: Record<string, AuditMemoryState | null>;
+  confidence: number;
+  evidence: string[];
+  explanation: string;
+  depends_on?: string[];
+  risk: AuditRisk;
+  review_required: boolean;
+  source: AuditActionSource;
+  mutation: AuditMutation;
+}
+
+function makeAction(input: ActionInput): AuditAction {
+  const draft = {
+    ...input,
+    memory_ids: [...new Set(input.memory_ids)].sort(),
+    evidence: [...new Set(input.evidence)].sort(),
+    depends_on: [...new Set(input.depends_on ?? [])].sort(),
+  };
+  return {
+    ...draft,
+    action_id: computeActionId(draft),
+    decision: 'pending',
+  };
+}
+
+function normalizeContent(content: string): string {
+  return content.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function normalizeTag(tag: string): string {
+  return tag
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function scopesMatch(left: Memory, right: Memory): boolean {
+  return left.tier === right.tier &&
+    (left.tier === 'global' || left.canonical_project_id === right.canonical_project_id);
+}
+
+function compareKeeper(left: Memory, right: Memory): number {
+  const active = (memory: Memory) => memory.status === 'active' ? 1 : 0;
+  return active(right) - active(left) ||
+    right.confidence - left.confidence ||
+    right.weight - left.weight ||
+    right.evidence_refs.length - left.evidence_refs.length ||
+    left.created.localeCompare(right.created) ||
+    left.id.localeCompare(right.id);
+}
+
+function moveAfterState(
+  state: AuditMemoryState,
+  patch: MemoryMovePatch,
+): AuditMemoryState {
+  const type = patch.type ?? state.type;
+  const tier = patch.tier ?? state.tier;
+  const project = tier === 'global' ? '' : (patch.project ?? state.project);
+  const canonicalProject = tier === 'global'
+    ? ''
+    : normalizeProjectId(patch.canonical_project_id ?? project);
+  const filename = posix.basename(state.file_path);
+  const filePath = tier === 'global'
+    ? posix.join('global', TYPE_TO_SUBDIR[type], filename)
+    : posix.join('projects', normalizeProjectId(project), TYPE_TO_SUBDIR[type], filename);
+  return {
+    ...state,
+    type,
+    tier,
+    project,
+    canonical_project_id: canonicalProject,
+    file_path: filePath,
+  };
+}
+
+function inferPhysicalLocation(vaultPath: string, filePath: string): {
+  tier: Tier;
+  project: string;
+  type: MemoryType;
+} | null {
+  const parts = relative(vaultPath, filePath).split(sep);
+  if (parts[0] === 'global' && parts.length >= 3) {
+    const type = SUBDIR_TO_TYPE.get(parts[1]);
+    return type ? { tier: 'global', project: '', type } : null;
+  }
+  if (parts[0] === 'projects' && parts.length >= 4) {
+    const type = SUBDIR_TO_TYPE.get(parts[2]);
+    return type ? { tier: 'project', project: parts[1], type } : null;
+  }
+  return null;
+}
+
+function validDate(value: unknown): string | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return null;
+  return new Date(value).toISOString();
+}
+
+function canonicalTags(value: unknown): string[] {
+  const tags = Array.isArray(value)
+    ? value.filter((tag): tag is string => typeof tag === 'string')
+    : typeof value === 'string'
+      ? value.split(',')
+      : [];
+  return [...new Set(tags.map(normalizeTag).filter(Boolean))].sort();
+}
+
+function buildRepair(
+  memory: Memory,
+  data: Record<string, unknown>,
+  physical: ScannedMemory['physical'],
+  modifiedAt: string,
+): ScannedMemory['repair'] {
+  const reasons: string[] = [];
+  let reviewRequired = false;
+  const isSchemaV2 = data.schema_version === 2;
+  const note = (reason: string, ambiguous = false) => {
+    reasons.push(reason);
+    reviewRequired ||= ambiguous;
+  };
+
+  const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : memory.id;
+  if (data.id !== id) note('materialize missing or non-canonical id', data.id !== undefined);
+  const type = MEMORY_TYPES.includes(data.type as MemoryType) ? data.type as MemoryType : physical.type;
+  if (data.type !== type) note('materialize type from physical directory', data.type !== undefined);
+  const tier = ['global', 'project'].includes(data.tier as string) ? data.tier as Tier : physical.tier;
+  if (data.tier !== tier) note('materialize tier from physical directory', data.tier !== undefined);
+  const sourceProject = tier === 'project'
+    ? (typeof data.project === 'string' && data.project.trim() ? data.project : physical.project)
+    : '';
+  const project = tier === 'project' ? normalizeProjectId(sourceProject) : '';
+  const canonicalProject = project;
+  if (data.project !== project || data.canonical_project_id !== canonicalProject) {
+    note('normalize project and canonical project identity', typeof data.project === 'string' && /[\\/]/.test(data.project));
+  }
+
+  const rawTagsAreValid = Array.isArray(data.tags) && data.tags.every((tag) => typeof tag === 'string');
+  const normalizedTags = canonicalTags(data.tags);
+  const tags = isSchemaV2 && rawTagsAreValid
+    ? (data.tags as string[]).map((tag) => tag.trim()).filter(Boolean)
+    : normalizedTags;
+  if (!rawTagsAreValid || (!isSchemaV2 && stableJsonForComparison(data.tags) !== stableJsonForComparison(normalizedTags))) {
+    note('normalize legacy tag representation', typeof data.tags === 'string');
+  }
+  const created = validDate(data.created) ?? modifiedAt;
+  if (!validDate(data.created)) note('repair created timestamp', data.created !== undefined);
+  const lastAccessed = validDate(data.last_accessed) ?? created;
+  if (!validDate(data.last_accessed)) note('repair last_accessed timestamp', data.last_accessed !== undefined);
+  const lastDecayed = validDate(data.last_decayed) ?? created;
+  if (!validDate(data.last_decayed)) note('repair last_decayed timestamp', data.last_decayed !== undefined);
+  const finite = (value: unknown, fallback: number, field: string): number => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    note(`repair ${field}`, value !== undefined);
+    return fallback;
+  };
+  const accessCount = Math.max(0, Math.floor(finite(data.access_count, 0, 'access_count')));
+  const confidence = Math.max(0, Math.min(1, finite(data.confidence, 1, 'confidence')));
+  const weight = Math.max(0, Math.min(1, finite(data.weight, 0.5, 'weight')));
+  if (!isSchemaV2) note('upgrade schema_version to 2');
+  const summary = typeof data.summary === 'string' && data.summary.trim()
+    ? data.summary.trim()
+    : deriveMemorySummary(memory.content);
+  if (!isSchemaV2 && data.summary !== summary) note('materialize concise summary');
+  const status = MEMORY_STATUSES.includes(data.status as any) ? data.status as Memory['status'] : memory.status;
+  if (data.status !== status) note('materialize lifecycle status', data.status !== undefined);
+  const supersedes = Array.isArray(data.supersedes)
+    ? [...new Set(data.supersedes.filter((id): id is string => typeof id === 'string' && !!id.trim()).map((id) => id.trim()))]
+    : [];
+  if (stableJsonForComparison(data.supersedes) !== stableJsonForComparison(supersedes)) note('materialize supersession links', data.supersedes !== undefined);
+  const observedAt = validDate(data.observed_at) ?? created;
+  if (!validDate(data.observed_at)) note('materialize observed_at', data.observed_at !== undefined);
+  const validFrom = validDate(data.valid_from) ?? undefined;
+  if (data.valid_from !== undefined && !validFrom) note('remove invalid valid_from', true);
+  let expiresAt = validDate(data.expires_at) ?? undefined;
+  if (data.expires_at !== undefined && !expiresAt) note('remove invalid expires_at', true);
+  if (validFrom && expiresAt && Date.parse(expiresAt) <= Date.parse(validFrom)) {
+    note('remove expires_at that is not after valid_from', true);
+    expiresAt = undefined;
+  }
+  const evidenceRefs = Array.isArray(data.evidence_refs)
+    ? [...new Set(data.evidence_refs.filter((ref): ref is string => typeof ref === 'string' && !!ref.trim()).map((ref) => ref.trim()))]
+    : [];
+  if (stableJsonForComparison(data.evidence_refs) !== stableJsonForComparison(evidenceRefs)) note('materialize evidence references', data.evidence_refs !== undefined);
+  const sensitivity = MEMORY_SENSITIVITIES.includes(data.sensitivity as any)
+    ? data.sensitivity as Memory['sensitivity']
+    : memory.sensitivity;
+  if (data.sensitivity !== sensitivity) note('materialize sensitivity', data.sensitivity !== undefined);
+  const injectionPolicy = MEMORY_INJECTION_POLICIES.includes(data.injection_policy as any)
+    ? data.injection_policy as Memory['injection_policy']
+    : memory.injection_policy;
+  if (data.injection_policy !== injectionPolicy) note('materialize injection policy', data.injection_policy !== undefined);
+
+  if (!reasons.length) return undefined;
+  return {
+    patch: {
+      id,
+      type,
+      tier,
+      project,
+      canonical_project_id: canonicalProject,
+      tags,
+      created,
+      last_accessed: lastAccessed,
+      last_decayed: lastDecayed,
+      access_count: accessCount,
+      confidence,
+      weight,
+      schema_version: 2,
+      summary,
+      status,
+      supersedes,
+      observed_at: observedAt,
+      ...(validFrom ? { valid_from: validFrom } : {}),
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
+      evidence_refs: evidenceRefs,
+      sensitivity,
+      injection_policy: injectionPolicy,
+    },
+    reasons,
+    reviewRequired,
+  };
+}
+
+function stableJsonForComparison(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  return JSON.stringify(value);
+}
+
+async function scanVault(vaultPath: string): Promise<{
+  records: ScannedMemory[];
+  malformed: MalformedAuditRecord[];
+}> {
+  const records: ScannedMemory[] = [];
+  const malformed: MalformedAuditRecord[] = [];
+  for (const filePath of (await listCanonicalMemoryFiles(vaultPath)).sort()) {
+    const filePathRelative = relative(vaultPath, filePath).split(sep).join('/');
+    const fallbackId = basename(filePath, '.md');
+    let raw: string;
+    try {
+      raw = await readFile(filePath, 'utf-8');
+    } catch (error) {
+      malformed.push({ id: fallbackId, file_path: filePathRelative, issues: [`unreadable: ${(error as Error).message}`] });
+      continue;
+    }
+    try {
+      // Disable gray-matter's global input cache. It caches the pre-parse file
+      // before YAML succeeds, so a malformed document can appear valid on a
+      // second audit in the same process.
+      const document = matter(raw, {});
+      const physical = inferPhysicalLocation(vaultPath, filePath);
+      if (!physical) {
+        malformed.push({ id: fallbackId, file_path: filePathRelative, issues: ['file is outside a canonical memory directory'] });
+        continue;
+      }
+      const memory = parseMemoryFile(filePath, raw, fallbackId);
+      if (!MEMORY_TYPES.includes(document.data.type as MemoryType)) memory.type = physical.type;
+      if (!['global', 'project'].includes(document.data.tier as string)) memory.tier = physical.tier;
+      if (document.data.project === undefined || document.data.project === '') memory.project = physical.project;
+      if (!memory.canonical_project_id) memory.canonical_project_id = normalizeProjectId(memory.project);
+      const modifiedAt = (await stat(filePath)).mtime.toISOString();
+      records.push({
+        memory,
+        state: memoryToAuditState(vaultPath, memory),
+        data: document.data,
+        physical,
+        repair: buildRepair(memory, document.data, physical, modifiedAt),
+      });
+    } catch (error) {
+      malformed.push({ id: fallbackId, file_path: filePathRelative, issues: [`frontmatter parse failed: ${(error as Error).message}`] });
+    }
+  }
+  return { records, malformed };
+}
+
+function addMalformedActions(actions: AuditAction[], malformed: MalformedAuditRecord[]): void {
+  for (const record of malformed) {
+    actions.push(makeAction({
+      action_type: 'malformed-memory',
+      memory_ids: [record.id],
+      before: { [record.id]: null },
+      after: { [record.id]: null },
+      confidence: 1,
+      evidence: [record.file_path, ...record.issues],
+      explanation: `Memory ${record.id} has malformed or incomplete metadata and requires an explicit repair decision.`,
+      risk: 'high',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'manual', instructions: `Repair ${record.file_path}: ${record.issues.join('; ')}` },
+    }));
+  }
+}
+
+function repairAfterState(state: AuditMemoryState, patch: MemoryRepairPatch): AuditMemoryState {
+  const next: AuditMemoryState = {
+    ...state,
+    id: patch.id,
+    schema_version: patch.schema_version,
+    type: patch.type,
+    tier: patch.tier,
+    project: patch.project,
+    canonical_project_id: patch.canonical_project_id,
+    tags: [...patch.tags],
+    summary: patch.summary,
+    status: patch.status,
+    supersedes: [...patch.supersedes],
+    observed_at: patch.observed_at,
+    evidence_refs: [...patch.evidence_refs],
+    sensitivity: patch.sensitivity,
+    injection_policy: patch.injection_policy,
+    weight: patch.weight,
+    confidence: patch.confidence,
+    created: patch.created,
+    last_accessed: patch.last_accessed,
+    last_decayed: patch.last_decayed,
+    access_count: patch.access_count,
+  };
+  if (patch.valid_from) next.valid_from = patch.valid_from;
+  else delete next.valid_from;
+  if (patch.expires_at) next.expires_at = patch.expires_at;
+  else delete next.expires_at;
+  return next;
+}
+
+function addSchemaUpgradeActions(actions: AuditAction[], records: ScannedMemory[]): Map<string, string> {
+  const upgradeActionByMemoryId = new Map<string, string>();
+  for (const record of records) {
+    if (!record.repair) continue;
+    const { patch, reasons, reviewRequired } = record.repair;
+    const action = makeAction({
+      action_type: 'schema-upgrade',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: repairAfterState(record.state, patch) },
+      confidence: reviewRequired ? 0.9 : 1,
+      evidence: [record.state.file_path, ...reasons],
+      explanation: 'Materialize legacy or incomplete metadata as one canonical schema-v2 record.',
+      risk: reviewRequired ? 'medium' : 'low',
+      review_required: reviewRequired,
+      source: 'deterministic',
+      mutation: { kind: 'repair', id: record.memory.id, patch },
+    });
+    actions.push(action);
+    upgradeActionByMemoryId.set(record.memory.id, action.action_id);
+  }
+  return upgradeActionByMemoryId;
+}
+
+function schemaUpgradeDependencies(
+  upgradeActionByMemoryId: Map<string, string>,
+  memoryIds: string[],
+): string[] {
+  return memoryIds
+    .map((id) => upgradeActionByMemoryId.get(id))
+    .filter((id): id is string => !!id);
+}
+
+function addDuplicateIdActions(actions: AuditAction[], records: ScannedMemory[]): void {
+  const groups = new Map<string, ScannedMemory[]>();
+  for (const record of records) {
+    const group = groups.get(record.memory.id) ?? [];
+    group.push(record);
+    groups.set(record.memory.id, group);
+  }
+  for (const [id, group] of groups) {
+    if (group.length < 2) continue;
+    actions.push(makeAction({
+      action_type: 'duplicate-id',
+      memory_ids: [id],
+      before: { [id]: group[0].state },
+      after: { [id]: group[0].state },
+      confidence: 1,
+      evidence: group.map((record) => record.state.file_path),
+      explanation: `${group.length} files claim the same logical memory ID. This is ambiguous and cannot be changed automatically.`,
+      risk: 'high',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'manual', instructions: `Choose a canonical file for duplicate ID ${id} and assign new IDs or archive the others.` },
+    }));
+  }
+}
+
+function duplicateAction(
+  type: 'exact-duplicate' | 'semantic-duplicate',
+  loser: ScannedMemory,
+  keeper: ScannedMemory,
+  confidence: number,
+  evidence: string[],
+  source: 'deterministic' | 'semantic',
+  dependsOn: string[],
+): AuditAction {
+  if (
+    scopesMatch(loser.memory, keeper.memory) &&
+    ['active', 'contested'].includes(loser.memory.status) &&
+    keeper.memory.status === 'active'
+  ) {
+    const loserAfter = patchAuditState(loser.state, {
+      status: 'superseded',
+      evidence_refs: [...new Set([...loser.state.evidence_refs, ...evidence])],
+    } as MemoryUpdatePatch);
+    const keeperAfter = {
+      ...keeper.state,
+      supersedes: [...new Set([...keeper.state.supersedes, loser.memory.id])],
+      evidence_refs: [...new Set([...keeper.state.evidence_refs, ...evidence])],
+    };
+    return makeAction({
+      action_type: type,
+      memory_ids: [loser.memory.id, keeper.memory.id],
+      before: { [loser.memory.id]: loser.state, [keeper.memory.id]: keeper.state },
+      after: { [loser.memory.id]: loserAfter, [keeper.memory.id]: keeperAfter },
+      confidence,
+      evidence,
+      depends_on: dependsOn,
+      explanation: `${loser.memory.id} duplicates ${keeper.memory.id}; preserve history by superseding the weaker record.`,
+      risk: type === 'exact-duplicate' ? 'medium' : 'high',
+      review_required: true,
+      source,
+      mutation: {
+        kind: 'supersede',
+        predecessor_id: loser.memory.id,
+        successor_id: keeper.memory.id,
+        evidence_refs: evidence,
+      },
+    });
+  }
+  return makeAction({
+    action_type: type,
+    memory_ids: [loser.memory.id, keeper.memory.id],
+    before: { [loser.memory.id]: loser.state, [keeper.memory.id]: keeper.state },
+    after: { [loser.memory.id]: loser.state, [keeper.memory.id]: keeper.state },
+    confidence,
+    evidence,
+    depends_on: dependsOn,
+    explanation: `${loser.memory.id} duplicates ${keeper.memory.id}, but their scopes or lifecycle states prevent automatic supersession.`,
+    risk: 'high',
+    review_required: true,
+    source,
+    mutation: { kind: 'manual', instructions: 'Resolve the duplicate after choosing the correct scope and active record.' },
+  });
+}
+
+function addExactDuplicateActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  exactPairs: Set<string>,
+  exactLosers: Set<string>,
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  const groups = new Map<string, ScannedMemory[]>();
+  for (const record of records) {
+    const normalized = normalizeContent(record.memory.content);
+    if (!normalized) continue;
+    const group = groups.get(normalized) ?? [];
+    group.push(record);
+    groups.set(normalized, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const [keeper, ...duplicates] = [...group].sort((a, b) => compareKeeper(a.memory, b.memory));
+    for (const loser of duplicates) {
+      const pair = [loser.memory.id, keeper.memory.id].sort().join('\0');
+      exactPairs.add(pair);
+      exactLosers.add(loser.memory.id);
+      actions.push(duplicateAction(
+        'exact-duplicate',
+        loser,
+        keeper,
+        1,
+        [`normalized content is identical`, loser.state.file_path, keeper.state.file_path],
+        'deterministic',
+        schemaUpgradeDependencies(upgradeActionByMemoryId, [loser.memory.id, keeper.memory.id]),
+      ));
+    }
+  }
+}
+
+function addEmptyActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  for (const record of records) {
+    if (record.memory.content.trim()) continue;
+    if (record.memory.status === 'active' || record.memory.status === 'contested') {
+      const patch: MemoryUpdatePatch = { status: 'archived' };
+      actions.push(makeAction({
+        action_type: 'empty-memory',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: patchAuditState(record.state, patch) },
+        confidence: 1,
+        evidence: [record.state.file_path, 'memory body is empty'],
+        depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+        explanation: 'An empty memory cannot contribute useful context; archive it while preserving history.',
+        risk: 'medium',
+        review_required: true,
+        source: 'deterministic',
+        mutation: { kind: 'update', id: record.memory.id, patch },
+      }));
+    } else {
+      actions.push(makeAction({
+        action_type: 'empty-memory',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: null },
+        confidence: 1,
+        evidence: [record.state.file_path, `already ${record.memory.status}`],
+        depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+        explanation: 'This inactive memory is empty and can be deleted after review.',
+        risk: 'high',
+        review_required: true,
+        source: 'deterministic',
+        mutation: { kind: 'delete', id: record.memory.id },
+      }));
+    }
+  }
+}
+
+function addScopeActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  for (const record of records) {
+    if (!MEMORY_TYPES.includes(record.memory.type) || !['global', 'project'].includes(record.memory.tier)) continue;
+    const normalizedProject = record.memory.tier === 'project'
+      ? normalizeProjectId(record.memory.canonical_project_id || record.memory.project || record.physical.project)
+      : '';
+    const projectWasPath = isAbsolute(record.memory.project) || /[\\/]/.test(record.memory.project);
+    const structuralMismatch = record.memory.type !== record.physical.type ||
+      record.memory.tier !== record.physical.tier ||
+      (record.memory.tier === 'project' && normalizeProjectId(record.physical.project) !== normalizedProject);
+    const identityMismatch = record.memory.canonical_project_id !== normalizedProject || projectWasPath ||
+      (record.memory.tier === 'global' && !!record.memory.project);
+    if (!structuralMismatch && (!identityMismatch || record.repair)) continue;
+    if (record.memory.tier === 'project' && !normalizedProject) continue;
+    const patch: MemoryMovePatch = {
+      type: record.memory.type,
+      tier: record.memory.tier,
+      project: record.memory.tier === 'project' ? normalizedProject : '',
+      canonical_project_id: normalizedProject,
+    };
+    actions.push(makeAction({
+      action_type: 'scope-normalization',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: moveAfterState(record.state, patch) },
+      confidence: structuralMismatch ? 0.98 : 0.92,
+      evidence: [
+        `physical=${record.physical.tier}/${record.physical.project || '-'}:${record.physical.type}`,
+        `metadata=${record.memory.tier}/${record.memory.project || '-'}:${record.memory.type}`,
+        `canonical_project_id=${normalizedProject || '-'}`,
+      ],
+      depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+      explanation: 'Normalize project identity and move the file so its physical location agrees with its metadata.',
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'move', id: record.memory.id, patch },
+    }));
+  }
+}
+
+function addTagActions(actions: AuditAction[], records: ScannedMemory[]): void {
+  const frequencies = new Map<string, number>();
+  for (const record of records) {
+    if (record.repair) continue;
+    for (const tag of new Set(record.memory.tags.map(normalizeTag).filter(Boolean))) {
+      frequencies.set(tag, (frequencies.get(tag) ?? 0) + 1);
+    }
+  }
+  for (const record of records) {
+    if (record.repair) continue;
+    const normalized = [...new Set(record.memory.tags.map(normalizeTag).filter(Boolean))];
+    const removable = normalized.filter((tag) => GENERIC_SINGLETON_TAGS.has(tag) && frequencies.get(tag) === 1);
+    const proposed = normalized.filter((tag) => !removable.includes(tag)).sort();
+    if (JSON.stringify(proposed) === JSON.stringify(record.memory.tags)) continue;
+    const patch: MemoryUpdatePatch = { tags: proposed };
+    actions.push(makeAction({
+      action_type: 'tag-normalization',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: patchAuditState(record.state, patch) },
+      confidence: removable.length ? 0.85 : 1,
+      evidence: [
+        `before=${JSON.stringify(record.memory.tags)}`,
+        `after=${JSON.stringify(proposed)}`,
+        ...(removable.length ? [`generic singleton tags=${removable.join(',')}`] : []),
+      ],
+      explanation: 'Normalize tag spelling, remove duplicates, and drop only generic singleton tags.',
+      risk: removable.length ? 'medium' : 'low',
+      review_required: removable.length > 0,
+      source: 'deterministic',
+      mutation: { kind: 'update', id: record.memory.id, patch },
+    }));
+  }
+}
+
+function addSummaryAndCoverageActions(actions: AuditAction[], records: ScannedMemory[]): void {
+  for (const record of records) {
+    if (!record.memory.content.trim()) continue;
+    const explicitSummary = typeof record.data.summary === 'string' ? record.data.summary.trim() : '';
+    if (!explicitSummary && !record.repair) {
+      const patch: MemoryUpdatePatch = { summary: deriveMemorySummary(record.memory.content) };
+      actions.push(makeAction({
+        action_type: 'missing-summary',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: patchAuditState(record.state, patch) },
+        confidence: 1,
+        evidence: [record.state.file_path, 'summary frontmatter is missing or blank'],
+        explanation: 'Persist the deterministic first-line summary currently derived only at read time.',
+        risk: 'low',
+        review_required: false,
+        source: 'deterministic',
+        mutation: { kind: 'update', id: record.memory.id, patch },
+      }));
+    }
+    if (record.memory.content.length > LONG_MEMORY_CHARACTER_THRESHOLD) {
+      actions.push(makeAction({
+        action_type: 'long-memory',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: record.state },
+        confidence: 0.9,
+        evidence: [`${record.memory.content.length} characters exceeds ${LONG_MEMORY_CHARACTER_THRESHOLD}`],
+        explanation: 'The current single-vector embedding may truncate or dilute facts near the end of this memory.',
+        risk: 'medium',
+        review_required: true,
+        source: 'deterministic',
+        mutation: { kind: 'manual', instructions: 'Review for an atomic split now, or defer to the P3 chunked-embedding migration.' },
+      }));
+    }
+  }
+}
+
+function addStaleActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  nowMs: number,
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  for (const record of records) {
+    if (record.memory.status !== 'active' || record.memory.access_count <= 0) continue;
+    if (!isPruneCandidate(record.memory, { nowMs })) continue;
+    const patch: MemoryUpdatePatch = { status: 'archived' };
+    actions.push(makeAction({
+      action_type: 'stale-memory',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: patchAuditState(record.state, patch) },
+      confidence: 0.9,
+      evidence: [
+        `last_accessed=${record.memory.last_accessed || record.memory.created}`,
+        `lifetime_access_count=${record.memory.access_count}`,
+        `weight=${record.memory.weight}`,
+      ],
+      depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+      explanation: 'This memory is clearly stale despite historical accesses; archive it instead of deleting it.',
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'update', id: record.memory.id, patch },
+    }));
+  }
+}
+
+function addHeuristicReviewActions(actions: AuditAction[], records: ScannedMemory[]): void {
+  for (const record of records) {
+    const content = record.memory.content;
+    if (/\b(replaces?|supersedes?|no longer|used to|previously)\b/i.test(content) && record.memory.status === 'active') {
+      actions.push(makeAction({
+        action_type: 'prose-supersession',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: record.state },
+        confidence: 0.65,
+        evidence: [record.state.file_path, 'temporal-change language detected'],
+        explanation: 'The prose describes a change over time but does not yet encode a structured predecessor/successor link.',
+        risk: 'high',
+        review_required: true,
+        source: 'deterministic',
+        mutation: { kind: 'manual', instructions: 'Identify the predecessor and successor, then approve a structured supersession.' },
+      }));
+    }
+
+    const bulletCount = content.split('\n').filter((line) => /^\s*[-*]\s+/.test(line)).length;
+    const headingCount = content.split('\n').filter((line) => /^\s*#{2,}\s+/.test(line)).length;
+    const sentenceCount = content.split(/[.!?](?:\s|$)/).filter((sentence) => sentence.trim().length > 20).length;
+    if (content.length > 240 && (bulletCount >= 3 || headingCount >= 2)) {
+      actions.push(makeAction({
+        action_type: 'compound-memory',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: record.state },
+        confidence: bulletCount >= 4 || headingCount >= 3 ? 0.85 : 0.75,
+        evidence: [`bullet_count=${bulletCount}`, `heading_count=${headingCount}`, `sentence_count=${sentenceCount}`, `characters=${content.length}`],
+        explanation: 'This memory may contain several independently useful facts that should be reviewed for an atomic split.',
+        risk: 'high',
+        review_required: true,
+        source: 'deterministic',
+        mutation: { kind: 'manual', instructions: 'Draft atomic successor memories and archive or supersede this compound record after review.' },
+      }));
+    }
+  }
+}
+
+export function sensitiveEvidence(content: string): string[] {
+  const findings: string[] = [];
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(content)) findings.push('private-key block');
+  if (/\b(?:api[_ -]?key|password|secret|access[_ -]?token)\s*[:=]\s*[^\s]{6,}/i.test(content)) findings.push('credential-like assignment');
+  if (/\b\d{3}-\d{2}-\d{4}\b/.test(content)) findings.push('SSN-like value');
+  if (/\b(?:sk|ghp|github_pat)_[A-Za-z0-9_-]{16,}\b/.test(content)) findings.push('token-like value');
+  return findings;
+}
+
+function addSensitiveActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  for (const record of records) {
+    const evidence = sensitiveEvidence(record.memory.content);
+    if (!evidence.length) continue;
+    if (record.memory.sensitivity === 'restricted' && record.memory.injection_policy === 'never') continue;
+    const patch: MemoryUpdatePatch = { sensitivity: 'restricted', injection_policy: 'never' };
+    actions.push(makeAction({
+      action_type: 'sensitive-content',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: patchAuditState(record.state, patch) },
+      confidence: 0.98,
+      evidence,
+      depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+      explanation: 'Credential or identity-like content should never be injected automatically.',
+      risk: 'high',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'update', id: record.memory.id, patch },
+    }));
+  }
+}
+
+function cosineSimilarity(left: number[], right: number[]): number {
+  if (!left.length || left.length !== right.length) return -1;
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index++) {
+    dot += left[index] * right[index];
+    leftNorm += left[index] * left[index];
+    rightNorm += right[index] * right[index];
+  }
+  if (!leftNorm || !rightNorm) return -1;
+  return dot / Math.sqrt(leftNorm * rightNorm);
+}
+
+async function addSemanticActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  exactPairs: Set<string>,
+  exactLosers: Set<string>,
+  threshold: number,
+  embedder: (text: string) => Promise<number[]>,
+  upgradeActionByMemoryId: Map<string, string>,
+): Promise<void> {
+  const eligible = records.filter((record) =>
+    record.memory.content.trim() && !exactLosers.has(record.memory.id),
+  );
+  const vectors: number[][] = new Array(eligible.length);
+  const concurrency = 8;
+  for (let start = 0; start < eligible.length; start += concurrency) {
+    const batch = eligible.slice(start, start + concurrency);
+    const embedded = await Promise.all(batch.map((record) => embedder(memoryEmbedText(record.memory))));
+    for (let offset = 0; offset < embedded.length; offset++) vectors[start + offset] = embedded[offset];
+  }
+  const edges = new Map<number, Set<number>>();
+  const scores = new Map<string, number>();
+  for (let leftIndex = 0; leftIndex < eligible.length; leftIndex++) {
+    for (let rightIndex = leftIndex + 1; rightIndex < eligible.length; rightIndex++) {
+      const left = eligible[leftIndex];
+      const right = eligible[rightIndex];
+      const pair = [left.memory.id, right.memory.id].sort().join('\0');
+      if (exactPairs.has(pair)) continue;
+      const similarity = cosineSimilarity(vectors[leftIndex], vectors[rightIndex]);
+      if (similarity < threshold) continue;
+      const leftEdges = edges.get(leftIndex) ?? new Set<number>();
+      leftEdges.add(rightIndex);
+      edges.set(leftIndex, leftEdges);
+      const rightEdges = edges.get(rightIndex) ?? new Set<number>();
+      rightEdges.add(leftIndex);
+      edges.set(rightIndex, rightEdges);
+      scores.set(`${leftIndex}\0${rightIndex}`, similarity);
+    }
+  }
+
+  const visited = new Set<number>();
+  for (const start of [...edges.keys()].sort((a, b) => a - b)) {
+    if (visited.has(start)) continue;
+    const component: number[] = [];
+    const queue = [start];
+    visited.add(start);
+    while (queue.length) {
+      const current = queue.shift()!;
+      component.push(current);
+      for (const neighbor of edges.get(current) ?? []) {
+        if (!visited.has(neighbor)) {
+          visited.add(neighbor);
+          queue.push(neighbor);
+        }
+      }
+    }
+    const keeperIndex = [...component].sort((left, right) =>
+      compareKeeper(eligible[left].memory, eligible[right].memory),
+    )[0];
+    const keeper = eligible[keeperIndex];
+    for (const loserIndex of component.filter((index) => index !== keeperIndex).sort((a, b) => a - b)) {
+      const scoreKey = `${Math.min(keeperIndex, loserIndex)}\0${Math.max(keeperIndex, loserIndex)}`;
+      const similarity = scores.get(scoreKey);
+      const loser = eligible[loserIndex];
+      if (similarity !== undefined) {
+        actions.push(duplicateAction(
+          'semantic-duplicate',
+          loser,
+          keeper,
+          Math.min(0.99, similarity),
+          [`cosine_similarity=${similarity.toFixed(4)}`, loser.state.file_path, keeper.state.file_path],
+          'semantic',
+          schemaUpgradeDependencies(upgradeActionByMemoryId, [loser.memory.id, keeper.memory.id]),
+        ));
+      } else {
+        actions.push(makeAction({
+          action_type: 'semantic-duplicate',
+          memory_ids: [loser.memory.id, keeper.memory.id],
+          before: { [loser.memory.id]: loser.state, [keeper.memory.id]: keeper.state },
+          after: { [loser.memory.id]: loser.state, [keeper.memory.id]: keeper.state },
+          confidence: threshold,
+          evidence: ['transitive semantic duplicate cluster', loser.state.file_path, keeper.state.file_path],
+          explanation: `${loser.memory.id} is connected to ${keeper.memory.id} only through a near-duplicate cluster and requires manual comparison.`,
+          risk: 'high',
+          review_required: true,
+          source: 'semantic',
+          mutation: { kind: 'manual', instructions: 'Compare these records directly before choosing a canonical successor.' },
+        }));
+      }
+    }
+  }
+}
+
+function addLlmSuggestions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  suggestions: LlmAuditSuggestion[],
+): void {
+  const byId = new Map(records.map((record) => [record.memory.id, record]));
+  for (const suggestion of suggestions) {
+    if (!['compound-memory', 'prose-supersession', 'scope-normalization'].includes(suggestion.action_type)) continue;
+    const ids = [...new Set(suggestion.memory_ids)].filter((id) => byId.has(id));
+    if (ids.length !== suggestion.memory_ids.length || ids.length === 0) continue;
+    const before = Object.fromEntries(ids.map((id) => [id, byId.get(id)!.state]));
+    actions.push(makeAction({
+      action_type: suggestion.action_type,
+      memory_ids: ids,
+      before,
+      after: { ...before },
+      confidence: Math.max(0, Math.min(1, suggestion.confidence)),
+      evidence: suggestion.evidence,
+      explanation: suggestion.explanation,
+      risk: 'high',
+      review_required: true,
+      source: 'llm',
+      mutation: { kind: 'manual', instructions: suggestion.instructions },
+    }));
+  }
+}
+
+export async function analyzeVault(
+  vaultPath: string,
+  options: AnalyzeVaultOptions = {},
+): Promise<AuditAnalysis> {
+  const beforeFingerprint = await fingerprintVault(vaultPath);
+  const { records, malformed } = await scanVault(vaultPath);
+  const actions: AuditAction[] = [];
+  const exactPairs = new Set<string>();
+  const exactLosers = new Set<string>();
+
+  addMalformedActions(actions, malformed);
+  const upgradeActionByMemoryId = addSchemaUpgradeActions(actions, records);
+  addDuplicateIdActions(actions, records);
+  addExactDuplicateActions(actions, records, exactPairs, exactLosers, upgradeActionByMemoryId);
+  addEmptyActions(actions, records, upgradeActionByMemoryId);
+  addScopeActions(actions, records, upgradeActionByMemoryId);
+  addTagActions(actions, records);
+  addSummaryAndCoverageActions(actions, records);
+  addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
+  addHeuristicReviewActions(actions, records);
+  addSensitiveActions(actions, records, upgradeActionByMemoryId);
+  if (options.semantic ?? true) {
+    await addSemanticActions(
+      actions,
+      records,
+      exactPairs,
+      exactLosers,
+      options.semanticThreshold ?? 0.88,
+      options.embedder ?? embed,
+      upgradeActionByMemoryId,
+    );
+  }
+  if (options.llmSuggestions?.length) addLlmSuggestions(actions, records, options.llmSuggestions);
+
+  // Analysis must be read-only. Catch accidental metadata touches immediately.
+  const afterFingerprint = await fingerprintVault(vaultPath);
+  if (beforeFingerprint.fingerprint !== afterFingerprint.fingerprint) {
+    throw new Error('Audit analysis changed the vault; refusing to emit a plan.');
+  }
+
+  const unique = new Map<string, AuditAction>();
+  for (const action of actions) unique.set(action.action_id, action);
+  const sortedActions = [...unique.values()].sort((left, right) => left.action_id.localeCompare(right.action_id));
+  const plan = finalizePlan({
+    schema_version: AUDIT_PLAN_SCHEMA_VERSION,
+    vault_fingerprint: beforeFingerprint.fingerprint,
+    generated_at: options.generatedAt ?? new Date().toISOString(),
+    tool: {
+      name: 'nexus',
+      version: AUDIT_TOOL_VERSION,
+      build: options.build ?? process.env.NEXUS_BUILD_ID ?? 'source',
+    },
+    actions: sortedActions,
+  });
+  const counts: AuditAnalysis['counts'] = {};
+  for (const action of sortedActions) counts[action.action_type] = (counts[action.action_type] ?? 0) + 1;
+  return { plan, scanned: records.length + malformed.filter((item) => !records.some((record) => record.memory.id === item.id)).length, malformed: malformed.length, counts };
+}

@@ -39,23 +39,81 @@ At the cap, decay and reinforcement roughly balance for memories accessed every 
 
 ```sh
 nexus feedback <id> helpful   # weight +0.05 (max 1.0)
-nexus feedback <id> wrong     # weight -0.1, confidence -0.2
-nexus feedback <id> stale     # confidence -0.3
+nexus feedback <id> wrong     # lower trust and mark an active memory contested
+nexus feedback <id> stale     # lower trust and archive the memory
 ```
 
 Or via the MCP tool `mcp__nexus__feedback_memory`.
 
-### 5. Prune floor
+Wrong and stale feedback no longer deletes the record. Contested and archived
+memories remain available for human audit but are excluded from ordinary model
+retrieval.
 
-`nexus prune` removes memories that meet **all three** conditions simultaneously:
+### 5. Retroactive audit and migration
 
-| Field | Threshold |
+P2 adds a proposal-first workflow for cleaning memories already in the vault.
+Analysis is read-only: it creates a JSON plan but cannot change a memory.
+
+```sh
+nexus audit analyze --out ./nexus-audit.json
+nexus audit verify --top-k 10 --episodes 100
+nexus audit plan ./nexus-audit.json
+nexus audit review ./nexus-audit.json --approve <action-id> --reject <action-id>
+nexus audit review ./nexus-audit.json --approve-safe
+nexus audit apply ./nexus-audit.json --dry-run
+nexus audit apply ./nexus-audit.json
+nexus audit rollback <apply-report-path>
+```
+
+The analyzer reports exact and semantic duplicates, duplicate IDs, empty or
+malformed files, scope and project aliases, tag cleanup, stale records,
+legacy schema upgrades, prose-only supersession, compound and long memories, missing summaries, and
+credential-like content. Every finding includes stable IDs, before/after state,
+confidence, evidence, risk, dependencies, and whether human review is required.
+Memory bodies are represented by hashes and lengths in the plan rather than
+copied wholesale.
+
+All actions begin as `pending`. `--approve-safe` approves only deterministic,
+low-risk actions that do not require human review. Duplicate resolution,
+deletion, semantic findings, sensitive-content findings, and model-assisted
+suggestions always require an explicit decision. Manual findings can be reviewed
+or rejected but cannot be silently applied as a mechanical edit.
+
+Apply safety is deliberately strict:
+
+- the plan hash must be valid and its vault fingerprint must still match;
+- selected actions must already be approved;
+- a verified snapshot of memory Markdown and provenance is written first;
+- a journal checkpoints every action and supports restart after interruption;
+- other Nexus processes cannot write while apply or rollback holds the migration lock;
+- affected embeddings are rebuilt after the final checkpoint;
+- linked historical episodes are used for a read-only post-rebuild recall check;
+- reapplying a completed plan is a no-op;
+- rollback refuses to overwrite any memory or provenance changes made after apply.
+
+Semantic analysis runs locally with the Nexus embedding model. `--no-semantic`
+produces a faster deterministic-only plan. `--llm` additionally sends bounded
+memory content to the configured Claude model; a local privacy preflight first
+excludes non-automatic/non-normal memories and detected credential-like
+content. Model suggestions are always manual and review-only.
+
+### 6. Prune floor
+
+`nexus prune` is an explicit hard-delete maintenance command. Prefer the audit
+workflow when you want review and rollback. A memory becomes prune-eligible when
+its lifecycle-adjusted age horizon has passed and it is not protected:
+
+| State | Eligibility |
 |---|---|
-| Days since `last_accessed` | > 90 days |
-| `access_count` | = 0 |
-| `weight` | < 0.4 |
+| `active` | Older than its horizon and weight below 0.4 |
+| `archived` | Older than half its normal horizon |
+| `superseded` | Older than one quarter of its normal horizon |
+| `contested` | Protected from pruning |
+| `decision` type | Protected from pruning |
 
-Any one strong dimension (high weight, recent access, or non-zero access count) keeps a memory alive.
+The base horizon is 90 days multiplied by confidence. Evidence extends it by
+50%. Age is measured from `last_accessed`, falling back to `created`. Lifetime
+access count is reported for audit purposes but no longer blocks stale handling.
 
 ---
 

@@ -1,0 +1,316 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import matter from 'gray-matter';
+import { analyzeVault } from './audit.js';
+import { fingerprintVault, readAuditPlan, writeAuditPlan } from './audit-plan.js';
+import {
+  applyAuditPlan,
+  auditArtifactPaths,
+  reviewAuditPlan,
+  rollbackAuditApply,
+} from './audit-apply.js';
+import { invalidateCache, updateMemory } from './vault.js';
+
+const roots: string[] = [];
+let previousVaultPath: string | undefined;
+
+afterEach(async () => {
+  invalidateCache();
+  if (previousVaultPath === undefined) delete process.env.NEXUS_VAULT_PATH;
+  else process.env.NEXUS_VAULT_PATH = previousVaultPath;
+  previousVaultPath = undefined;
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function makeRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'nexus-audit-apply-'));
+  roots.push(root);
+  previousVaultPath = process.env.NEXUS_VAULT_PATH;
+  process.env.NEXUS_VAULT_PATH = root;
+  return root;
+}
+
+async function writeMemory(root: string, id: string, content: string): Promise<string> {
+  const path = join(root, 'global', 'context', `${id}.md`);
+  await mkdir(join(root, 'global', 'context'), { recursive: true });
+  const created = '2026-01-01T00:00:00.000Z';
+  await writeFile(path, matter.stringify(`\n${content}`, {
+    schema_version: 2,
+    id,
+    type: 'context',
+    tier: 'global',
+    project: '',
+    canonical_project_id: '',
+    tags: ['audit'],
+    created,
+    last_accessed: created,
+    last_decayed: created,
+    access_count: 0,
+    confidence: 1,
+    weight: 0.5,
+    status: 'active',
+    supersedes: [],
+    observed_at: created,
+    evidence_refs: [],
+    sensitivity: 'normal',
+    injection_policy: 'automatic',
+  }), 'utf-8');
+  return path;
+}
+
+async function missingSummaryPlan(root: string, ids: string[]): Promise<{
+  path: string;
+  planHash: string;
+}> {
+  for (const id of ids) await writeMemory(root, id, `Durable fact for ${id}.`);
+  const analysis = await analyzeVault(root, {
+    semantic: false,
+    generatedAt: '2026-09-09T00:00:00.000Z',
+    build: 'test-build',
+  });
+  const summaryActions = analysis.plan.actions.filter((action) => action.action_type === 'missing-summary');
+  expect(summaryActions).toHaveLength(ids.length);
+  const path = join(root, 'plans', 'audit.json');
+  await writeAuditPlan(path, analysis.plan);
+  const reviewed = await reviewAuditPlan(path, { approveSafe: true });
+  return { path, planHash: reviewed.plan_hash };
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.sequential('audit plan apply', () => {
+  it('dry-runs without writes, applies with artifacts, and safely no-ops on reapply', async () => {
+    const root = await makeRoot();
+    const { path, planHash } = await missingSummaryPlan(root, ['dry-run-one']);
+    const before = await fingerprintVault(root);
+    const rebuildAffected = vi.fn(async () => {});
+
+    const dryRun = await applyAuditPlan(path, root, { dryRun: true, rebuildAffected });
+    expect(dryRun.status).toBe('dry-run');
+    expect(await fingerprintVault(root)).toEqual(before);
+    expect(await pathExists(join(root, '_migrations'))).toBe(false);
+
+    const applied = await applyAuditPlan(path, root, { rebuildAffected });
+    expect(applied).toMatchObject({ status: 'complete', no_op: false });
+    expect(applied.retrieval_verification).toMatchObject({
+      episodes_scanned: 0,
+      episodes_evaluated: 0,
+      episode_hit_rate: null,
+    });
+    expect(rebuildAffected).toHaveBeenCalledWith(root, ['dry-run-one']);
+    const document = matter(await readFile(join(root, 'global', 'context', 'dry-run-one.md'), 'utf-8'));
+    expect(document.data.summary).toBe('Durable fact for dry-run-one.');
+    const artifacts = auditArtifactPaths(root, planHash);
+    expect(await pathExists(join(artifacts.snapshot, 'manifest.json'))).toBe(true);
+    expect(await pathExists(artifacts.journal)).toBe(true);
+    expect(await pathExists(artifacts.report)).toBe(true);
+
+    const reapplied = await applyAuditPlan(path, root, { rebuildAffected });
+    expect(reapplied).toMatchObject({ status: 'complete', no_op: true });
+    expect(rebuildAffected).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes from the durable checkpoint after an induced mid-apply failure', async () => {
+    const root = await makeRoot();
+    const ids = ['resume-one', 'resume-two'];
+    const { path, planHash } = await missingSummaryPlan(root, ids);
+    const rebuildAffected = vi.fn(async () => {});
+
+    await expect(applyAuditPlan(path, root, {
+      failAfterActions: 1,
+      rebuildAffected,
+    })).rejects.toThrow(/Induced audit apply failure/);
+    const artifacts = auditArtifactPaths(root, planHash);
+    const failedReport = JSON.parse(await readFile(artifacts.report, 'utf-8'));
+    expect(failedReport).toMatchObject({ status: 'failed' });
+    expect(failedReport.completed_action_ids).toHaveLength(1);
+
+    const resumed = await applyAuditPlan(path, root, { rebuildAffected });
+    expect(resumed).toMatchObject({ status: 'complete', no_op: false });
+    expect(resumed.completed_action_ids).toHaveLength(2);
+    for (const id of ids) {
+      const document = matter(await readFile(join(root, 'global', 'context', `${id}.md`), 'utf-8'));
+      expect(document.data.summary).toBe(`Durable fact for ${id}.`);
+    }
+  });
+
+  it('rolls an interrupted apply back to byte-identical memories and provenance', async () => {
+    const root = await makeRoot();
+    const { path, planHash } = await missingSummaryPlan(root, ['rollback-one', 'rollback-two']);
+    const before = await fingerprintVault(root);
+    const rebuildAffected = vi.fn(async () => {});
+
+    await expect(applyAuditPlan(path, root, {
+      failAfterActions: 1,
+      rebuildAffected,
+    })).rejects.toThrow(/roll back/);
+    const artifacts = auditArtifactPaths(root, planHash);
+    const appliedBeforeCorruption = await fingerprintVault(root);
+    const snapshotMemory = join(artifacts.snapshot, 'files', 'global', 'context', 'rollback-one.md');
+    const originalSnapshotMemory = await readFile(snapshotMemory);
+    await writeFile(snapshotMemory, Buffer.concat([originalSnapshotMemory, Buffer.from('\ncorrupt')]));
+    await expect(rollbackAuditApply(artifacts.report, root, { rebuild: vi.fn(async () => {}) }))
+      .rejects.toThrow(/checksum/i);
+    expect(await fingerprintVault(root)).toEqual(appliedBeforeCorruption);
+    await writeFile(snapshotMemory, originalSnapshotMemory);
+    const originalReport = await readFile(artifacts.report, 'utf-8');
+    const tamperedReport = JSON.parse(originalReport);
+    tamperedReport.completed_action_ids = [];
+    await writeFile(artifacts.report, `${JSON.stringify(tamperedReport, null, 2)}\n`, 'utf-8');
+    await expect(rollbackAuditApply(artifacts.report, root, { rebuild: vi.fn(async () => {}) }))
+      .rejects.toThrow(/report hash mismatch/i);
+    expect(await fingerprintVault(root)).toEqual(appliedBeforeCorruption);
+    await writeFile(artifacts.report, originalReport, 'utf-8');
+    const rebuild = vi.fn(async () => {});
+    const rolledBack = await rollbackAuditApply(artifacts.report, root, { rebuild });
+
+    expect(rolledBack).toMatchObject({ status: 'rolled-back', no_op: false });
+    expect(await fingerprintVault(root)).toEqual(before);
+    expect(rebuild).toHaveBeenCalledOnce();
+    const second = await rollbackAuditApply(artifacts.report, root, { rebuild });
+    expect(second.no_op).toBe(true);
+    expect(rebuild).toHaveBeenCalledOnce();
+  });
+
+  it('records explicit per-action approvals and rejections before apply', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'review-one', 'First review fact.');
+    await writeMemory(root, 'review-two', 'Second review fact.');
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+    });
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    const first = analysis.plan.actions.find((action) => action.memory_ids.includes('review-one'))!;
+    const second = analysis.plan.actions.find((action) => action.memory_ids.includes('review-two'))!;
+
+    const reviewed = await reviewAuditPlan(path, {
+      approve: [first.action_id],
+      reject: [second.action_id],
+    });
+    expect(reviewed.plan_hash).not.toBe(analysis.plan.plan_hash);
+    expect(reviewed.actions.find((action) => action.action_id === first.action_id)?.decision).toBe('approved');
+    expect(reviewed.actions.find((action) => action.action_id === second.action_id)?.decision).toBe('rejected');
+    const dryRun = await applyAuditPlan(path, root, { dryRun: true });
+    expect(dryRun.selected_action_ids).toEqual([first.action_id]);
+  });
+
+  it('materializes a legacy path-derived memory as complete schema v2 metadata', async () => {
+    const root = await makeRoot();
+    const dir = join(root, 'projects', 'nexus', 'context');
+    await mkdir(dir, { recursive: true });
+    const memoryPath = join(dir, 'legacy-schema.md');
+    await writeFile(memoryPath, '---\nid: legacy-schema\ntags: architecture, migration\nweight: 0.5\nconfidence: 1\naccess_count: 2\ncreated: 2026-01-01\nlast_accessed: 2026-01-02\nlast_decayed: 2026-01-03\n---\nLegacy project context.', 'utf-8');
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+    });
+    expect(analysis.plan.actions).toEqual([
+      expect.objectContaining({ action_type: 'schema-upgrade', review_required: true }),
+    ]);
+    const planPath = join(root, 'plans', 'legacy.json');
+    await writeAuditPlan(planPath, analysis.plan);
+    await reviewAuditPlan(planPath, { approve: [analysis.plan.actions[0].action_id] });
+    const rebuildAffected = vi.fn(async () => {});
+    await applyAuditPlan(planPath, root, { rebuildAffected });
+
+    const data = matter(await readFile(memoryPath, 'utf-8')).data;
+    expect(data).toMatchObject({
+      id: 'legacy-schema',
+      schema_version: 2,
+      type: 'context',
+      tier: 'project',
+      project: 'nexus',
+      canonical_project_id: 'nexus',
+      tags: ['architecture', 'migration'],
+      summary: 'Legacy project context.',
+      status: 'active',
+      sensitivity: 'normal',
+      injection_policy: 'automatic',
+    });
+    expect(rebuildAffected).toHaveBeenCalledWith(root, ['legacy-schema']);
+  });
+
+  it('applies schema prerequisites before superseding a legacy duplicate', async () => {
+    const root = await makeRoot();
+    const firstPath = await writeMemory(root, 'legacy-duplicate-a', 'The durable store is PostgreSQL.');
+    const secondPath = await writeMemory(root, 'legacy-duplicate-b', 'The durable store is PostgreSQL.');
+    for (const path of [firstPath, secondPath]) {
+      const document = matter(await readFile(path, 'utf-8'));
+      document.data.schema_version = 1;
+      await writeFile(path, matter.stringify(document.content, document.data), 'utf-8');
+    }
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+    });
+    const duplicate = analysis.plan.actions.find((action) => action.action_type === 'exact-duplicate')!;
+    expect(duplicate.depends_on).toHaveLength(2);
+    const planPath = join(root, 'plans', 'legacy-duplicates.json');
+    await writeAuditPlan(planPath, analysis.plan);
+    await reviewAuditPlan(planPath, {
+      approve: [...duplicate.depends_on, duplicate.action_id],
+    });
+
+    await applyAuditPlan(planPath, root, { rebuildAffected: vi.fn(async () => {}) });
+
+    expect(duplicate.mutation.kind).toBe('supersede');
+    if (duplicate.mutation.kind !== 'supersede') return;
+    const predecessor = matter(await readFile(
+      join(root, 'global', 'context', `${duplicate.mutation.predecessor_id}.md`),
+      'utf-8',
+    )).data;
+    const successor = matter(await readFile(
+      join(root, 'global', 'context', `${duplicate.mutation.successor_id}.md`),
+      'utf-8',
+    )).data;
+    expect(predecessor).toMatchObject({ schema_version: 2, status: 'superseded' });
+    expect(successor.supersedes).toContain(duplicate.mutation.predecessor_id);
+  });
+
+  it('blocks ordinary writes held by a live migration and recovers a dead lock', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'locked-memory', 'Lock test.');
+    const lockPath = join(root, '_migrations', 'apply.lock');
+    await mkdir(join(root, '_migrations'), { recursive: true });
+    await writeFile(lockPath, '1\n2026-09-09T00:00:00.000Z\n', 'utf-8');
+    await expect(updateMemory('locked-memory', { summary: 'blocked' })).rejects.toThrow(/writes are paused/i);
+    await writeFile(lockPath, '2147483647\n2026-09-09T00:00:00.000Z\n', 'utf-8');
+    await expect(updateMemory('locked-memory', { summary: 'recovered' })).resolves.toMatchObject({ summary: 'recovered' });
+    expect(await pathExists(lockPath)).toBe(false);
+  });
+
+  it('rejects stale plans, unapproved actions, and tampered artifacts before mutation', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'stale-plan-one', 'Original fact.');
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+    });
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+
+    await expect(applyAuditPlan(path, root, { dryRun: true })).rejects.toThrow(/no approved actions/i);
+    await reviewAuditPlan(path, { approveSafe: true });
+    const memoryPath = join(root, 'global', 'context', 'stale-plan-one.md');
+    await writeFile(memoryPath, `${await readFile(memoryPath, 'utf-8')}\nexternal change\n`, 'utf-8');
+    await expect(applyAuditPlan(path, root, { dryRun: true })).rejects.toThrow(/changed after audit/i);
+
+    const plan = await readAuditPlan(path);
+    const tampered = { ...plan, actions: plan.actions.map((action, index) => index === 0
+      ? { ...action, explanation: 'tampered' }
+      : action) };
+    await writeFile(path, `${JSON.stringify(tampered, null, 2)}\n`, 'utf-8');
+    await expect(applyAuditPlan(path, root, { dryRun: true })).rejects.toThrow(/hash mismatch/i);
+  });
+});
