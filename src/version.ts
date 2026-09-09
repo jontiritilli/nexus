@@ -19,6 +19,7 @@ interface GeneratedBuildInfo {
 }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const BUILD_INPUTS = ['package.json', 'pnpm-lock.yaml', 'src', 'scripts', 'tsconfig.json', 'tsconfig.migrations.json'];
 
 function packageVersion(): string {
   const parsed = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { version?: unknown };
@@ -68,7 +69,7 @@ const revision = normalizeRevision(
 );
 const dirty = explicitRevision
   ? process.env.NEXUS_BUILD_DIRTY === 'true'
-  : generated?.dirty ?? Boolean(git(['status', '--porcelain', '--untracked-files=normal']));
+  : generated?.dirty ?? Boolean(git(['status', '--porcelain', '--untracked-files=normal', '--', ...BUILD_INPUTS]));
 
 export const BUILD_INFO: BuildInfo = {
   version: PACKAGE_VERSION,

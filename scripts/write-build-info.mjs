@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+const BUILD_INPUTS = ['package.json', 'pnpm-lock.yaml', 'src', 'scripts', 'tsconfig.json', 'tsconfig.migrations.json'];
 
 function git(args) {
   try {
@@ -22,7 +23,7 @@ const revision = (
 ).replace(/^g/, '').replace(/[^0-9A-Za-z-]/g, '-').slice(0, 40);
 const dirty = process.env.NEXUS_BUILD_DIRTY
   ? process.env.NEXUS_BUILD_DIRTY === 'true'
-  : Boolean(git(['status', '--porcelain', '--untracked-files=normal']));
+  : Boolean(git(['status', '--porcelain', '--untracked-files=normal', '--', ...BUILD_INPUTS]));
 
 writeFileSync(resolve(root, 'dist', 'build-info.json'), `${JSON.stringify({
   version: packageJson.version,
