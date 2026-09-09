@@ -1,10 +1,10 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0 and P1 merged, P2 implemented and validated locally
+Status: active; P0–P2 merged, P3 parts 1–2 and build identity complete locally
 Owner: Nexus maintainers
 Started: 2026-09-08
-Branch: `codex/nexus-memory-p2-migration`
-Base: `main` at `3dbad0d` (P1 PR #20 merged)
+Branch: `codex/nexus-memory-p3-retrieval`
+Base: `main` at `c16f0fa` (P2 PR #21 merged)
 
 This is the living plan for improving how Nexus captures, represents, repairs,
 retrieves, and explains durable memories. Update this document as decisions are
@@ -47,10 +47,11 @@ rebuilding here affects subsequent local hook and MCP processes.
 - Existing records can still need schema materialization, deduplication,
   atomization, scope repair, or structured supersession through a controlled
   reviewed backfill.
-- Long memory bodies exceed the embedding model's useful input window.
-- MCP list/get responses omit metadata needed for auditing and bulk review.
-- Runtime CLI and MCP versions are hardcoded as `1.0.0`; builds are currently
-  distinguishable only by Git branch and commit.
+- Older indexes still use one vector per memory until rebuilt; current builds
+  preserve long-body coverage with deterministic chunks.
+- Retrieval/extraction metrics still need source/rank/component attribution and
+  non-reversible query correlation.
+- Release-candidate observation, promotion, and rollback rehearsal remain.
 
 ## Non-negotiable principles
 
@@ -74,8 +75,8 @@ implementation units within those phases.
 |---|---|---|---|
 | P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | complete; merged in PRs #18 and #19 |
 | P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | complete; merged in PR #20 |
-| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | implemented and validated locally |
-| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | not started |
+| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | complete; merged in PR #21 |
+| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | parts 1–2 and build identity complete locally |
 
 ### P0: integrity and operational safety
 
@@ -157,11 +158,11 @@ P3 makes the upgraded corpus explainable and deployable:
 | Milestone | Program phase | Scope | Status |
 |---|---|---|---|
 | 0 | P0-B | Extraction reliability gate | complete; merged in PR #19 |
-| 1 | P1 | Versioned memory schema and compatibility | implemented and validated locally |
-| 2 | P1 | Lifecycle-aware extraction and mutation | implemented and validated locally |
-| 3 | P2 | Proposal-first retroactive audit and migration | implemented and validated locally |
-| 4 | P3 | Retrieval, MCP, and observability improvements | not started |
-| 5 | P3 | Release, migration rehearsal, and rollout | not started |
+| 1 | P1 | Versioned memory schema and compatibility | complete; merged in PR #20 |
+| 2 | P1 | Lifecycle-aware extraction and mutation | complete; merged in PR #20 |
+| 3 | P2 | Proposal-first retroactive audit and migration | complete; merged in PR #21 |
+| 4 | P3 | Retrieval, MCP, and observability improvements | retrieval and MCP/CLI complete locally; metrics next |
+| 5 | P3 | Release, migration rehearsal, and rollout | build identity complete locally; rehearsal and rollout pending |
 
 Milestone 0 was classified as P0 during the audit. It is intentionally the
 first work on the P1 development branch because reliable extraction is a
@@ -218,8 +219,8 @@ prerequisite for introducing richer schema and lifecycle actions.
 - A disposable compiled build completed a successful extraction, suppressed an
   immediate duplicate Stop through debounce, and reported the expected healthy
   state without changing the repository's live `dist` build.
-- The package/runtime version remains `1.0.0`; shared version plus source
-  revision identity remains explicitly scheduled for P3.
+- At this P0-B checkpoint the package/runtime version remained `1.0.0`; shared
+  version plus source revision identity was subsequently delivered in P3.
 
 ## Milestone 1 [P1]: versioned memory schema
 
@@ -388,7 +389,7 @@ time, tool/build version, and a deterministic plan hash.
 
 ### Implementation status (2026-09-09)
 
-P2 is implemented locally on `codex/nexus-memory-p2-migration`, based directly
+P2 was merged in PR #21 from `codex/nexus-memory-p2-migration`, based directly
 on merged P1 commit `3dbad0d`.
 
 - `nexus audit analyze` produces a read-only, schema-versioned JSON plan with a
@@ -399,7 +400,9 @@ on merged P1 commit `3dbad0d`.
 - Deterministic checks cover duplicate IDs/content, empty and malformed files,
   legacy schema upgrades, path/type/tier/project mismatches, tag cleanup,
   prose-only supersession, historical-access staleness, compound memories,
-  missing summaries, long-memory embedding risk, and credential-like content.
+  missing summaries, and credential-like content. Long-memory embedding risk
+  was intentionally retired in P3 part 1 once deterministic chunk coverage was
+  implemented.
   Optional local embeddings add semantic near-duplicates. Optional Claude
   assistance is constrained to manual, human-review-only suggestions and
   rejects invented memory IDs. A local privacy preflight excludes detected
@@ -445,24 +448,61 @@ links for future review without rewriting episodes.
 
 ### Retrieval representation
 
-- Embed the concise summary plus structured identity fields.
-- For long memories, add deterministic chunks or a multi-vector strategy so
-  tail content remains discoverable.
-- Keep chunk vectors rebuildable and mapped to one canonical memory ID.
-- Retrieve active memories only and enforce injection policy before ranking.
-- Prefer active-project memories without allowing unrelated project leakage.
+- [x] Embed the concise summary plus structured identity fields on every chunk.
+- [x] Split long bodies deterministically with bounded overlap so tail content
+  remains discoverable.
+- [x] Keep chunk vectors rebuildable and mapped to one canonical memory ID;
+  collapse chunk hits before applying the requested result limit.
+- [x] Retrieve active, temporally eligible memories and enforce injection policy
+  before ranking when the current index schema is present.
+- [x] Restrict automatic semantic retrieval and extraction deduplication to
+  global plus the active project, without unrelated-project leakage.
+- [x] Preserve compatibility with an older single-vector index and provide
+  `nexus index --force` as the full schema-upgrade path.
+- [x] Keep the visualizer canonical by averaging chunk vectors into one
+  normalized representative per memory.
 - Evaluate keyword, semantic, and high-weight contributions separately.
+
+Part 1 implementation evidence (2026-09-09): 225 automated tests pass across
+20 files, including long-tail retrieval, canonical result collapsing, legacy
+index compatibility, lifecycle/temporal/policy/project prefilters, and chunked
+visualization. Both TypeScript checks and the production build pass. A copied
+159-memory vault rebuilt successfully with the current schema; a synthetic fact
+placed only at the tail of a long project memory ranked first for its semantic
+query, while a stronger exact-match control in an unrelated project was
+excluded.
 
 ### MCP and CLI
 
-- Return full metadata from `get_memory` without recording access.
-- Add cursor-based pagination to `list_memories` and episode listing.
-- Include lifecycle, scope, confidence, access, sensitivity, and provenance
+- [x] Return full metadata from `get_memory` without recording access.
+- [x] Add filter-bound, cursor-based pagination to `list_memories` and episode
+  listing, ordered by creation time and canonical ID.
+- [x] Include lifecycle, scope, temporal, confidence, access, sensitivity, and provenance
   summaries in audit-oriented responses.
-- Add explicit audit/plan/apply commands without overloading `reflect`.
-- Show stale-candidate counts, last prune/audit run, and the reason each memory
+- [x] Add explicit audit/plan/apply commands without overloading `reflect`
+  (delivered in P2).
+- [x] Show stale-candidate counts, last prune/audit-apply run, and the reason each memory
   is retained or proposed for archival.
-- Keep mutation tools narrow and mechanically validated.
+- [x] Keep mutation tools narrow and mechanically validated; part 2 changes
+  read-only surfaces only.
+
+Part 2 adds stable keyset pages that do not repeat older records when new items
+arrive between reads. Cursors are opaque, bound to the tool and active filters,
+and rejected when malformed or reused with a different query. Memory reads now
+include schema, lifecycle, temporal, scope, access, confidence, evidence,
+ancestry, sensitivity, provenance-event summary, and the same stale-handling
+decision used by maintenance. Episode pages include linked memory IDs. CLI
+status scans only checksum-valid audit apply reports and can print every
+memory's retention reason with `--stale-details`.
+
+Part 2 implementation evidence (2026-09-09): 231 automated tests pass across
+22 files, including stable insertion-safe pages, creation-time tie-breaking,
+malformed and cross-filter cursor rejection, full metadata without access
+mutation, episode memory links, prune-decision explanations, and latest valid
+audit-report discovery. Both TypeScript checks, the production build, and a
+compiled `nexus status` smoke test pass against the local 159-memory vault.
+Compiled MCP handlers also returned the first of 159 memory records and the
+first of 41 Nexus episodes with opaque continuation cursors.
 
 ### Metrics
 
@@ -486,12 +526,21 @@ links for future review without rewriting episodes.
 
 ### Build identity
 
-- Use `package.json` as the release-version source.
-- Expose the same version through CLI, MCP server metadata, and status output.
-- Add a build revision sourced from Git or CI without modifying tracked files.
-- Make `nexus --version` report both values, for example
+- [x] Use `package.json` as the release-version source (`1.1.0-rc.1`).
+- [x] Expose the same version through CLI, MCP server metadata, status output,
+  and audit plans.
+- [x] Add a build revision sourced from Git or CI without modifying tracked
+  files; build metadata is generated only inside ignored `dist/` output.
+- [x] Make `nexus --version` report both values, for example
   `1.1.0-rc.1+g<sha>`.
-- Tag release candidates and releases (`v1.1.0-rc.1`, then `v1.1.0`).
+- [ ] Tag release candidates and releases (`v1.1.0-rc.1`, then `v1.1.0`).
+
+Build-identity evidence (2026-09-09): the compiled CLI reports
+`1.1.0-rc.1+g70cf945a683d.dirty`, correctly identifying both its source commit
+and uncommitted P3 part 2/version work. Package, CLI, MCP, status, and audit code
+all consume the shared runtime identity. Clean committed builds omit `.dirty`.
+The complete suite passes 233 tests across 23 files, both TypeScript checks, and
+the production build.
 
 The proposed P1 release line is `1.1.0` because schema, extraction, and retrieval
 behavior are expanding rather than receiving a patch-only fix.
@@ -514,6 +563,107 @@ behavior are expanding rather than receiving a patch-only fix.
 - Retain the pre-migration vault snapshot and plan/apply journal.
 - Restore the previous executable and snapshot independently.
 - Never require the new LanceDB layout to read the Markdown backup.
+
+## Milestone 6 [P4]: post-audit detector precision and review surfaces
+
+Milestone 6 is the remediation pass that the first full audit of the live vault
+made necessary. It carries no schema change and no new capability; it corrects
+detectors that were wrong in practice and finishes the review surfaces that the
+P1-P3 schema work left unrendered.
+
+### Evidence that motivates this milestone
+
+The first end-to-end audit against the real vault (2026-09-09, 159 memories,
+191 proposed actions) resolved to 160 mechanically applied actions and 31
+findings needing human review. **27 of those 31 were noise.** A review step that
+is wrong 87% of the time trains the operator to skip it, which defeats the
+proposal-first principle P2 was built on.
+
+Separately, `computeVizData` was extended this week to emit lifecycle, scope,
+temporal, provenance, and prune fields, but `src/viz/template.ts` references
+none of them. The visualizer therefore renders archived and superseded
+memories as if they were live — a correctness problem, not a cosmetic one, and
+one this session created six instances of.
+
+### Detector precision
+
+- [ ] Gate `compound-memory` (audit.ts:780) on `status === 'active'`. It is the
+  only detector missing a status check, so it re-proposes splits against
+  archived and superseded records on every run, forever.
+- [ ] Retune the `compound-memory` threshold. Current rule is
+  `content.length > 240 && (bulletCount >= 3 || headingCount >= 2)`. The house
+  "Why: / How to apply:" convention uses bullet lists, so the bullet path fires
+  on well-formed short preferences. The discriminating signal for a genuine
+  compound record is **multiple distinct topical sections**, not bullet count.
+- [ ] Add a predecessor-existence gate to `prose-supersession` (audit.ts:759).
+  It currently fires on `/\b(replaces?|supersedes?|no longer|used to|previously)\b/i`
+  alone, with no check that anything exists to link to. When no plausible
+  predecessor exists, silence is the correct output.
+- [ ] Normalize and sort tags in `saveMemory` so newly created memories do not
+  immediately trip `tag-normalization`.
+
+Deliberately **not** changed: `empty-memory` firing on archived records is a
+designed two-stage lifecycle (archive active/contested, then propose delete once
+archived), and the integrity/security detectors `schema-upgrade`,
+`malformed-memory`, `duplicate-id`, and `sensitive-content` must keep covering
+the whole corpus including archived records. No blanket status filter is applied
+across detectors. `prose-supersession`, `stale-memory`, and `semantic-duplicate`
+are already correctly gated.
+
+The generic-singleton-tag removal in `addTagActions` depends on corpus-wide tag
+frequency and is intentionally not ported to the write path.
+
+### Visualizer review surfaces
+
+In scope because the program excludes only "a visualizer redesign unrelated to
+audit/review needs." These are audit/review needs. Extend the existing node
+rendering and filter idiom in `template.ts`; do not redesign it.
+
+- [ ] Render lifecycle `status`, visually distinguishing active from contested,
+  archived, and superseded.
+- [ ] Draw `supersedes` as edges, reusing the existing edge concept.
+- [ ] Surface `prune_candidate` and `prune_reason`.
+- [ ] Add a `byStatus` metric tile and a `build.display` stamp.
+
+### Gate acceptance
+
+- A `--no-semantic` re-analyze of the live vault flags the two genuine compound
+  records and none of the nine rejected as false positives. Measured offline
+  against the corpus before implementation: the chosen rule scores 2/2 genuine
+  and 0/9 false, where the shipped rule scored 1/2 and 9/9.
+- `prose-supersession` proposes at most one finding on the live corpus, and it
+  is `1ad3af43` — the only record whose prose explicitly claims to supersede
+  something ("Supersedes several earlier positions").
+- A newly saved memory produces no `tag-normalization` finding.
+- Total `--no-semantic` findings against the live vault drop from 38 to 4.
+
+Threshold calibration note: `COMPOUND_MIN_CHARACTERS = 5500` sits between a
+record the owner declined to split (5097 characters) and one he chose to split
+(5635). Structure alone does not separate those two — the declined record has
+*more* sections and paragraphs — because the real accept/reject call was about
+how long the knowledge would stay useful, which no deterministic detector can
+read. The detector therefore aims only to eliminate obvious false positives and
+leave the judgment to review.
+
+The predecessor gate went through five measured variants. Whole-memory tag
+overlap yielded 5 false positives per true positive. Requiring the *sentence
+containing the trigger word* to name a token distinctive to the candidate — not
+merely shared with it — is what collapsed the noise, because it rejects
+mechanical uses of the word ("simulateMulligan replaces up to three Atlas
+cards", "run with `--replace`") that describe behaviour rather than lineage.
+- Archived and superseded memories are visually distinct from active ones in the
+  visualizer, and `computeVizData`'s injectable `nowMs` seam is used to test
+  prune-candidacy rendering deterministically.
+- The full automated suite and both TypeScript checks pass.
+
+### Known gap, deliberately deferred
+
+`supersede_memory` is 1:1. The guard at vault.ts:1100 rejects an
+already-superseded predecessor, so a 1:N compound split cannot be expressed as
+supersession and must be recorded as archive-the-original plus `evidence_refs`
+lineage on each successor. Relaxing that guard to permit additional distinct
+successors is a feature, not a defect, and is kept out of this milestone so the
+detector review stays reviewable on its own.
 
 ## Testing strategy
 
@@ -604,3 +754,9 @@ The memory-system upgrade is complete when:
 | 2026-09-08 | Organize the program as P0 through P3 | Separate integrity, prospective quality, retroactive repair, and production readiness |
 | 2026-09-08 | Use proposal-first retroactive migration | Existing memories must not be rewritten opaquely |
 | 2026-09-08 | Recommend the `1.1.0` release line | P1 expands schema and runtime behavior |
+| 2026-09-09 | Use deterministic overlapping chunks for P3 retrieval | Preserve tail recall while keeping Markdown canonical and public results memory-shaped |
+| 2026-09-09 | Store routing metadata in the rebuildable vector cache | Filter lifecycle, time, policy, and project before semantic ranking without changing the source of truth |
+| 2026-09-09 | Tune detectors against the live corpus, not by reasoning | The shipped compound rule was wrong on 9 of 11 real records; candidate rules were scored before selection |
+| 2026-09-09 | Gate prose-supersession on the trigger sentence naming a distinctive token | Whole-memory tag overlap produced 5 false positives per true positive |
+| 2026-09-09 | Keep detector status filtering per-detector, never blanket | empty-memory intentionally escalates archived records to delete, and integrity checks must cover the whole corpus |
+| 2026-09-09 | Ship prune eligibility to the visualizer instead of reimplementing it | The template duplicated the thresholds behind a hand-sync comment |

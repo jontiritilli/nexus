@@ -8,6 +8,7 @@ import { fingerprintVault, readAuditPlan, writeAuditPlan } from './audit-plan.js
 import {
   applyAuditPlan,
   auditArtifactPaths,
+  getAuditMaintenanceStatus,
   reviewAuditPlan,
   rollbackAuditApply,
 } from './audit-apply.js';
@@ -113,6 +114,14 @@ describe.sequential('audit plan apply', () => {
     expect(await pathExists(join(artifacts.snapshot, 'manifest.json'))).toBe(true);
     expect(await pathExists(artifacts.journal)).toBe(true);
     expect(await pathExists(artifacts.report)).toBe(true);
+    await expect(getAuditMaintenanceStatus(root)).resolves.toMatchObject({
+      reportCount: 1,
+      lastRun: {
+        plan_hash: planHash,
+        status: 'complete',
+      },
+    });
+    expect((await getAuditMaintenanceStatus(root)).lastRun?.completed_action_ids).toHaveLength(1);
 
     const reapplied = await applyAuditPlan(path, root, { rebuildAffected });
     expect(reapplied).toMatchObject({ status: 'complete', no_op: true });

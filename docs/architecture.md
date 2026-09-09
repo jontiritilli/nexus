@@ -134,13 +134,35 @@ The default UserPromptSubmit timeout is 30s with a 10,000 character output cap (
 
 Embeddings are generated locally using `all-MiniLM-L6-v2` via `@xenova/transformers` (ONNX runtime, no Python). Model cached at `~/.nexus/models/` after first use (~23 MB download).
 
-LanceDB stores one record per memory: `{ id, vector, type, tier, project, filePath }`. Content and frontmatter stay in Markdown. The `filePath` enables O(1) lookups from ID without scanning the vault. Indexed paths are accepted only when they resolve to a canonical memory location inside the active vault; stale absolute paths copied from another vault are ignored and disk scanning takes over.
+LanceDB stores one or more records per memory. Short memories use one vector;
+long bodies are split deterministically into overlapping, whitespace-bounded
+chunks. Every chunk repeats the memory's summary, type, scope, and tags and maps
+back to the same canonical memory ID. Search ranks chunks, keeps the strongest
+score per canonical ID, and returns memories rather than duplicate chunk hits.
+
+Each current-schema row also carries lifecycle and routing metadata:
+`{ id, chunkId, chunkIndex, chunkCount, vector, type, tier, project,
+canonicalProject, status, injectionPolicy, sensitivity, validFromMs,
+expiresAtMs, filePath }`. This lets semantic search reject inactive, out-of-time,
+non-injectable, or unrelated-project rows before ranking. The Markdown content
+and frontmatter remain authoritative. Indexed paths are accepted only when they
+resolve to a canonical memory location inside the active vault; stale absolute
+paths copied from another vault are ignored and disk scanning takes over.
+
+An index created by an older Nexus build remains readable and accepts chunked
+updates without forcing an immediate rebuild. `nexus index --force` upgrades the
+whole derived index to the current metadata-rich schema. The visualizer averages
+and normalizes a memory's chunk vectors so each memory remains one graph node.
 
 `_distance` from LanceDB is squared L2. For unit vectors (which `all-MiniLM-L6-v2` produces): `cosine_similarity = 1 - (_distance / 2)`.
 
 ## Portability and rebuild
 
-The vector store is a rebuildable cache, never a source of truth. Every vector is recomputed from `memoryEmbedText(m)` (tags plus content). `rebuildIndex()` and `nexus index --force` drop the LanceDB table and rebuild every vector from the Markdown files. The `_lancedb/` directory can be deleted and reconstructed at any time.
+The vector store is a rebuildable cache, never a source of truth. Every vector
+is recomputed from the Markdown memory's structured identity plus deterministic
+body chunks. `rebuildIndex()` and `nexus index --force` drop the LanceDB table
+and rebuild every chunk vector from the Markdown files. The `_lancedb/`
+directory can be deleted and reconstructed at any time.
 
 The portable, durable layer is all plain text:
 

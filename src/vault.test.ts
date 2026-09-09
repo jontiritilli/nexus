@@ -258,7 +258,7 @@ describe('memory schema v2 integration', () => {
 
 describe('pruneMemories thresholds', () => {
   it('exposes the same eligibility rule used by prune and status', async () => {
-    const { isPruneCandidate } = await import('./vault.js');
+    const { assessPruneEligibility, isPruneCandidate } = await import('./vault.js');
     const nowMs = Date.parse('2026-09-08T00:00:00Z');
     const memory = {
       id: 'candidate',
@@ -283,6 +283,15 @@ describe('pruneMemories thresholds', () => {
     expect(isPruneCandidate({ ...memory, type: 'decision' } as any, { nowMs })).toBe(false);
     expect(isPruneCandidate({ ...memory, status: 'contested' } as any, { nowMs })).toBe(false);
     expect(isPruneCandidate({ ...memory, status: 'archived', weight: 0.9 } as any, { nowMs })).toBe(true);
+    expect(assessPruneEligibility(memory as any, { nowMs })).toMatchObject({
+      candidate: true,
+      reason: expect.stringContaining('stale candidate'),
+      horizonDays: 90,
+    });
+    expect(assessPruneEligibility({ ...memory, type: 'decision' } as any, { nowMs }).reason)
+      .toContain('permanently protected');
+    expect(assessPruneEligibility({ ...memory, status: 'contested' } as any, { nowMs }).reason)
+      .toContain('human resolution');
   });
 
   it('records completed prune runs even when nothing is removed', async () => {
@@ -626,10 +635,13 @@ describe('memory mutation integrity', () => {
         weight: before.weight,
         source: before.source,
         session_id: before.session_id,
-        tags: ['original', 'improved'],
+        // Tags are normalized and sorted at the write path so a freshly
+        // written memory does not trip the audit tag-normalization detector.
+        tags: ['improved', 'original'],
         derived_from: ['older-id', 'merged-id'],
       });
       expect(updated?.content).toBe('Improved content.');
+      expect(updated?.tags).toEqual(['improved', 'original']);
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;

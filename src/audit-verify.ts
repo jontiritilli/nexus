@@ -89,6 +89,9 @@ export async function verifyHistoricalRetrieval(
     const queryVector = await (options.embedder ?? embed)(query);
     const candidates = await (options.searcher ?? searchSimilar)(vaultPath, queryVector, {
       limit: Math.min(400, topK * 4),
+      scopeProject: episode.project,
+      visibility: 'request',
+      nowMs,
     });
     const retrievedIds = candidates
       .map((candidate) => candidate.id)

@@ -1,4 +1,8 @@
-import { listMemories, type MemoryType, type Tier } from '../vault.js';
+import { getVaultPath, listMemories, type MemoryType, type Tier } from '../vault.js';
+import { normalizeProjectId } from '../project.js';
+import { readEvents } from '../provenance.js';
+import { paginateByCreated } from '../pagination.js';
+import { formatMemoryMetadata } from './memory-read-format.js';
 
 export const listTool = {
   definition: {
@@ -26,6 +30,14 @@ export const listTool = {
           items: { type: 'string' },
           description: 'Filter to memories that have any of these tags.',
         },
+        limit: {
+          type: 'number',
+          description: 'Page size from 1 to 100 (default 10).',
+        },
+        cursor: {
+          type: 'string',
+          description: 'Opaque next cursor returned by the previous page.',
+        },
       },
     },
   },
@@ -40,22 +52,41 @@ export const listTool = {
         visibility: 'request',
       });
 
-      if (memories.length === 0) {
+      const scope = JSON.stringify({
+        type: args.type ?? '',
+        tier: args.tier ?? '',
+        project: normalizeProjectId(args.project ?? ''),
+        tags: Array.isArray(args.tags) ? [...args.tags].sort() : [],
+      });
+      const page = paginateByCreated(memories, {
+        kind: 'memory',
+        scope,
+        limit: Number(args.limit ?? 10),
+        cursor: args.cursor,
+      });
+
+      if (page.items.length === 0) {
         return {
-          content: [{ type: 'text', text: 'No memories found.' }],
+          content: [{ type: 'text', text: `No memories found on this page. Total matching: ${page.total}.` }],
         };
       }
 
-      const lines = memories.map(
-        m =>
-          `- **${m.id}** (${m.type}, ${m.status}, ${m.injection_policy}) [${m.tags.join(', ') || 'no tags'}] — ${m.summary.slice(0, 80)}`
+      const allEvents = await readEvents(await getVaultPath());
+      const eventsByMemory = new Map<string, typeof allEvents>();
+      for (const event of allEvents) {
+        const events = eventsByMemory.get(event.memory_id) ?? [];
+        events.push(event);
+        eventsByMemory.set(event.memory_id, events);
+      }
+      const lines = page.items.map((memory) =>
+        `### ${memory.id}\n${formatMemoryMetadata(memory, eventsByMemory.get(memory.id) ?? [])}`,
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: `${memories.length} memories:\n\n${lines.join('\n')}`,
+            text: `Showing ${page.items.length} of ${page.total} matching memories.\n${page.nextCursor ? `Next cursor: ${page.nextCursor}` : 'End of results.'}\n\n${lines.join('\n\n---\n\n')}`,
           },
         ],
       };

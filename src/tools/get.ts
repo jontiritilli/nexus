@@ -1,5 +1,7 @@
-import { getMemory } from '../vault.js';
+import { getMemory, getVaultPath } from '../vault.js';
 import { isMemoryVisible } from '../memory-schema.js';
+import { readEvents } from '../provenance.js';
+import { formatMemoryMetadata } from './memory-read-format.js';
 
 export const getTool = {
   definition: {
@@ -32,11 +34,12 @@ export const getTool = {
           isError: true,
         };
       }
+      const events = await readEvents(await getVaultPath(), { memoryId: memory.id });
       return {
         content: [
           {
             type: 'text',
-            text: `## ${memory.id}\nSchema: v${memory.schema_version}\nType: ${memory.type}\nTier: ${memory.tier}${memory.project ? `/${memory.project}` : ''}\nCanonical project: ${memory.canonical_project_id || 'none'}\nStatus: ${memory.status}\nSensitivity: ${memory.sensitivity}\nInjection: ${memory.injection_policy}\nSummary: ${memory.summary}\nTags: ${memory.tags.join(', ') || 'none'}\nCreated: ${memory.created}\nObserved: ${memory.observed_at || 'unknown'}\nWeight: ${memory.weight}\nConfidence: ${memory.confidence}\nEvidence: ${memory.evidence_refs.join(', ') || 'none'}\nSupersedes: ${memory.supersedes.join(', ') || 'none'}\n\n${memory.content}`,
+            text: `## ${memory.id}\n${formatMemoryMetadata(memory, events)}\n\n${memory.content}`,
           },
         ],
       };

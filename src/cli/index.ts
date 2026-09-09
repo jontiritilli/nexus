@@ -15,6 +15,7 @@ import {
   applyFeedback,
   decayAllMemories,
   getPruneMaintenanceStatus,
+  assessPruneEligibility,
   loadConfig,
   saveConfig,
   getVaultPath,
@@ -35,7 +36,7 @@ import {
   embed,
   searchSimilar,
   rebuildIndex,
-  memoryEmbedText,
+  upsertMemoryEmbeddings,
 } from '../embeddings.js';
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
@@ -45,6 +46,7 @@ import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import { mergeSemanticHits } from '../context.js';
+import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
 import { requestLlmAuditSuggestions } from '../audit-llm.js';
 import { verifyHistoricalRetrieval } from '../audit-verify.js';
@@ -52,6 +54,7 @@ import { readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import {
   applyAuditPlan,
   auditArtifactPaths,
+  getAuditMaintenanceStatus,
   reviewAuditPlan,
   rollbackAuditApply,
 } from '../audit-apply.js';
@@ -68,7 +71,7 @@ const BANNER = `
 \\ \\ \\-.  \\  \\ \\  __\\   \\/_/\\_\\/_  \\ \\ \\_\\ \\  \\ \\___  \\
  \\ \\_\\\\"\\_\\  \\ \\_____\\   /\\_\\/\\_\\  \\ \\_____\\  \\/\\_____\\
   \\/_/ \\/_/   \\/_____/   \\/_/\\/_/   \\/_____/   \\/_____/\x1b[0m
-\x1b[2m    cognitive memory vault · v${process.env.npm_package_version || '1.0.0'}\x1b[0m
+\x1b[2m    cognitive memory vault · v${RUNTIME_VERSION}\x1b[0m
 `;
 
 export function parseUnitFloat(value: string): number {
@@ -142,7 +145,7 @@ export function runCli() {
   program
     .name('nexus')
     .description('Cognitive memory vault CLI')
-    .version('1.0.0', '-V, --version');
+    .version(RUNTIME_VERSION, '-V, --version');
 
   program.addHelpCommand(false);
   program.helpOption('-h, --help', 'Show help');
@@ -291,6 +294,8 @@ export function runCli() {
         const queryVec = await embed(query);
         const hits = await searchSimilar(vaultPath, queryVec, {
           limit: Math.max(limit * 10, 50),
+          project: opts.project,
+          visibility: 'human',
         });
         const memMap = new Map(allMems.map((m) => [m.id, m]));
         const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'human');
@@ -467,14 +472,7 @@ export function runCli() {
         for (let i = 0; i < memories.length; i++) {
           const m = memories[i];
           process.stdout.write(`\r  ${i + 1}/${memories.length} — ${m.id}`);
-          await import('../embeddings.js').then(({ upsertEmbedding }) =>
-            upsertEmbedding(vaultPath, m.id, memoryEmbedText(m), {
-              type: m.type,
-              tier: m.tier,
-              project: m.project,
-              filePath: m.filePath,
-            }),
-          );
+          await upsertMemoryEmbeddings(vaultPath, m);
         }
         process.stdout.write('\n');
       }
@@ -552,6 +550,8 @@ export function runCli() {
           // avoids leaking another project's vectors into injected context.
           const hits = await searchSimilar(vaultPath, queryVec, {
             limit: Math.max(limit * 10, 50),
+            scopeProject: activeProject,
+            visibility: 'automatic',
           });
           searchMs = Date.now() - searchStart;
 
@@ -684,6 +684,8 @@ export function runCli() {
         limit: Math.max(limit * 10, 50),
         type: opts.type,
         tier: opts.tier,
+        project: opts.project,
+        visibility: 'human',
       });
 
       if (hits.length === 0) {
@@ -932,11 +934,14 @@ export function runCli() {
   program
     .command('status')
     .description('Show vault and extraction health')
-    .action(async () => {
-      const [memories, extraction, pruning] = await Promise.all([
+    .option('--stale-details', 'List every memory with its stale-handling reason')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const [memories, extraction, pruning, auditing] = await Promise.all([
         listMemories({ visibility: 'audit' }),
         getExtractionHealth(),
         getPruneMaintenanceStatus(),
+        getAuditMaintenanceStatus(vaultPath),
       ]);
       const global = memories.filter((m) => m.tier === 'global').length;
       const byProject = new Map<string, number>();
@@ -948,6 +953,7 @@ export function runCli() {
         console.log(`project/${proj}: ${count} memories`);
       }
       console.log(`total: ${memories.length}`);
+      console.log(`build: ${BUILD_INFO.display}${BUILD_INFO.builtAt ? ` (${BUILD_INFO.builtAt})` : ''}`);
       console.log('');
       console.log('extraction:');
       console.log(`  credentials: ${extraction.credentialsAvailable ? `available (${extraction.credentialSource})` : 'unavailable'}`);
@@ -971,6 +977,18 @@ export function runCli() {
         console.log(`  last prune run: ${pruning.lastRun.ts} — ${pruning.lastRun.removed}/${pruning.lastRun.candidates} removed, ${pruning.lastRun.conflicts} conflicts`);
       } else {
         console.log('  last prune run: never recorded');
+      }
+      console.log(`  audit apply reports: ${auditing.reportCount}`);
+      if (auditing.lastRun) {
+        console.log(`  last audit apply: ${auditing.lastRun.completed_at} — ${auditing.lastRun.status}, ${auditing.lastRun.completed_action_ids.length} actions`);
+      } else {
+        console.log('  last audit apply: never recorded');
+      }
+      if (opts.staleDetails) {
+        console.log('  memory decisions:');
+        for (const memory of [...memories].sort((left, right) => left.id.localeCompare(right.id))) {
+          console.log(`    ${memory.id}: ${assessPruneEligibility(memory).reason}`);
+        }
       }
     });
 

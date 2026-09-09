@@ -312,7 +312,12 @@ export async function selectExtractionCandidates(
   try {
     const query = turns.map((turn) => turn.text).join('\n').slice(-8_000);
     const vector = await deps.embed(query);
-    const hits = await deps.searchSimilar(vaultPath, vector, { limit: limit * 2 });
+    const scopedProject = memories.find((memory) => memory.tier === 'project');
+    const hits = await deps.searchSimilar(vaultPath, vector, {
+      limit: limit * 2,
+      scopeProject: scopedProject?.canonical_project_id || scopedProject?.project || '',
+      visibility: 'automatic',
+    });
     const eligible = new Map(memories.map((memory) => [memory.id, memory]));
     semantic = hits
       .map((hit) => eligible.get(hit.id))
@@ -346,10 +351,15 @@ export async function isSimilarToExisting(
     searchSimilar: typeof searchSimilar;
     log: typeof log;
   } = { embed, searchSimilar, log },
+  searchOptions: NonNullable<Parameters<typeof searchSimilar>[2]> = {},
 ): Promise<{ id: string; score: number } | null> {
   try {
     const vec = await deps.embed(memoryEmbedText(candidate));
-    const hits = await deps.searchSimilar(vaultPath, vec, { limit: 1 });
+    const hits = await deps.searchSimilar(vaultPath, vec, {
+      ...searchOptions,
+      limit: 1,
+      visibility: searchOptions.visibility ?? 'request',
+    });
     if (hits.length > 0 && hits[0].score >= threshold) {
       return { id: hits[0].id, score: hits[0].score };
     }
@@ -364,8 +374,11 @@ export async function findBatchDuplicates(
   memories: Array<Pick<ExtractedMemoryDraft, 'content' | 'tags'>>,
   threshold: number,
   check = isSimilarToExisting,
+  searchOptions: NonNullable<Parameters<typeof searchSimilar>[2]> = {},
 ): Promise<Array<{ id: string; score: number } | null>> {
-  return Promise.all(memories.map((memory) => check(vaultPath, memory, threshold)));
+  return Promise.all(memories.map((memory) =>
+    check(vaultPath, memory, threshold, undefined, searchOptions),
+  ));
 }
 
 function cosineSimilarity(left: number[], right: number[]): number {
@@ -800,6 +813,8 @@ export async function extract(opts: {
           vaultPath,
           createActions.map((action) => action.memory),
           SIMILARITY_THRESHOLD,
+          undefined,
+          { scopeProject: tier === 'project' ? project : '', visibility: 'automatic' },
         ),
         deps.findIntraBatchDuplicates(
           createActions.map((action) => action.memory),
