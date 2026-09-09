@@ -87,6 +87,7 @@ See [Authenticate](docs/installation.md#authenticate) for troubleshooting and ro
 | [CLI Reference](docs/cli.md) | All CLI commands with flags and examples |
 | [MCP Tools](docs/mcp-tools.md) | MCP tool reference, content format, type mapping |
 | [Memory Management](docs/memory-management.md) | Weight lifecycle, decay, auto-reinforcement, search ranking |
+| [Audit and Repair](docs/audit-and-repair.md) | Detector reference, reviewing findings, and the manual repair playbook |
 | [Design](docs/plans/design.md) | Original design document and architecture decisions |
 
 ---
@@ -117,9 +118,13 @@ nexus audit apply ./nexus-audit.json --dry-run
 ```
 
 Applying approved actions creates a snapshot and resumable journal first.
-Completed plans are idempotent, and verified snapshots can be rolled back. See
+Completed plans are idempotent, and verified snapshots can be rolled back.
+
+See [docs/audit-and-repair.md](docs/audit-and-repair.md) for what each detector
+looks for, how to interpret and close out a finding, and how to repair records
+by hand without desynchronizing the vector index. See
 [docs/memory-management.md](docs/memory-management.md#5-retroactive-audit-and-migration)
-for the review and recovery workflow.
+for the apply-safety guarantees.
 
 Semantic retrieval uses deterministic overlapping chunks for long memories and
 collapses them back to one canonical result. Current indexes also filter
