@@ -1,3 +1,4 @@
+import { isMemoryVisible, type MemoryVisibility } from './memory-schema.js';
 import type { Memory } from './vault.js';
 
 /**
@@ -12,6 +13,7 @@ export function mergeSemanticHits(
   memMap: Map<string, Memory>,
   seen: Set<string>,
   minScore = 0.5,
+  visibility: MemoryVisibility = 'request',
 ): Memory[] {
   const result: Memory[] = [];
   for (const { id, score } of hits) {
@@ -20,6 +22,7 @@ export function mergeSemanticHits(
     const m = memMap.get(id);
     if (!m) continue;
     if (m.confidence < 0.5) continue;
+    if (!isMemoryVisible(m, visibility)) continue;
     result.push(m);
     seen.add(id);
   }

@@ -1,0 +1,200 @@
+import { normalizeProjectId } from './project.js';
+
+export const MEMORY_SCHEMA_VERSION = 2;
+
+export const MEMORY_STATUSES = [
+  'active',
+  'superseded',
+  'contested',
+  'archived',
+] as const;
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+
+export const MEMORY_SENSITIVITIES = [
+  'normal',
+  'personal',
+  'confidential',
+  'restricted',
+] as const;
+export type MemorySensitivity = (typeof MEMORY_SENSITIVITIES)[number];
+
+export const MEMORY_INJECTION_POLICIES = [
+  'automatic',
+  'on_request',
+  'never',
+] as const;
+export type MemoryInjectionPolicy = (typeof MEMORY_INJECTION_POLICIES)[number];
+
+export type MemoryVisibility = 'automatic' | 'request' | 'human' | 'audit';
+
+export interface ResolvedMemorySchema {
+  schema_version: number;
+  canonical_project_id: string;
+  summary: string;
+  status: MemoryStatus;
+  supersedes: string[];
+  observed_at: string;
+  valid_from?: string;
+  expires_at?: string;
+  evidence_refs: string[];
+  sensitivity: MemorySensitivity;
+  injection_policy: MemoryInjectionPolicy;
+}
+
+export interface MemoryLifecycleView extends ResolvedMemorySchema {}
+
+function enumValue<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: T,
+  invalidFallback = fallback,
+): T {
+  if (value === undefined || value === null || value === '') return fallback;
+  return typeof value === 'string' && allowed.includes(value as T)
+    ? value as T
+    : invalidFallback;
+}
+
+function stringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(
+    value
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  )];
+}
+
+function optionalString(value: unknown): string | undefined {
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return value.toISOString();
+  }
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+export function deriveMemorySummary(content: string, maxLength = 240): string {
+  const firstMeaningfulLine = content
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) ?? '';
+  return firstMeaningfulLine.replace(/^#+\s*/, '').slice(0, maxLength);
+}
+
+export function defaultInjectionPolicy(
+  sensitivity: MemorySensitivity,
+): MemoryInjectionPolicy {
+  if (sensitivity === 'normal') return 'automatic';
+  if (sensitivity === 'personal') return 'on_request';
+  return 'never';
+}
+
+/**
+ * Resolve both v1 and v2 frontmatter into one in-memory representation.
+ * Defaults are deliberately non-writing: reading an old memory never migrates
+ * or reformats the Markdown file.
+ */
+export function resolveMemorySchema(
+  data: Record<string, unknown>,
+  context: { content: string; project: string; created: string },
+): ResolvedMemorySchema {
+  const schemaVersion =
+    typeof data.schema_version === 'number' &&
+    Number.isInteger(data.schema_version) &&
+    data.schema_version >= 1
+      ? data.schema_version
+      : 1;
+  const sensitivity = enumValue(
+    data.sensitivity,
+    MEMORY_SENSITIVITIES,
+    'normal',
+    'restricted',
+  );
+  const explicitSummary = optionalString(data.summary);
+  const canonicalProject = optionalString(data.canonical_project_id);
+  const observedAt = optionalString(data.observed_at);
+  const validFrom = optionalString(data.valid_from);
+  const expiresAt = optionalString(data.expires_at);
+
+  return {
+    schema_version: schemaVersion,
+    canonical_project_id: normalizeProjectId(canonicalProject ?? context.project),
+    summary: explicitSummary ?? deriveMemorySummary(context.content),
+    status: enumValue(data.status, MEMORY_STATUSES, 'active', 'contested'),
+    supersedes: stringArray(data.supersedes),
+    observed_at: observedAt ?? context.created,
+    ...(validFrom ? { valid_from: validFrom } : {}),
+    ...(expiresAt ? { expires_at: expiresAt } : {}),
+    evidence_refs: stringArray(data.evidence_refs),
+    sensitivity,
+    injection_policy: enumValue(
+      data.injection_policy,
+      MEMORY_INJECTION_POLICIES,
+      defaultInjectionPolicy(sensitivity),
+      'never',
+    ),
+  };
+}
+
+function isEffectiveAt(memory: MemoryLifecycleView, nowMs: number): boolean {
+  if (memory.status !== 'active') return false;
+  if (memory.valid_from) {
+    const validFrom = Date.parse(memory.valid_from);
+    if (!Number.isFinite(validFrom) || validFrom > nowMs) return false;
+  }
+  if (memory.expires_at) {
+    const expiresAt = Date.parse(memory.expires_at);
+    if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) return false;
+  }
+  return true;
+}
+
+export function isMemoryVisible(
+  memory: MemoryLifecycleView,
+  visibility: MemoryVisibility = 'request',
+  nowMs = Date.now(),
+): boolean {
+  if (visibility === 'audit') return true;
+  if (!isEffectiveAt(memory, nowMs)) return false;
+  if (visibility === 'human') return true;
+  if (visibility === 'automatic') return memory.injection_policy === 'automatic';
+  return memory.injection_policy !== 'never';
+}
+
+const SENSITIVITY_RANK: Record<MemorySensitivity, number> = {
+  normal: 0,
+  personal: 1,
+  confidential: 2,
+  restricted: 3,
+};
+
+const INJECTION_POLICY_RANK: Record<MemoryInjectionPolicy, number> = {
+  automatic: 0,
+  on_request: 1,
+  never: 2,
+};
+
+export function isSensitivityRelaxation(
+  current: MemorySensitivity,
+  next: MemorySensitivity,
+): boolean {
+  return SENSITIVITY_RANK[next] < SENSITIVITY_RANK[current];
+}
+
+export function isInjectionPolicyRelaxation(
+  current: MemoryInjectionPolicy,
+  next: MemoryInjectionPolicy,
+): boolean {
+  return INJECTION_POLICY_RANK[next] < INJECTION_POLICY_RANK[current];
+}
+
+export function isMemoryStatus(value: unknown): value is MemoryStatus {
+  return typeof value === 'string' && MEMORY_STATUSES.includes(value as MemoryStatus);
+}
+
+export function isMemorySensitivity(value: unknown): value is MemorySensitivity {
+  return typeof value === 'string' && MEMORY_SENSITIVITIES.includes(value as MemorySensitivity);
+}
+
+export function isMemoryInjectionPolicy(value: unknown): value is MemoryInjectionPolicy {
+  return typeof value === 'string' && MEMORY_INJECTION_POLICIES.includes(value as MemoryInjectionPolicy);
+}

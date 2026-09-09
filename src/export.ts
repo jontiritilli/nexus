@@ -16,7 +16,7 @@ export async function exportVault(outDir: string): Promise<ExportManifest> {
   const vaultPath = await getVaultPath();
   await mkdir(outDir, { recursive: true });
 
-  const memories = await listMemories();
+  const memories = await listMemories({ visibility: 'audit' });
   const episodes = await listEpisodes();
   const files: string[] = [];
 

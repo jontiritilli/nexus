@@ -2,6 +2,35 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, readFile, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import type { Memory } from './vault.js';
+
+function memoryRecord(id: string, overrides: Partial<Memory> = {}): Memory {
+  return {
+    id,
+    type: 'context',
+    tier: 'project',
+    project: 'nexus',
+    tags: ['nexus'],
+    created: '2026-01-01T00:00:00.000Z',
+    last_accessed: '2026-01-01T00:00:00.000Z',
+    last_decayed: '2026-01-01T00:00:00.000Z',
+    access_count: 0,
+    confidence: 0.8,
+    weight: 0.5,
+    content: `Content for ${id}`,
+    filePath: `/tmp/${id}.md`,
+    schema_version: 2,
+    canonical_project_id: 'nexus',
+    summary: `Content for ${id}`,
+    status: 'active',
+    supersedes: [],
+    observed_at: '2026-01-01T00:00:00.000Z',
+    evidence_refs: [],
+    sensitivity: 'normal',
+    injection_policy: 'automatic',
+    ...overrides,
+  };
+}
 
 // T2.3: Extract prompt split — static block in system, conversation last in user message
 describe('buildExtractionUserMessage (T2.3)', () => {
@@ -13,11 +42,11 @@ describe('buildExtractionUserMessage (T2.3)', () => {
     ];
     const msg = buildExtractionUserMessage(turns, []);
     const convoIdx = msg.indexOf('CONVERSATION:');
-    const existingIdx = msg.indexOf('EXISTING MEMORIES');
+    const existingIdx = msg.indexOf('MEMORY CANDIDATES');
     expect(existingIdx).toBeGreaterThanOrEqual(0);
     expect(convoIdx).toBeGreaterThan(existingIdx);
-    expect(msg).toContain('USER: hello');
-    expect(msg).toContain('ASSISTANT: world');
+    expect(msg).toContain('USER [turn:unavailable]: hello');
+    expect(msg).toContain('ASSISTANT [turn:unavailable]: world');
   });
 
   it('puts static taxonomy in the system prompt, not user message', async () => {
@@ -185,6 +214,43 @@ describe('extract deduplication', () => {
     expect(results).toEqual([{ id: 'existing', score: 0.95 }, null]);
     expect(check).toHaveBeenCalledTimes(2);
   });
+
+  it('collapses semantic duplicates inside one extraction batch', async () => {
+    const { findIntraBatchDuplicates } = await import('./extract.js');
+    const embedder = vi.fn()
+      .mockResolvedValueOnce([1, 0])
+      .mockResolvedValueOnce([0.99, 0.01])
+      .mockResolvedValueOnce([0, 1]);
+    await expect(findIntraBatchDuplicates([
+      { content: 'first', tags: [] },
+      { content: 'same meaning', tags: [] },
+      { content: 'different', tags: [] },
+    ], 0.9, embedder)).resolves.toEqual([false, true, false]);
+  });
+});
+
+describe('extraction candidate selection', () => {
+  it('combines bounded lexical and semantic candidates', async () => {
+    const { selectExtractionCandidates } = await import('./extract.js');
+    const memories = Array.from({ length: 45 }, (_, index) => memoryRecord(`memory-${index}`));
+    memories[10] = memoryRecord('lexical', {
+      content: 'The deployment uses a canary release workflow.',
+      summary: 'Canary release workflow',
+    });
+    memories[20] = memoryRecord('semantic');
+    const selected = await selectExtractionCandidates(
+      '/vault',
+      [{ role: 'user', text: 'How does our canary release work?', uuid: 'turn-1' }],
+      memories,
+      {
+        embed: vi.fn(async () => [1, 0]),
+        searchSimilar: vi.fn(async () => [{ id: 'semantic', score: 0.95, filePath: '' }]),
+      },
+      4,
+    );
+    expect(selected).toHaveLength(4);
+    expect(selected.map((memory) => memory.id)).toEqual(expect.arrayContaining(['lexical', 'semantic']));
+  });
 });
 
 describe('extract reliability (P0-B)', () => {
@@ -214,12 +280,18 @@ describe('extract reliability (P0-B)', () => {
   function runtime(overrides: Record<string, unknown> = {}) {
     return {
       getVaultPath: vi.fn(async () => join(tempDir, 'vault')),
+      getMemory: vi.fn(async () => null),
       listMemories: vi.fn(async () => []),
       callClaude: vi.fn(async () => response({ memories: [], episode: null })),
       lastLLMFailure: vi.fn(() => null),
       findBatchDuplicates: vi.fn(async (_vault, memories: unknown[]) => memories.map(() => null)),
+      findIntraBatchDuplicates: vi.fn(async (memories: unknown[]) => memories.map(() => false)),
       saveMemory: vi.fn(async () => ({ id: 'saved-memory' } as any)),
+      updateMemory: vi.fn(async () => ({ id: 'updated-memory' } as any)),
+      supersedeMemory: vi.fn(async () => ({ changed: true } as any)),
       saveEpisode: vi.fn(async () => ({ id: 'saved-episode' } as any)),
+      embed: vi.fn(async () => [1, 0]),
+      searchSimilar: vi.fn(async () => []),
       now: () => new Date('2026-09-08T12:00:00.000Z'),
       random: () => 0.5,
       ...overrides,
@@ -311,7 +383,9 @@ describe('extract reliability (P0-B)', () => {
       last_uuid: 'uuid-2',
       consecutive_failures: 0,
     });
-    expect(callClaude).toHaveBeenCalledTimes(2);
+    // The validated plan is persisted before writes, so the retry resumes it
+    // without paying for or trusting a second model response.
+    expect(callClaude).toHaveBeenCalledTimes(1);
   });
 
   it('turns an overlapping Stop event into a successful no-op', async () => {
@@ -390,6 +464,172 @@ describe('extract reliability (P0-B)', () => {
     const log = await readFile(paths.logPath, 'utf-8');
     expect(log).not.toContain(sensitiveRaw);
     expect(log).not.toContain('sk-ant-api03-this-should-never-be-logged');
+  });
+
+  it('rejects the whole action plan before writes when any action is invalid', async () => {
+    const { extract } = await import('./extract.js');
+    const create = {
+      action: 'create',
+      memory: {
+        ...memoryPayload,
+        summary: memoryPayload.content,
+        evidence_refs: ['uuid-1'],
+        sensitivity: 'normal',
+        injection_policy: 'automatic',
+      },
+    };
+    const deps = runtime({
+      callClaude: vi.fn(async () => response({
+        actions: [
+          create,
+          { action: 'update', id: 'invented', patch: { content: 'bad', evidence_refs: ['uuid-2'] } },
+        ],
+        episode: null,
+      })),
+    });
+
+    await expect(extract({ transcriptPath, paths, deps })).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'parse',
+    });
+    expect(deps.saveMemory).not.toHaveBeenCalled();
+    expect(deps.updateMemory).not.toHaveBeenCalled();
+    expect(deps.supersedeMemory).not.toHaveBeenCalled();
+  });
+
+  it('applies grounded update actions in place with extraction provenance', async () => {
+    const { extract } = await import('./extract.js');
+    const existing = memoryRecord('existing');
+    const patch = {
+      content: 'Updated durable context.',
+      summary: 'Updated durable context.',
+      evidence_refs: ['uuid-2'],
+    };
+    const deps = runtime({
+      listMemories: vi.fn(async () => [existing]),
+      getMemory: vi.fn(async (id: string) => id === existing.id ? existing : null),
+      callClaude: vi.fn(async () => response({
+        actions: [{ action: 'update', id: existing.id, patch }],
+        episode: null,
+      })),
+      updateMemory: vi.fn(async () => ({ ...existing, ...patch })),
+    });
+
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+      status: 'success',
+      saved: 1,
+    });
+    expect(deps.updateMemory).toHaveBeenCalledWith(existing.id, patch, {
+      source: 'extract',
+      sessionId: 'session',
+      evidenceRefs: ['uuid-2'],
+    });
+    expect(deps.saveMemory).not.toHaveBeenCalled();
+  });
+
+  it('creates and links a grounded supersession in the target scope', async () => {
+    const { extract } = await import('./extract.js');
+    const predecessor = memoryRecord('predecessor');
+    const replacement = {
+      content: 'Corrected durable context.',
+      type: 'context' as const,
+      title: 'corrected-context',
+      confidence: 0.9,
+      tags: ['nexus'],
+      summary: 'Corrected durable context.',
+      observed_at: '2026-09-08T12:00:00.000Z',
+      evidence_refs: ['uuid-2'],
+      sensitivity: 'normal' as const,
+      injection_policy: 'automatic' as const,
+    };
+    let successor: Memory | null = null;
+    const deps = runtime({
+      listMemories: vi.fn(async () => [predecessor]),
+      getMemory: vi.fn(async (id: string) => id === predecessor.id ? predecessor : successor?.id === id ? successor : null),
+      callClaude: vi.fn(async () => response({
+        actions: [{ action: 'supersede', id: predecessor.id, replacement }],
+        episode: null,
+      })),
+      saveMemory: vi.fn(async (params: any) => {
+        successor = memoryRecord(params.id, {
+          ...params,
+          filePath: `/tmp/${params.id}.md`,
+          canonical_project_id: params.canonical_project_id,
+        });
+        return successor;
+      }),
+      supersedeMemory: vi.fn(async () => ({ predecessor, successor, changed: true })),
+    });
+
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+      status: 'success',
+      saved: 1,
+    });
+    expect(deps.saveMemory).toHaveBeenCalledWith(expect.objectContaining({
+      tier: 'project',
+      project: 'nexus',
+      canonical_project_id: 'nexus',
+      status: 'active',
+    }));
+    expect(deps.supersedeMemory).toHaveBeenCalledWith(
+      predecessor.id,
+      expect.any(String),
+      { evidenceRefs: ['uuid-2'], sessionId: 'session' },
+    );
+  });
+
+  it('resumes a persisted create plan idempotently after an episode failure', async () => {
+    const { extract } = await import('./extract.js');
+    let currentTime = new Date('2026-09-08T12:00:00.000Z');
+    const created = new Map<string, Memory>();
+    const saveEpisode = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('full'), { code: 'ENOSPC' }))
+      .mockResolvedValueOnce({ id: 'episode' });
+    const callClaude = vi.fn(async () => response({
+      actions: [{
+        action: 'create',
+        memory: {
+          ...memoryPayload,
+          summary: memoryPayload.content,
+          observed_at: currentTime.toISOString(),
+          evidence_refs: ['uuid-2'],
+          sensitivity: 'normal',
+          injection_policy: 'automatic',
+        },
+      }],
+      episode: { title: 'Work landed', summary: 'Meaningful result.', tags: ['test'] },
+    }));
+    const deps = runtime({
+      now: () => currentTime,
+      callClaude,
+      getMemory: vi.fn(async (id: string) => created.get(id) ?? null),
+      saveMemory: vi.fn(async (params: any) => {
+        const saved = memoryRecord(params.id, {
+          ...params,
+          filePath: `/tmp/${params.id}.md`,
+          canonical_project_id: 'nexus',
+        });
+        created.set(saved.id, saved);
+        return saved;
+      }),
+      saveEpisode,
+    });
+
+    await expect(extract({ transcriptPath, paths, deps })).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'episode-write',
+      saved: 1,
+    });
+    currentTime = new Date('2026-09-08T12:01:01.000Z');
+    await expect(extract({ transcriptPath, paths, deps })).resolves.toMatchObject({
+      status: 'success',
+      saved: 0,
+      skipped: 1,
+    });
+    expect(callClaude).toHaveBeenCalledTimes(1);
+    expect(deps.saveMemory).toHaveBeenCalledTimes(1);
+    expect(saveEpisode).toHaveBeenCalledTimes(2);
+    expect(saveEpisode.mock.calls[0][0].id).toBe(saveEpisode.mock.calls[1][0].id);
   });
 
   it('contains unexpected failures so a Stop hook never rejects', async () => {

@@ -1,6 +1,8 @@
 import { getVaultPath, parseMemoryFile, touchMemory } from '../vault.js';
 import { readFile } from 'fs/promises';
 import { embed, searchSimilar } from '../embeddings.js';
+import { isMemoryVisible } from '../memory-schema.js';
+import { sameProject } from '../project.js';
 
 export const similarTool = {
   definition: {
@@ -45,10 +47,11 @@ export const similarTool = {
       const queryVec = await embed(args.query);
 
       const hits = await searchSimilar(vaultPath, queryVec, {
-        limit,
+        // Search wider because inactive, expired, or never-inject memories may
+        // still have vectors in the rebuildable index.
+        limit: Math.max(limit * 10, 50),
         type: args.type,
         tier: args.tier,
-        project: args.project,
       });
 
       if (hits.length === 0) {
@@ -69,9 +72,14 @@ export const similarTool = {
         try {
           const raw = await readFile(hit.filePath, 'utf-8');
           const m = parseMemoryFile(hit.filePath, raw, hit.id);
-          if (m.confidence >= 0.5) {
+          if (
+            m.confidence >= 0.5 &&
+            isMemoryVisible(m, 'request') &&
+            (!args.project || sameProject(m.canonical_project_id || m.project, args.project))
+          ) {
             scored.push({ ...m, score: hit.score });
             touchMemory(m).catch(() => {});
+            if (scored.length >= limit) break;
           }
         } catch {
           // file gone or corrupted — skip
@@ -80,7 +88,7 @@ export const similarTool = {
 
       const lines = scored.map(
         (m) =>
-          `### ${m.id} (${m.type}, score: ${m.score.toFixed(3)})\nTags: ${m.tags.join(', ') || 'none'}\n\n${m.content}`,
+          `### ${m.id} (${m.type}, score: ${m.score.toFixed(3)})\nStatus: ${m.status} | Sensitivity: ${m.sensitivity} | Injection: ${m.injection_policy}\nSummary: ${m.summary}\nTags: ${m.tags.join(', ') || 'none'}\nEvidence: ${m.evidence_refs.join(', ') || 'none'}\n\n${m.content}`,
       );
 
       return {

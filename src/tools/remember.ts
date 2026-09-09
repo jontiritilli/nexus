@@ -1,4 +1,10 @@
 import { saveMemory, type MemoryType, type Tier } from '../vault.js';
+import {
+  MEMORY_INJECTION_POLICIES,
+  MEMORY_SENSITIVITIES,
+  isMemoryInjectionPolicy,
+  isMemorySensitivity,
+} from '../memory-schema.js';
 
 export const rememberTool = {
   definition: {
@@ -48,6 +54,28 @@ export const rememberTool = {
           description:
             'Confidence 0.0–1.0 (default 1.0). Below 0.5 is filtered from search results.',
         },
+        summary: {
+          type: 'string',
+          description: 'Concise retrieval summary. Defaults to the first meaningful content line.',
+        },
+        sensitivity: {
+          type: 'string',
+          enum: MEMORY_SENSITIVITIES,
+          description: 'Sensitivity classification. Sensitive values default to restrictive injection.',
+        },
+        injection_policy: {
+          type: 'string',
+          enum: MEMORY_INJECTION_POLICIES,
+          description: 'automatic, on_request, or never.',
+        },
+        observed_at: { type: 'string', description: 'When the fact was observed.' },
+        valid_from: { type: 'string', description: 'Earliest known validity timestamp.' },
+        expires_at: { type: 'string', description: 'Known expiry or review timestamp.' },
+        evidence_refs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Episode, transcript-turn, or source references supporting the memory.',
+        },
       },
       required: ['content', 'type'],
     },
@@ -93,6 +121,18 @@ export const rememberTool = {
           };
         }
       }
+      if (args.sensitivity !== undefined && !isMemorySensitivity(args.sensitivity)) {
+        return {
+          content: [{ type: 'text', text: 'Invalid sensitivity.' }],
+          isError: true,
+        };
+      }
+      if (args.injection_policy !== undefined && !isMemoryInjectionPolicy(args.injection_policy)) {
+        return {
+          content: [{ type: 'text', text: 'Invalid injection_policy.' }],
+          isError: true,
+        };
+      }
       const memory = await saveMemory({
         content,
         type: args.type as MemoryType,
@@ -102,12 +142,21 @@ export const rememberTool = {
         title: args.title,
         weight: args.weight,
         confidence: args.confidence,
+        summary: args.summary,
+        sensitivity: args.sensitivity,
+        injection_policy: args.injection_policy,
+        observed_at: args.observed_at,
+        valid_from: args.valid_from,
+        expires_at: args.expires_at,
+        evidence_refs: Array.isArray(args.evidence_refs)
+          ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
+          : undefined,
       });
       return {
         content: [
           {
             type: 'text',
-            text: `Saved memory: ${memory.id}\nType: ${memory.type}\nTier: ${memory.tier}${memory.project ? `/${memory.project}` : ''}\nTags: ${memory.tags.join(', ') || 'none'}\nFile: ${memory.filePath}`,
+            text: `Saved memory: ${memory.id}\nType: ${memory.type}\nTier: ${memory.tier}${memory.project ? `/${memory.project}` : ''}\nStatus: ${memory.status}\nSensitivity: ${memory.sensitivity} | Injection: ${memory.injection_policy}\nTags: ${memory.tags.join(', ') || 'none'}\nFile: ${memory.filePath}`,
           },
         ],
       };

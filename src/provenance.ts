@@ -4,7 +4,7 @@ import { join, dirname } from 'path';
 export interface ProvenanceEvent {
   ts: string;
   memory_id: string;
-  event: 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'deleted' | 'pruned';
+  event: 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'moved' | 'superseded' | 'deleted' | 'pruned';
   source?: 'manual' | 'extract';
   session_id?: string;
   fields?: string[];
@@ -12,6 +12,10 @@ export interface ProvenanceEvent {
   from?: number;
   to?: number;
   derived_from?: string[];
+  related_memory_id?: string;
+  evidence_refs?: string[];
+  from_scope?: string;
+  to_scope?: string;
 }
 
 function eventsPath(vaultPath: string): string {

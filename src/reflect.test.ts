@@ -24,6 +24,15 @@ function makeMemory(id: string, type: string, contentLen: number, tags: string[]
     weight: 0.5,
     content: 'x'.repeat(contentLen),
     filePath: `/fake/${id}.md`,
+    schema_version: 1,
+    canonical_project_id: '',
+    summary: 'x'.repeat(Math.min(contentLen, 240)),
+    status: 'active',
+    supersedes: [],
+    observed_at: created,
+    evidence_refs: [],
+    sensitivity: 'normal',
+    injection_policy: 'automatic',
   };
 }
 
