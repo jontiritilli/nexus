@@ -11,3 +11,8 @@ dist/
 
 # Local-only instructions
 CLAUDE.local.md
+
+# Local audit plans and apply artifacts (vault-specific, never committed)
+audit-*.json
+nexus-audit-*.json
+AUDIT-RESOLUTION.md

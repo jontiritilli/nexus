@@ -14,9 +14,8 @@ import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
 import {
-  upsertEmbedding,
+  upsertMemoryEmbeddings,
   removeEmbedding,
-  memoryEmbedText,
   searchSimilar,
   lookupById,
 } from './embeddings.js';
@@ -292,6 +291,21 @@ async function withMemoryLocks<T>(
   return acquire(0);
 }
 
+/**
+ * Deduplicate, trim, lowercase, and sort tags at the write path so newly saved
+ * memories do not immediately trip the audit's tag-normalization detector.
+ * The detector additionally drops generic singleton tags, which depends on
+ * corpus-wide frequency and so cannot be replicated here.
+ */
+export function normalizeMemoryTags(tags: readonly string[] | undefined): string[] {
+  if (!tags?.length) return [];
+  const normalized = tags
+    .filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.trim().toLowerCase().replace(/\s+/g, '-'))
+    .filter(Boolean);
+  return [...new Set(normalized)].sort();
+}
+
 export async function saveMemory(params: {
   content: string;
   type: MemoryType;
@@ -387,12 +401,14 @@ export async function saveMemory(params: {
     created: ts,
   });
 
+  const normalizedTags = normalizeMemoryTags(params.tags);
+
   const frontmatter: Record<string, unknown> = {
     id,
     type: params.type,
     tier,
     project,
-    tags: params.tags || [],
+    tags: normalizedTags,
     created: ts,
     last_accessed: ts,
     last_decayed: ts,
@@ -419,7 +435,7 @@ export async function saveMemory(params: {
     type: params.type,
     tier,
     project,
-    tags: params.tags || [],
+    tags: normalizedTags,
     created: ts,
     last_accessed: ts,
     last_decayed: ts,
@@ -441,12 +457,7 @@ export async function saveMemory(params: {
       throw new Error(`Memory already exists: ${id}`);
     }
     await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
-    await upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
-      type: memory.type,
-      tier: memory.tier,
-      project: memory.project,
-      filePath: memory.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, memory).catch(() => {});
     if ((params.provenance ?? 'created') === 'created') {
       await logEvent(vaultPath, {
         ts,
@@ -873,7 +884,7 @@ export async function updateMemory(
     const raw = await readFile(memory.filePath, 'utf-8');
     const parsed = matter(raw);
 
-    if (patch.tags !== undefined) parsed.data.tags = patch.tags;
+    if (patch.tags !== undefined) parsed.data.tags = normalizeMemoryTags(patch.tags);
     if (patch.weight !== undefined) parsed.data.weight = patch.weight;
     if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
     if (patch.derived_from !== undefined) {
@@ -938,14 +949,15 @@ export async function updateMemory(
     if (
       patch.content !== undefined ||
       patch.tags !== undefined ||
-      patch.derived_from !== undefined
+      patch.derived_from !== undefined ||
+      patch.summary !== undefined ||
+      patch.status !== undefined ||
+      patch.valid_from !== undefined ||
+      patch.expires_at !== undefined ||
+      patch.sensitivity !== undefined ||
+      patch.injection_policy !== undefined
     ) {
-      await upsertEmbedding(vaultPath, id, memoryEmbedText(result), {
-        type: result.type,
-        tier: result.tier,
-        project: result.project,
-        filePath: result.filePath,
-      }).catch(() => {});
+      await upsertMemoryEmbeddings(vaultPath, result).catch(() => {});
     }
     const changedFields = (
       [
@@ -1053,12 +1065,7 @@ export async function moveMemory(
       matter.stringify(document.content, document.data),
       id,
     );
-    await upsertEmbedding(vaultPath, id, memoryEmbedText(after), {
-      type: after.type,
-      tier: after.tier,
-      project: after.project,
-      filePath: after.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, after).catch(() => {});
     await logEvent(vaultPath, {
       ts: now(),
       memory_id: id,
@@ -1162,12 +1169,7 @@ export async function supersedeMemory(
       changed: true,
     };
     await removeEmbedding(vaultPath, predecessorId).catch(() => {});
-    await upsertEmbedding(vaultPath, successorId, memoryEmbedText(result.successor), {
-      type: result.successor.type,
-      tier: result.successor.tier,
-      project: result.successor.project,
-      filePath: result.successor.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, result.successor).catch(() => {});
     await logEvent(vaultPath, {
       ts: now(),
       memory_id: predecessorId,
@@ -1461,6 +1463,8 @@ export interface PruneEligibilityOptions {
 }
 
 function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
+  ageDays: number;
+  horizonDays: number;
   oldEnough: boolean;
   lowWeight: boolean;
   protectedDecision: boolean;
@@ -1483,6 +1487,8 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
     lifecycleMultiplier *
     evidenceMultiplier);
   return {
+    ageDays,
+    horizonDays: horizon,
     oldEnough: ageDays > horizon,
     lowWeight: status === 'active' ? memory.weight < 0.4 : true,
     protectedDecision: memory.type === 'decision',
@@ -1490,15 +1496,47 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
   };
 }
 
+export interface PruneAssessment {
+  candidate: boolean;
+  reason: string;
+  ageDays: number;
+  horizonDays: number;
+}
+
+/** Explain the exact stale-handling decision without mutating the memory. */
+export function assessPruneEligibility(
+  memory: Memory,
+  opts: PruneEligibilityOptions = {},
+): PruneAssessment {
+  const signals = pruneSignals(memory, opts);
+  let reason: string;
+  if (signals.protectedDecision) {
+    reason = 'retained: decisions are permanently protected';
+  } else if (signals.protectedContested) {
+    reason = 'retained: contested memories require human resolution';
+  } else if (!signals.oldEnough) {
+    reason = `retained: age is within the ${signals.horizonDays}-day evidence/lifecycle horizon`;
+  } else if (!signals.lowWeight) {
+    reason = 'retained: active memory weight is at or above 0.4';
+  } else {
+    reason = `stale candidate: age exceeds the ${signals.horizonDays}-day horizon and weight is below 0.4`;
+  }
+  return {
+    candidate: !signals.protectedDecision &&
+      !signals.protectedContested &&
+      signals.oldEnough &&
+      signals.lowWeight,
+    reason,
+    ageDays: signals.ageDays,
+    horizonDays: signals.horizonDays,
+  };
+}
+
 export function isPruneCandidate(
   memory: Memory,
   opts: PruneEligibilityOptions = {},
 ): boolean {
-  const signals = pruneSignals(memory, opts);
-  return !signals.protectedDecision &&
-    !signals.protectedContested &&
-    signals.oldEnough &&
-    signals.lowWeight;
+  return assessPruneEligibility(memory, opts).candidate;
 }
 
 export interface PruneMaintenanceStatus {
@@ -1661,6 +1699,7 @@ export async function applyFeedback(
         ...(lifecycleChanged ? ['status'] : []),
       ],
     }).catch(() => {});
+    if (lifecycleChanged) await upsertMemoryEmbeddings(vaultPath, result).catch(() => {});
     return result;
   });
   return updated;

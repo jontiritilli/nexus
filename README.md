@@ -121,6 +121,11 @@ Completed plans are idempotent, and verified snapshots can be rolled back. See
 [docs/memory-management.md](docs/memory-management.md#5-retroactive-audit-and-migration)
 for the review and recovery workflow.
 
+Semantic retrieval uses deterministic overlapping chunks for long memories and
+collapses them back to one canonical result. Current indexes also filter
+lifecycle, time window, injection policy, and project scope before ranking;
+`nexus index --force` upgrades an older rebuildable index.
+
 ---
 
 ## Memory Visualizer

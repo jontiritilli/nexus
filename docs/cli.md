@@ -1,5 +1,17 @@
 # CLI Reference
 
+## Build identity
+
+```sh
+nexus --version
+# 1.1.0-rc.1+g70cf945a683d
+```
+
+`package.json` is the release-version source. Each production build also
+captures its Git or CI revision in an ignored `dist/build-info.json`; a build
+made from uncommitted changes ends in `.dirty`. The same identity appears in
+the CLI banner, `nexus status`, MCP server metadata, and audit plans.
+
 ## Add
 
 ```sh
@@ -188,6 +200,7 @@ should use `--token` or set `ANTHROPIC_AUTH_TOKEN`.
 
 ```sh
 nexus status                          # memory counts by tier/project
+nexus status --stale-details          # explain retention/stale handling for every memory
 nexus metrics                         # injection token overhead stats (turns, avg tokens, sparkline)
 nexus metrics --json                  # machine-readable output
 nexus decay                           # apply time-based weight decay (normally run by Stop hook)
@@ -215,6 +228,15 @@ nexus config                          # show ~/.nexus/config.json
 nexus index                           # build/refresh vector index
 nexus index --force                   # full rebuild from scratch
 ```
+
+`nexus status` also reports extraction backlog, current stale-candidate counts,
+the last prune run, and the latest verified audit-apply report. Use
+`--stale-details` to see why each memory is retained or considered stale.
+
+The index is a disposable cache. Current builds create one or more deterministic
+chunk vectors per memory so facts near the end of a long body remain searchable.
+Run `nexus index --force` after upgrading to rebuild an older single-vector
+index with lifecycle, temporal, injection-policy, and canonical-project metadata.
 
 ---
 

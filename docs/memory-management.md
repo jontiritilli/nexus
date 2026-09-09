@@ -67,7 +67,7 @@ nexus audit rollback <apply-report-path>
 
 The analyzer reports exact and semantic duplicates, duplicate IDs, empty or
 malformed files, scope and project aliases, tag cleanup, stale records,
-legacy schema upgrades, prose-only supersession, compound and long memories, missing summaries, and
+legacy schema upgrades, prose-only supersession, compound memories, missing summaries, and
 credential-like content. Every finding includes stable IDs, before/after state,
 confidence, evidence, risk, dependencies, and whether human review is required.
 Memory bodies are represented by hashes and lengths in the plan rather than
@@ -114,6 +114,10 @@ its lifecycle-adjusted age horizon has passed and it is not protected:
 The base horizon is 90 days multiplied by confidence. Evidence extends it by
 50%. Age is measured from `last_accessed`, falling back to `created`. Lifetime
 access count is reported for audit purposes but no longer blocks stale handling.
+`nexus status` reports the candidate count and last prune/audit-apply runs;
+`nexus status --stale-details` explains the exact retention or stale decision
+for every memory. The MCP `get_memory` and paginated `list_memories` responses
+expose the same read-only explanation alongside lifecycle and provenance data.
 
 ---
 
@@ -154,11 +158,11 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 3. **Deduplication** — same memory never appears twice
 4. **Total** — typically 6–8 items
 
-`--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits.
+`--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits. Long memories are represented by deterministic overlapping chunks, each carrying the same summary and scope identity; the best matching chunk retrieves the canonical memory only once.
 
 Injection flow:
 1. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`
-2. **Semantic pool** — up to 5 vector-similarity hits, deduplicated against keyword results, also filtered to `confidence >= 0.5`, ordered by similarity score
+2. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
 3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
 4. **Deduplication** — same memory never appears twice
 

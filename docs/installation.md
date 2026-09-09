@@ -34,7 +34,7 @@ pnpm link --global        # puts `nexus` on PATH
 Verify:
 
 ```sh
-nexus --version   # 1.0.0
+nexus --version   # 1.1.0-rc.1+g<source-revision>[.dirty]
 which nexus       # should point to your global pnpm bin
 ```
 

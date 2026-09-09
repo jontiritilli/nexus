@@ -21,9 +21,10 @@ import type {
   MemorySensitivity,
   MemoryStatus,
 } from './memory-schema.js';
+import { PACKAGE_VERSION } from './version.js';
 
 export const AUDIT_PLAN_SCHEMA_VERSION = 1;
-export const AUDIT_TOOL_VERSION = '1.0.0';
+export const AUDIT_TOOL_VERSION = PACKAGE_VERSION;
 
 export const AUDIT_ACTION_TYPES = [
   'duplicate-id',
