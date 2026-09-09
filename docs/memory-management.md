@@ -54,6 +54,10 @@ retrieval.
 P2 adds a proposal-first workflow for cleaning memories already in the vault.
 Analysis is read-only: it creates a JSON plan but cannot change a memory.
 
+[Audit and Repair](audit-and-repair.md) covers what each detector looks for,
+why a finding fired, and how to carry out the repairs the engine refuses to
+perform automatically.
+
 ```sh
 nexus audit analyze --out ./nexus-audit.json
 nexus audit verify --top-k 10 --episodes 100
