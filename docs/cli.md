@@ -70,9 +70,54 @@ The hook injects up to 5 keyword-relevant memories + up to 5 vector-similarity m
 
 ```sh
 nexus feedback <id> helpful   # weight +0.05 (max 1.0)
-nexus feedback <id> wrong     # weight -0.1, confidence -0.2
-nexus feedback <id> stale     # confidence -0.3
+nexus feedback <id> wrong     # lower trust; active → contested
+nexus feedback <id> stale     # lower trust; active/contested → archived
 ```
+
+---
+
+## Retroactive audit and migration
+
+The P2 audit workflow separates analysis, human decisions, mutation, and
+rollback. `analyze` never changes vault files.
+
+```sh
+nexus audit analyze                              # semantic + deterministic checks
+nexus audit analyze --no-semantic                # fast local structural checks only
+nexus audit analyze --llm --out ./audit.json     # add Claude review-only suggestions
+nexus audit verify --top-k 10 --episodes 100     # check recall from linked episodes
+nexus audit plan ./audit.json                    # list findings and decision states
+nexus audit plan ./audit.json --pending          # unresolved findings only
+nexus audit review ./audit.json --approve <id>   # approve selected actions
+nexus audit review ./audit.json --reject <id>    # reject selected actions
+nexus audit review ./audit.json --approve-safe   # deterministic low-risk actions only
+nexus audit apply ./audit.json --dry-run         # validate with zero writes
+nexus audit apply ./audit.json                   # snapshot, journal, apply, re-index
+nexus audit apply ./audit.json --actions <a,b>   # approved subset only
+nexus audit rollback <apply-report-path>         # restore the verified snapshot
+```
+
+Comma-separate multiple IDs for `--approve`, `--reject`, or `--actions`.
+Reviewing a plan updates its integrity hash. Applying requires that exact plan,
+an unchanged vault fingerprint, and at least one approved mechanical action.
+Manual/model-assisted findings remain review-only and cannot be applied by the
+engine. A successful apply report also includes the same historical-episode
+retrieval check exposed by `audit verify`.
+
+Artifacts are stored below `{vault}/_migrations/`:
+
+- `snapshots/<plan-hash>/` — original memory Markdown and provenance;
+- `journals/<plan-hash>.json` — resumable per-action checkpoints;
+- `reports/<plan-hash>.json` — final state and rollback guard.
+
+If apply stops midway, run the same command with the same plan to resume. A
+second run after completion is a no-op. Rollback fails closed if memories,
+provenance, the report, or the snapshot changed after apply.
+
+Semantic analysis uses the local embedding model. `--llm` is opt-in and sends
+bounded content to the configured Claude model only after a local privacy
+preflight. Memories already marked non-automatic/non-normal, plus records with
+locally detected credential-like content, are excluded from that request.
 
 ---
 
@@ -159,6 +204,12 @@ nexus import ./backup                 # import from export (skip conflicts)
 nexus import ./backup --merge         # overwrite on conflict
 nexus import ./backup --dry-run
 nexus migrate                         # one-time: migrate flat vault to tiered structure
+nexus audit analyze                   # create a read-only retroactive cleanup plan
+nexus audit plan <plan>               # inspect plan actions and review state
+nexus audit review <plan> ...         # approve/reject actions
+nexus audit apply <plan> --dry-run    # validate an approved plan without writes
+nexus audit apply <plan>              # safely apply with snapshot + resume journal
+nexus audit rollback <report>         # restore a verified pre-apply snapshot
 nexus history <id>                    # git history for a memory file (requires vault tracked in git)
 nexus config                          # show ~/.nexus/config.json
 nexus index                           # build/refresh vector index

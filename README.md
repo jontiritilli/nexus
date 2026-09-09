@@ -103,6 +103,26 @@ See [Authenticate](docs/installation.md#authenticate) for troubleshooting and ro
 
 ---
 
+## Retroactive Memory Audit
+
+Nexus can analyze an existing vault into a durable, reviewable migration plan
+without changing source memories:
+
+```sh
+nexus audit analyze --out ./nexus-audit.json
+nexus audit verify --top-k 10 --episodes 100
+nexus audit plan ./nexus-audit.json
+nexus audit review ./nexus-audit.json --approve-safe
+nexus audit apply ./nexus-audit.json --dry-run
+```
+
+Applying approved actions creates a snapshot and resumable journal first.
+Completed plans are idempotent, and verified snapshots can be rolled back. See
+[docs/memory-management.md](docs/memory-management.md#5-retroactive-audit-and-migration)
+for the review and recovery workflow.
+
+---
+
 ## Memory Visualizer
 
 `nexus viz` launches a local browser dashboard for exploring the vault:
