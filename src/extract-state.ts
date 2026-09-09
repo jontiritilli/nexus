@@ -51,7 +51,15 @@ export interface TranscriptExtractState {
   consecutive_failures: number;
   next_retry_at?: string;
   debounce_until?: string;
+  pending_plan?: PendingExtractionPlan;
   [key: string]: unknown;
+}
+
+export interface PendingExtractionPlan {
+  cursor: string;
+  candidate_ids: string[];
+  result: unknown;
+  created_at: string;
 }
 
 export interface ExtractStateV2 {
@@ -124,6 +132,30 @@ function normalizeTranscriptState(
     throw new Error(`Extraction state for transcript ${key} is invalid.`);
   }
   const raw = value as Record<string, unknown>;
+  let pendingPlan: PendingExtractionPlan | undefined;
+  if (raw.pending_plan !== undefined) {
+    const pending = raw.pending_plan;
+    if (!pending || typeof pending !== 'object' || Array.isArray(pending)) {
+      throw new Error(`Pending extraction plan for transcript ${key} is invalid.`);
+    }
+    const plan = pending as Record<string, unknown>;
+    if (
+      typeof plan.cursor !== 'string' ||
+      !Array.isArray(plan.candidate_ids) ||
+      plan.candidate_ids.some((id) => typeof id !== 'string') ||
+      typeof plan.created_at !== 'string' ||
+      !Number.isFinite(Date.parse(plan.created_at)) ||
+      plan.result === undefined
+    ) {
+      throw new Error(`Pending extraction plan for transcript ${key} is invalid.`);
+    }
+    pendingPlan = {
+      cursor: plan.cursor,
+      candidate_ids: [...new Set(plan.candidate_ids as string[])],
+      result: plan.result,
+      created_at: plan.created_at,
+    };
+  }
   return {
     ...raw,
     transcript_key: typeof raw.transcript_key === 'string' ? raw.transcript_key : key,
@@ -131,6 +163,7 @@ function normalizeTranscriptState(
       typeof raw.consecutive_failures === 'number' && raw.consecutive_failures >= 0
         ? Math.floor(raw.consecutive_failures)
         : 0,
+    ...(pendingPlan ? { pending_plan: pendingPlan } : {}),
   };
 }
 
@@ -464,6 +497,30 @@ export async function recordExtractionFailure(
   });
 }
 
+/** Persist a fully validated plan before its first mutation so retries resume it. */
+export async function recordPendingExtractionPlan(
+  key: string,
+  sessionId: string | undefined,
+  pendingPlan: Omit<PendingExtractionPlan, 'created_at'>,
+  paths: Partial<ExtractPaths> = {},
+  now: Date = new Date(),
+): Promise<TranscriptExtractState> {
+  return mutateState(paths, (state) => {
+    const entry = state.transcripts[key] ?? {
+      transcript_key: key,
+      consecutive_failures: 0,
+    };
+    entry.session_id = sessionId ?? entry.session_id;
+    entry.pending_plan = {
+      ...pendingPlan,
+      candidate_ids: [...new Set(pendingPlan.candidate_ids)],
+      created_at: now.toISOString(),
+    };
+    state.transcripts[key] = entry;
+    return entry;
+  });
+}
+
 export async function recordExtractionSuccess(
   key: string,
   sessionId: string | undefined,
@@ -483,6 +540,7 @@ export async function recordExtractionSuccess(
     entry.last_error = undefined;
     entry.next_retry_at = undefined;
     entry.debounce_until = new Date(now.getTime() + EXTRACT_DEBOUNCE_MS).toISOString();
+    entry.pending_plan = undefined;
     state.transcripts[key] = entry;
     return entry;
   });

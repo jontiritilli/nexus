@@ -76,6 +76,157 @@ describe('numeric frontmatter parsing', () => {
   });
 });
 
+describe('memory schema v2 integration', () => {
+  it('parses version-1 files with resolved defaults without rewriting source', async () => {
+    const { parseMemoryFile } = await import('./vault.js');
+    const raw = '---\nid: legacy\ntype: context\ntier: project\nproject: Nexus\ncreated: 2025-01-01\n---\n# Legacy fact\nMore detail';
+    const parsed = parseMemoryFile('/tmp/legacy.md', raw);
+    expect(parsed).toMatchObject({
+      schema_version: 1,
+      canonical_project_id: 'nexus',
+      summary: 'Legacy fact',
+      status: 'active',
+      supersedes: [],
+      observed_at: '2025-01-01T00:00:00.000Z',
+      evidence_refs: [],
+      sensitivity: 'normal',
+      injection_policy: 'automatic',
+    });
+    expect(raw).not.toContain('schema_version');
+  });
+
+  it('writes new memories as schema v2 with conservative policy defaults', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-schema-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory } = await import('./vault.js');
+      const saved = await saveMemory({
+        id: 'schema-v2',
+        type: 'context',
+        tier: 'project',
+        project: 'Nexus',
+        content: 'Personal project detail.\nMore context.',
+        sensitivity: 'personal',
+        evidence_refs: ['episode-1'],
+      });
+      const data = matter(await readFile(saved.filePath, 'utf-8')).data;
+      expect(data).toMatchObject({
+        schema_version: 2,
+        canonical_project_id: 'nexus',
+        summary: 'Personal project detail.',
+        status: 'active',
+        supersedes: [],
+        evidence_refs: ['episode-1'],
+        sensitivity: 'personal',
+        injection_policy: 'on_request',
+      });
+      expect(saved.observed_at).toBe(saved.created);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('rejects invalid scope and temporal metadata on new writes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-schema-validation-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory } = await import('./vault.js');
+      await expect(saveMemory({
+        id: 'missing-project',
+        type: 'context',
+        tier: 'project',
+        content: 'Invalid scope.',
+      })).rejects.toThrow('Project memories require');
+      await expect(saveMemory({
+        id: 'invalid-time',
+        type: 'context',
+        content: 'Invalid time.',
+        expires_at: 'not-a-date',
+      })).rejects.toThrow('expires_at must be a valid timestamp');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('preserves unknown frontmatter when lifecycle fields are updated', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-schema-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { invalidateCache, saveMemory, updateMemory } = await import('./vault.js');
+      const saved = await saveMemory({ id: 'future-fields', type: 'context', content: 'Original.' });
+      const document = matter(await readFile(saved.filePath, 'utf-8'));
+      document.data.future_topology = { mode: 'preserve' };
+      await writeFile(saved.filePath, matter.stringify(document.content, document.data), 'utf-8');
+      invalidateCache();
+
+      await updateMemory(saved.id, {
+        summary: 'Updated summary',
+        status: 'archived',
+        evidence_refs: ['turn-1'],
+      });
+      const after = matter(await readFile(saved.filePath, 'utf-8')).data;
+      expect(after.future_topology).toEqual({ mode: 'preserve' });
+      expect(after).toMatchObject({
+        schema_version: 2,
+        summary: 'Updated summary',
+        status: 'archived',
+        evidence_refs: ['turn-1'],
+      });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('enforces lifecycle and injection policy across list and keyword search', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-schema-visibility-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { listMemories, saveMemory, searchMemories } = await import('./vault.js');
+      const base = { type: 'context' as const, content: 'Quartz lifecycle fact', tags: ['quartz'] };
+      await saveMemory({ ...base, id: 'automatic' });
+      await saveMemory({ ...base, id: 'on-request', injection_policy: 'on_request' });
+      await saveMemory({ ...base, id: 'never', injection_policy: 'never' });
+      await saveMemory({ ...base, id: 'archived', status: 'archived' });
+
+      expect((await listMemories()).map((memory) => memory.id).sort()).toEqual([
+        'automatic',
+        'on-request',
+      ]);
+      expect((await listMemories({ visibility: 'automatic' })).map((memory) => memory.id)).toEqual([
+        'automatic',
+      ]);
+      expect((await listMemories({ visibility: 'human' })).map((memory) => memory.id).sort()).toEqual([
+        'automatic',
+        'never',
+        'on-request',
+      ]);
+      expect((await listMemories({ visibility: 'audit' })).map((memory) => memory.id).sort()).toEqual([
+        'archived',
+        'automatic',
+        'never',
+        'on-request',
+      ]);
+      expect((await searchMemories('quartz', { visibility: 'automatic', limit: 10 })).map((memory) => memory.id)).toEqual([
+        'automatic',
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});
+
 describe('pruneMemories thresholds', () => {
   it('exposes the same eligibility rule used by prune and status', async () => {
     const { isPruneCandidate } = await import('./vault.js');
@@ -98,9 +249,11 @@ describe('pruneMemories thresholds', () => {
 
     expect(isPruneCandidate(memory as any, { nowMs })).toBe(true);
     expect(isPruneCandidate({ ...memory, weight: 0.4 } as any, { nowMs })).toBe(false);
-    expect(isPruneCandidate({ ...memory, access_count: 1 } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, access_count: 1 } as any, { nowMs })).toBe(true);
     expect(isPruneCandidate({ ...memory, last_accessed: '2026-09-01T00:00:00Z' } as any, { nowMs })).toBe(false);
     expect(isPruneCandidate({ ...memory, type: 'decision' } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, status: 'contested' } as any, { nowMs })).toBe(false);
+    expect(isPruneCandidate({ ...memory, status: 'archived', weight: 0.9 } as any, { nowMs })).toBe(true);
   });
 
   it('records completed prune runs even when nothing is removed', async () => {
@@ -113,7 +266,7 @@ describe('pruneMemories thresholds', () => {
       const status = await getPruneMaintenanceStatus();
       expect(status).toMatchObject({
         candidates: 0,
-        oldLowWeightProtectedByAccess: 0,
+        candidatesWithPriorAccess: 0,
         lastRun: { task: 'prune', candidates: 0, removed: 0, conflicts: 0 },
       });
     } finally {
@@ -306,6 +459,31 @@ describe('precision-first search ranking', () => {
 });
 
 describe('sanitized memory writes', () => {
+  it('moves wrong and stale feedback out of active retrieval without deleting memory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-feedback-lifecycle-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { applyFeedback, getMemory, listMemories, saveMemory } = await import('./vault.js');
+      await saveMemory({ id: 'wrong-memory', content: 'Incorrect fact', type: 'context' });
+      await saveMemory({ id: 'stale-memory', content: 'Outdated fact', type: 'context' });
+
+      await expect(applyFeedback('wrong-memory', 'wrong')).resolves.toMatchObject({
+        status: 'contested',
+      });
+      await expect(applyFeedback('stale-memory', 'stale')).resolves.toMatchObject({
+        status: 'archived',
+      });
+      expect((await listMemories({ visibility: 'request' })).map((memory) => memory.id)).toEqual([]);
+      await expect(getMemory('wrong-memory')).resolves.toMatchObject({ id: 'wrong-memory' });
+      await expect(getMemory('stale-memory')).resolves.toMatchObject({ id: 'stale-memory' });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
   it.each(['touch', 'feedback'])('heals NaN weight through %s writes', async (operation) => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-write-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;
@@ -465,6 +643,122 @@ describe('memory mutation integrity', () => {
       await Promise.all([touchMemory(saved), deleteMemory(saved.id)]);
 
       expect(await getMemory(saved.id)).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('moves scope-defining fields through the dedicated move operation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-move-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { getMemory, moveMemory, saveMemory } = await import('./vault.js');
+      const saved = await saveMemory({
+        id: 'move-me',
+        title: 'Stable title',
+        type: 'context',
+        content: 'Move without losing identity.',
+      });
+      const originalPath = saved.filePath;
+      const originalCreated = saved.created;
+
+      const moved = await moveMemory(saved.id, {
+        type: 'pattern',
+        tier: 'project',
+        project: 'Nexus',
+      });
+      expect(moved).toMatchObject({
+        id: saved.id,
+        type: 'pattern',
+        tier: 'project',
+        project: 'Nexus',
+        canonical_project_id: 'nexus',
+        created: originalCreated,
+      });
+      expect(moved?.filePath).not.toBe(originalPath);
+      await expect(readFile(originalPath, 'utf-8')).rejects.toThrow();
+      expect((await getMemory(saved.id))?.filePath).toBe(moved?.filePath);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('links supersession atomically, idempotently, and within one scope', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-supersede-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { listMemories, saveMemory, supersedeMemory } = await import('./vault.js');
+      const { readEvents } = await import('./provenance.js');
+      await saveMemory({
+        id: 'old-fact',
+        type: 'context',
+        tier: 'project',
+        project: 'nexus',
+        content: 'The old fact.',
+      });
+      await saveMemory({
+        id: 'new-fact',
+        type: 'context',
+        tier: 'project',
+        project: 'Nexus',
+        content: 'The corrected fact.',
+      });
+
+      const first = await supersedeMemory('old-fact', 'new-fact', {
+        evidenceRefs: ['turn-2'],
+        sessionId: 'session-1',
+      });
+      expect(first).toMatchObject({
+        changed: true,
+        predecessor: { status: 'superseded', evidence_refs: ['turn-2'] },
+        successor: { status: 'active', supersedes: ['old-fact'], evidence_refs: ['turn-2'] },
+      });
+      expect((await listMemories({ visibility: 'request' })).map((memory) => memory.id)).toEqual([
+        'new-fact',
+      ]);
+      expect((await listMemories({ visibility: 'audit' })).map((memory) => memory.id).sort()).toEqual([
+        'new-fact',
+        'old-fact',
+      ]);
+      await expect(supersedeMemory('old-fact', 'new-fact')).resolves.toMatchObject({ changed: false });
+      expect((await readEvents(root)).filter((event) => event.event === 'superseded')).toEqual([
+        expect.objectContaining({
+          memory_id: 'old-fact',
+          related_memory_id: 'new-fact',
+          evidence_refs: ['turn-2'],
+          session_id: 'session-1',
+        }),
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('rejects cross-scope supersession before either memory changes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-supersede-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { getMemory, saveMemory, supersedeMemory } = await import('./vault.js');
+      await saveMemory({ id: 'global-old', type: 'context', content: 'Old.' });
+      await saveMemory({
+        id: 'project-new',
+        type: 'context',
+        tier: 'project',
+        project: 'nexus',
+        content: 'New.',
+      });
+      await expect(supersedeMemory('global-old', 'project-new')).rejects.toThrow('cannot cross');
+      expect((await getMemory('global-old'))?.status).toBe('active');
+      expect((await getMemory('project-new'))?.supersedes).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;

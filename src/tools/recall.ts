@@ -42,6 +42,7 @@ export const recallTool = {
         tier: args.tier as Tier | undefined,
         project: args.project,
         limit: args.limit,
+        visibility: 'request',
       });
 
       if (results.length === 0) {
@@ -52,7 +53,7 @@ export const recallTool = {
 
       const lines = results.map(
         m =>
-          `### ${m.id} (${m.type}, weight: ${m.weight})\nTags: ${m.tags.join(', ') || 'none'}\n\n${m.content}`
+          `### ${m.id} (${m.type}, weight: ${m.weight})\nStatus: ${m.status} | Sensitivity: ${m.sensitivity} | Injection: ${m.injection_policy}\nSummary: ${m.summary}\nTags: ${m.tags.join(', ') || 'none'}\nEvidence: ${m.evidence_refs.join(', ') || 'none'}\n\n${m.content}`
       );
 
       return {

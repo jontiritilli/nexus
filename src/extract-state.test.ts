@@ -11,6 +11,7 @@ import {
   getTranscriptExtractState,
   loadExtractState,
   recordExtractionFailure,
+  recordPendingExtractionPlan,
   recordExtractionSuccess,
   transcriptKey,
   type ExtractPaths,
@@ -167,6 +168,37 @@ describe('versioned extraction state', () => {
       last_success_at: '2026-09-08T12:01:30.000Z',
     });
     expect((await getTranscriptExtractState(key, paths)).state?.last_error).toBeUndefined();
+  });
+
+  it('persists a validated pending plan across failures and clears it on success', async () => {
+    const key = transcriptKey(join(tempDir, 'pending.jsonl'));
+    const now = new Date('2026-09-08T12:00:00Z');
+    await recordPendingExtractionPlan(key, 'session', {
+      cursor: 'uuid-2',
+      candidate_ids: ['one', 'one', 'two'],
+      result: { actions: [{ action: 'ignore', reason: 'test' }], episode: null },
+    }, paths, now);
+    await recordExtractionFailure(
+      key,
+      'session',
+      { kind: 'memory-write', message: 'retry' },
+      paths,
+      now,
+      () => 0.5,
+    );
+    expect((await getTranscriptExtractState(key, paths)).state?.pending_plan).toMatchObject({
+      cursor: 'uuid-2',
+      candidate_ids: ['one', 'two'],
+    });
+
+    await recordExtractionSuccess(
+      key,
+      'session',
+      'uuid-2',
+      paths,
+      new Date(now.getTime() + 60_000),
+    );
+    expect((await getTranscriptExtractState(key, paths)).state?.pending_plan).toBeUndefined();
   });
 
   it('allows separate transcript locks but not overlapping work for one transcript', async () => {
