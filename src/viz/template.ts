@@ -298,6 +298,15 @@ body {
 .health-item:hover { background: var(--surface); color: var(--accent); }
 
 /* Token usage */
+#build-stamp {
+  font-size: 10px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-right: 10px; white-space: nowrap;
+}
+.d-flag {
+  display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: 0.04em;
+  text-transform: uppercase; padding: 2px 6px; border-radius: 3px; margin-left: 6px;
+}
+.d-reason { font-size: 10px; color: var(--muted); line-height: 1.45; }
 .tok-stat { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; }
 .tok-stat-label { font-size: 11px; color: var(--muted); }
 .tok-stat-val { font-size: 11px; font-weight: 600; color: var(--text); }
@@ -350,6 +359,7 @@ body {
   <h1>Nexus</h1>
   <span class="subtitle">Memory Visualizer</span>
   <div class="spacer"></div>
+  <span id="build-stamp" title=""></span>
   <button class="hbtn" onclick="refresh()">&#8635; Refresh</button>
 </div>
 
@@ -367,6 +377,11 @@ body {
       <div class="s-section">
         <div class="s-label">By Type</div>
         <div id="type-breakdown"></div>
+      </div>
+
+      <div class="s-section">
+        <div class="s-label">Lifecycle</div>
+        <div id="status-breakdown"></div>
       </div>
 
       <div class="s-section">
@@ -440,11 +455,22 @@ var TYPE_COLORS = {
   decision:   '#f87171'
 };
 
-// Health flag thresholds — must mirror pruneMemories in vault.ts exactly.
-var STALE_WEIGHT_THRESH = 0.4;
-var STALE_MAX_AGE_DAYS = 90;
-var STALE_CONF_FLOOR = 0.1;
 var LOW_CONF_THRESH = 0.5; // matches searchMemories confidence filter
+
+// Lifecycle status palette. Anything other than active is dimmed in the graph
+// so archived and superseded records are never mistaken for live memory.
+var STATUS_COLORS = {
+  active:     '#3fb950',
+  contested:  '#d29922',
+  superseded: '#8b949e',
+  archived:   '#6e7681'
+};
+var STATUS_ORDER = ['active', 'contested', 'superseded', 'archived'];
+
+function statusColor(s) { return STATUS_COLORS[s] || '#8b949e'; }
+
+// Dim non-active nodes rather than hiding them: lineage stays legible.
+function statusOpacity(d) { return d.status && d.status !== 'active' ? 0.32 : 0.88; }
 
 var state = null;
 var selectedId = null;
@@ -488,11 +514,22 @@ function relDate(iso) {
 function init(data) {
   state = data;
   selectedId = null;
+  renderBuildStamp();
   renderMetrics();
   renderLegend();
   renderQueue();
   renderView();
   document.getElementById('detail').className = 'hidden';
+}
+
+// Stamps the same version + source revision the CLI and MCP server report, so a
+// dashboard left open in a tab cannot be mistaken for a newer build.
+function renderBuildStamp() {
+  var el = document.getElementById('build-stamp');
+  if (!el) return;
+  var build = state.build || {};
+  el.textContent = build.display || '';
+  el.title = build.builtAt ? 'Built ' + build.builtAt : '';
 }
 
 // ─── Metrics sidebar ──────────────────────────────────────────────────────────
@@ -525,6 +562,33 @@ function renderMetrics() {
       '<span class="type-cnt">' + e[1] + '</span>';
     tb.appendChild(row);
   });
+
+  var sb = document.getElementById('status-breakdown');
+  sb.innerHTML = '';
+  var statuses = Object.keys(m.byStatus || {}).sort(function(a, b) {
+    var ia = STATUS_ORDER.indexOf(a), ib = STATUS_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  var pruneCount = state.nodes.filter(function(n) { return n.prune_candidate; }).length;
+  if (!statuses.length) {
+    sb.innerHTML = '<div style="color:var(--muted);font-size:11px">None</div>';
+  } else {
+    statuses.forEach(function(s) {
+      var row = document.createElement('div');
+      row.className = 'type-row';
+      row.innerHTML = '<div class="type-dot" style="background:' + statusColor(s) + '"></div>' +
+        '<span class="type-name">' + escHtml(s) + '</span>' +
+        '<span class="type-cnt">' + m.byStatus[s] + '</span>';
+      sb.appendChild(row);
+    });
+  }
+  var pruneRow = document.createElement('div');
+  pruneRow.className = 'type-row';
+  pruneRow.title = 'Would be removed by nexus prune';
+  pruneRow.innerHTML = '<div class="type-dot" style="background:#d29922"></div>' +
+    '<span class="type-name">prune candidates</span>' +
+    '<span class="type-cnt">' + pruneCount + '</span>';
+  sb.appendChild(pruneRow);
 
   renderMemList('top-list', m.topAccessed, function(x) {
     return 'accessed ' + x.access_count + 'x';
@@ -632,13 +696,20 @@ function renderNetwork() {
 
   // Deep-copy so D3 can mutate without affecting state
   var nodes = state.nodes.map(function(d) { return Object.assign({}, d); });
-  var edges = state.edges.map(function(e) { return { source: e.source, target: e.target, similarity: e.similarity }; });
+  var edges = state.edges.map(function(e) { return { source: e.source, target: e.target, similarity: e.similarity, kind: e.kind || 'similarity' }; });
 
   var link = g.selectAll('.lnk').data(edges).join('line')
     .attr('class', 'lnk')
-    .attr('stroke', '#30363d')
-    .attr('stroke-opacity', function(d) { return 0.25 + (d.similarity - 0.72) * 2.5; })
-    .attr('stroke-width', function(d) { return 0.5 + (d.similarity - 0.72) * 5; });
+    // Declared supersession lineage is drawn as a distinct dashed amber edge so
+    // it reads as provenance rather than as vector proximity.
+    .attr('stroke', function(d) { return d.kind === 'supersedes' ? '#d29922' : '#30363d'; })
+    .attr('stroke-dasharray', function(d) { return d.kind === 'supersedes' ? '4,3' : null; })
+    .attr('stroke-opacity', function(d) {
+      return d.kind === 'supersedes' ? 0.8 : 0.25 + (d.similarity - 0.72) * 2.5;
+    })
+    .attr('stroke-width', function(d) {
+      return d.kind === 'supersedes' ? 1.6 : 0.5 + (d.similarity - 0.72) * 5;
+    });
 
   var nodeG = g.selectAll('.nd').data(nodes, function(d) { return d.id; }).join('g')
     .attr('class', 'nd')
@@ -651,13 +722,23 @@ function renderNetwork() {
     .attr('fill-opacity', function(d) { return 0.04 + d.centrality * 0.12; })
     .attr('pointer-events', 'none');
 
-  // Main circle
+  // Main circle. Non-active records are dimmed and outlined in their lifecycle
+  // colour so archived/superseded memory is visibly not live.
   nodeG.append('circle').attr('class', 'nc')
     .attr('r', function(d) { return nodeRadius(d); })
     .attr('fill', function(d) { return typeColor(d.type); })
-    .attr('fill-opacity', 0.88)
-    .attr('stroke', 'none')
+    .attr('fill-opacity', statusOpacity)
+    .attr('stroke', function(d) { return d.status && d.status !== 'active' ? statusColor(d.status) : 'none'; })
     .attr('stroke-width', 2);
+
+  // Prune-candidate ring (amber, dotted) — surfaces maintenance state in place.
+  nodeG.append('circle').attr('class', 'pr')
+    .attr('r', function(d) { return nodeRadius(d) + 7; })
+    .attr('fill', 'none')
+    .attr('stroke', function(d) { return d.prune_candidate ? '#d29922' : 'none'; })
+    .attr('stroke-width', 1.5)
+    .attr('stroke-dasharray', '1,3')
+    .attr('pointer-events', 'none');
 
   // Marked-for-deletion ring (red, dashed)
   nodeG.append('circle').attr('class', 'mr')
@@ -782,12 +863,11 @@ function renderPca() {
 }
 
 // ─── KPI tab ──────────────────────────────────────────────────────────────────
+// Prune eligibility is decided server-side by assessPruneEligibility and shipped
+// on each node, so the rule is never reimplemented here. The pre-P4 version of
+// this function duplicated the thresholds and had to be kept in sync by hand.
 function isStale(n) {
-  if (n.type === 'decision') return false;
-  var lastDate = n.last_accessed || n.created;
-  var ageDays = lastDate ? (Date.now() - new Date(lastDate).getTime()) / 86400000 : Infinity;
-  var horizon = Math.floor(STALE_MAX_AGE_DAYS * Math.min(1, Math.max(STALE_CONF_FLOOR, n.confidence)));
-  return ageDays > horizon && n.access_count <= 0 && n.weight < STALE_WEIGHT_THRESH;
+  return !!n.prune_candidate;
 }
 
 function sortKpiBy(col) {
@@ -1605,8 +1685,19 @@ function renderDetail(node) {
   inner.innerHTML =
     '<div class="d-title">' + escHtml(node.title) + '</div>' +
     '<div><span class="d-badge" style="background:' + typeColor(node.type) + '22;color:' + typeColor(node.type) + '">' + escHtml(node.type) + '</span>' +
+      (node.status && node.status !== 'active'
+        ? '<span class="d-flag" style="background:' + statusColor(node.status) + '22;color:' + statusColor(node.status) + '">' + escHtml(node.status) + '</span>'
+        : '') +
+      (node.prune_candidate ? '<span class="d-flag" style="background:#d2992222;color:#d29922">prune candidate</span>' : '') +
+      (node.sensitivity && node.sensitivity !== 'normal'
+        ? '<span class="d-flag" style="background:#f8514922;color:#f85149">' + escHtml(node.sensitivity) + '</span>'
+        : '') +
+      (node.injection_policy && node.injection_policy !== 'automatic'
+        ? '<span class="d-flag" style="background:#8b949e22;color:#8b949e">inject: ' + escHtml(node.injection_policy) + '</span>'
+        : '') +
       (node.tier === 'project' && node.project ? ' <span style="color:var(--muted);font-size:10px">· ' + escHtml(node.project) + '</span>' : '') +
     '</div>' +
+    (node.prune_reason ? '<div class="d-reason">' + escHtml(node.prune_reason) + '</div>' : '') +
     '<hr class="d-sep">' +
     '<div class="d-row"><span class="d-key">Weight</span><div class="wbar-wrap"><div class="wbar-fill" style="width:' + (node.weight * 100).toFixed(0) + '%"></div></div><span class="d-val" style="min-width:32px">' + node.weight.toFixed(2) + '</span></div>' +
     '<div class="d-row"><span class="d-key">Confidence</span><div class="wbar-wrap"><div class="wbar-fill" style="width:' + (node.confidence * 100).toFixed(0) + '%;background:#34d399"></div></div><span class="d-val" style="min-width:32px">' + node.confidence.toFixed(2) + '</span></div>' +
@@ -1614,6 +1705,20 @@ function renderDetail(node) {
     '<div class="d-row"><span class="d-key">Accesses</span><span class="d-val">' + node.access_count + '</span></div>' +
     '<div class="d-row"><span class="d-key">Created</span><span class="d-val">' + escHtml(relDate(node.created)) + '</span></div>' +
     '<div class="d-row"><span class="d-key">Last seen</span><span class="d-val">' + escHtml(relDate(node.last_accessed)) + '</span></div>' +
+    (node.observed_at ? '<div class="d-row"><span class="d-key">Observed</span><span class="d-val">' + escHtml(relDate(node.observed_at)) + '</span></div>' : '') +
+    (node.valid_from ? '<div class="d-row"><span class="d-key">Valid from</span><span class="d-val">' + escHtml(relDate(node.valid_from)) + '</span></div>' : '') +
+    (node.expires_at ? '<div class="d-row"><span class="d-key">Expires</span><span class="d-val">' + escHtml(relDate(node.expires_at)) + '</span></div>' : '') +
+    (node.supersedes && node.supersedes.length
+      ? '<div class="d-row"><span class="d-key">Supersedes</span><span class="d-val">' + node.supersedes.length + '</span></div>' +
+        node.supersedes.map(function(pid) {
+          return '<div class="d-reason" style="cursor:pointer;text-decoration:underline" onclick="selectNode(' + JSON.stringify(pid) + ')">' + escHtml(pid) + '</div>';
+        }).join('')
+      : '') +
+    (node.evidence_refs && node.evidence_refs.length
+      ? '<div class="d-row"><span class="d-key">Evidence</span><span class="d-val">' + node.evidence_refs.length + '</span></div>' +
+        node.evidence_refs.map(function(ref) { return '<div class="d-reason">' + escHtml(ref) + '</div>'; }).join('')
+      : '') +
+    (node.schema_version ? '<div class="d-row"><span class="d-key">Schema</span><span class="d-val">v' + node.schema_version + '</span></div>' : '') +
     (node.tags && node.tags.length ? '<div class="tags-row">' + node.tags.map(function(t) { return '<span class="tag">' + escHtml(t) + '</span>'; }).join('') + '</div>' : '') +
     '<div class="d-content">' + escHtml(node.content) + '</div>' +
     '<div style="font-size:9px;color:var(--muted);word-break:break-all">' + escHtml(node.id) + '</div>';
