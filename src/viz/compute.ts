@@ -1,11 +1,14 @@
-import type { Memory } from '../vault.js';
+import { assessPruneEligibility, type Memory } from '../vault.js';
+import { BUILD_INFO } from '../version.js';
 
 export interface VizNode {
   id: string;
   type: string;
   tier: string;
   project: string;
+  canonical_project_id: string;
   title: string;
+  summary: string;
   content: string;
   tags: string[];
   weight: number;
@@ -13,6 +16,18 @@ export interface VizNode {
   access_count: number;
   created: string;
   last_accessed: string;
+  last_decayed: string;
+  schema_version: number;
+  status: string;
+  sensitivity: string;
+  injection_policy: string;
+  supersedes: string[];
+  observed_at: string;
+  valid_from?: string;
+  expires_at?: string;
+  evidence_refs: string[];
+  prune_candidate: boolean;
+  prune_reason: string;
   pcaX: number;
   pcaY: number;
   centrality: number;
@@ -25,17 +40,25 @@ export interface VizEdge {
   source: string;
   target: string;
   similarity: number;
+  /**
+   * `similarity` edges come from vector proximity and are threshold-dependent.
+   * `supersedes` edges are declared lineage read from frontmatter, so they are
+   * always present regardless of the similarity threshold.
+   */
+  kind: 'similarity' | 'supersedes';
 }
 
 export interface VizMetrics {
   total: number;
   byType: Record<string, number>;
   byTier: Record<string, number>;
+  byStatus: Record<string, number>;
   topAccessed: Array<{ id: string; title: string; access_count: number; type: string }>;
   lowestRanked: Array<{ id: string; title: string; weight: number; type: string }>;
 }
 
 export interface VizData {
+  build: { display: string; builtAt?: string };
   nodes: VizNode[];
   edges: VizEdge[];
   metrics: VizMetrics;
@@ -134,6 +157,7 @@ export async function computeVizData(
   memories: Memory[],
   vaultPath: string,
   threshold = 0.72,
+  nowMs = Date.now(),
 ): Promise<VizData> {
   // Pull all vectors from LanceDB in one scan
   let vectorMap = new Map<string, number[]>();
@@ -180,8 +204,19 @@ export async function computeVizData(
       simSumMap.set(withVectors[i].id, (simSumMap.get(withVectors[i].id) ?? 0) + sim);
       simSumMap.set(withVectors[j].id, (simSumMap.get(withVectors[j].id) ?? 0) + sim);
       if (sim >= threshold) {
-        edges.push({ source: withVectors[i].id, target: withVectors[j].id, similarity: sim });
+        edges.push({ source: withVectors[i].id, target: withVectors[j].id, similarity: sim, kind: 'similarity' });
       }
+    }
+  }
+
+  // Declared supersession lineage. Emitted independently of the similarity
+  // threshold so a split or merge stays visible even when the predecessor and
+  // successor are not close neighbours in vector space.
+  const knownIds = new Set(memories.map(m => m.id));
+  for (const memory of memories) {
+    for (const predecessorId of memory.supersedes) {
+      if (!knownIds.has(predecessorId)) continue;
+      edges.push({ source: predecessorId, target: memory.id, similarity: 1, kind: 'supersedes' });
     }
   }
 
@@ -192,32 +227,51 @@ export async function computeVizData(
     withVectors.map(m => [m.id, (simSumMap.get(m.id) ?? 0) / peerCount]),
   );
 
-  const nodes: VizNode[] = memories.map(m => ({
-    id: m.id,
-    type: m.type,
-    tier: m.tier,
-    project: m.project,
-    title: memoryTitle(m),
-    content: m.content,
-    tags: m.tags,
-    weight: m.weight,
-    confidence: m.confidence,
-    access_count: m.access_count,
-    created: m.created,
-    last_accessed: m.last_accessed,
-    pcaX: pcaCoords.get(m.id)?.x ?? 0.5,
-    pcaY: pcaCoords.get(m.id)?.y ?? 0.5,
-    centrality: centralityMap.get(m.id) ?? 0,
-    ...(m.source ? { source: m.source } : {}),
-    ...(m.session_id ? { session_id: m.session_id } : {}),
-    ...(m.derived_from?.length ? { derived_from: m.derived_from } : {}),
-  }));
+  const nodes: VizNode[] = memories.map(m => {
+    const pruning = assessPruneEligibility(m, { nowMs });
+    return {
+      id: m.id,
+      type: m.type,
+      tier: m.tier,
+      project: m.project,
+      canonical_project_id: m.canonical_project_id,
+      title: memoryTitle(m),
+      summary: m.summary,
+      content: m.content,
+      tags: m.tags,
+      weight: m.weight,
+      confidence: m.confidence,
+      access_count: m.access_count,
+      created: m.created,
+      last_accessed: m.last_accessed,
+      last_decayed: m.last_decayed,
+      schema_version: m.schema_version,
+      status: m.status,
+      sensitivity: m.sensitivity,
+      injection_policy: m.injection_policy,
+      supersedes: m.supersedes,
+      observed_at: m.observed_at,
+      ...(m.valid_from ? { valid_from: m.valid_from } : {}),
+      ...(m.expires_at ? { expires_at: m.expires_at } : {}),
+      evidence_refs: m.evidence_refs,
+      prune_candidate: pruning.candidate,
+      prune_reason: pruning.reason,
+      pcaX: pcaCoords.get(m.id)?.x ?? 0.5,
+      pcaY: pcaCoords.get(m.id)?.y ?? 0.5,
+      centrality: centralityMap.get(m.id) ?? 0,
+      ...(m.source ? { source: m.source } : {}),
+      ...(m.session_id ? { session_id: m.session_id } : {}),
+      ...(m.derived_from?.length ? { derived_from: m.derived_from } : {}),
+    };
+  });
 
   const byType: Record<string, number> = {};
   const byTier: Record<string, number> = {};
+  const byStatus: Record<string, number> = {};
   for (const m of memories) {
     byType[m.type] = (byType[m.type] ?? 0) + 1;
     byTier[m.tier] = (byTier[m.tier] ?? 0) + 1;
+    byStatus[m.status] = (byStatus[m.status] ?? 0) + 1;
   }
 
   const topAccessed = [...memories]
@@ -231,5 +285,13 @@ export async function computeVizData(
     .slice(0, 8)
     .map(m => ({ id: m.id, title: memoryTitle(m).slice(0, 60), weight: m.weight, type: m.type }));
 
-  return { nodes, edges, metrics: { total: memories.length, byType, byTier, topAccessed, lowestRanked } };
+  return {
+    build: {
+      display: BUILD_INFO.display,
+      ...(BUILD_INFO.builtAt ? { builtAt: BUILD_INFO.builtAt } : {}),
+    },
+    nodes,
+    edges,
+    metrics: { total: memories.length, byType, byTier, byStatus, topAccessed, lowestRanked },
+  };
 }
