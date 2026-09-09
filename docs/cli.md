@@ -93,6 +93,9 @@ nexus feedback <id> stale     # lower trust; active/contested → archived
 The P2 audit workflow separates analysis, human decisions, mutation, and
 rollback. `analyze` never changes vault files.
 
+See [Audit and Repair](audit-and-repair.md) for the detector reference, how to
+interpret a finding, and the manual repair playbook.
+
 ```sh
 nexus audit analyze                              # semantic + deterministic checks
 nexus audit analyze --no-semantic                # fast local structural checks only
