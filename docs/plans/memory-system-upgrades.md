@@ -1,10 +1,10 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0-B implemented locally and awaiting review
+Status: active; P0 complete, P1 implemented and validated locally
 Owner: Nexus maintainers
 Started: 2026-09-08
-Branch: `users/jon.tiritilli/nexus-memory-p1-upgrades`
-Base: `main` at `d6996d4` (memory-integrity PR #18 merged)
+Branch: `codex/nexus-memory-p1-schema`
+Base: `main` at `ca23cee` (P0-B PR #19 merged)
 
 This is the living plan for improving how Nexus captures, represents, repairs,
 retrieves, and explains durable memories. Update this document as decisions are
@@ -22,7 +22,7 @@ Make Nexus memory trustworthy over time:
 
 ## Current baseline
 
-P0 memory integrity merged in PR #18. It established:
+P0 memory integrity merged in PRs #18 and #19. It established:
 
 - side-effect-free inspection and search;
 - access tracking only for memories actually injected into context;
@@ -39,10 +39,8 @@ directory, so rebuilding here affects subsequent local hook and MCP processes.
 
 ### Known baseline gaps
 
-- Extraction uses one global cursor instead of per-transcript state.
-- Multiple Stop hooks can overlap extraction work.
-- Extraction has no durable retry/backoff or useful health status.
-- Extraction can create memories but cannot update or supersede them.
+- P1 passes automated and compiled MCP smoke tests. The locally installed
+  `dist` was rebuilt from the P1 branch on 2026-09-08.
 - The current schema cannot explicitly represent lifecycle, evidence, temporal
   validity, sensitivity, or injection policy.
 - Existing duplicates, empty memories, compound memories, type errors, project
@@ -75,8 +73,8 @@ implementation units within those phases.
 
 | Phase | Outcome | Included work | Status |
 |---|---|---|---|
-| P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | implemented; P0-B awaiting review/merge |
-| P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | not started |
+| P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | complete; merged in PRs #18 and #19 |
+| P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | implemented and validated locally; awaiting review |
 | P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | not started |
 | P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | not started |
 
@@ -97,7 +95,7 @@ more sophisticated automation is introduced.
 - Episode sorting occurs before result limiting.
 - Tests cannot mutate live hooks, metrics, or vault state.
 
-#### P0-B: implemented on the development branch
+#### P0-B: merged in PR #19
 
 - Per-transcript extraction state and conservative legacy-state migration are
   implemented using versioned, atomic state writes.
@@ -159,9 +157,9 @@ P3 makes the upgraded corpus explainable and deployable:
 
 | Milestone | Program phase | Scope | Status |
 |---|---|---|---|
-| 0 | P0-B | Extraction reliability gate | implemented; awaiting review/merge |
-| 1 | P1 | Versioned memory schema and compatibility | not started |
-| 2 | P1 | Lifecycle-aware extraction and mutation | not started |
+| 0 | P0-B | Extraction reliability gate | complete; merged in PR #19 |
+| 1 | P1 | Versioned memory schema and compatibility | implemented and validated locally |
+| 2 | P1 | Lifecycle-aware extraction and mutation | implemented and validated locally |
 | 3 | P2 | Proposal-first retroactive audit and migration | not started |
 | 4 | P3 | Retrieval, MCP, and observability improvements | not started |
 | 5 | P3 | Release, migration rehearsal, and rollout | not started |
@@ -282,7 +280,8 @@ Expand extraction output from create-only candidates to explicit actions:
 }
 ```
 
-The exact schema will be finalized in code and tests before prompt changes.
+The action schema is implemented in `src/extraction-actions.ts` and is validated
+mechanically before the extraction pipeline performs any mutation.
 
 ### Candidate selection
 
@@ -311,6 +310,28 @@ The exact schema will be finalized in code and tests before prompt changes.
 - Same-batch duplicates collapse before writing.
 - Invalid model actions cause no partial mutations.
 - Provenance connects actions to transcript/session evidence.
+
+### P1 implementation evidence (2026-09-08)
+
+- Version-1 reads resolve defaults without writing; all new memories are written
+  as schema version 2 while preserving unknown frontmatter on later updates.
+- Lifecycle, temporal, and injection-policy filters are enforced across keyword,
+  semantic, high-weight, CLI, MCP, extraction, and reflection paths.
+- Dedicated move and two-sided supersession operations preserve identity, use
+  mutation locks, rebuild affected vectors, and emit linked provenance.
+- Wrong feedback marks active memories contested; stale feedback archives them,
+  removing both from normal retrieval without hard deletion.
+- Extraction selects a bounded union of keyword and semantic candidates, exposes
+  audit metadata to the model, validates create/update/supersede/ignore actions,
+  requires transcript-turn evidence, and rejects scope or privacy relaxation.
+- Exact and semantic same-batch duplicates collapse before writes. Deterministic
+  memory and episode IDs plus persisted validated plans make partial-write retries
+  resumable without another model call.
+- 199 automated tests and both TypeScript type-checks pass. The installed `dist`
+  was rebuilt successfully. Fresh MCP clients confirmed all 13 tools, schema-v2
+  writes, move and supersede operations, lifecycle filtering, and denial of
+  `never`-policy retrieval first against a disposable vault and then in a
+  reversible live-vault test. All four live test memories were deleted afterward.
 
 ## Milestone 3 [P2]: retroactive audit and migration
 

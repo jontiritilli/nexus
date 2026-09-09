@@ -37,6 +37,7 @@ export const listTool = {
         tier: args.tier as Tier | undefined,
         project: args.project,
         tags: args.tags,
+        visibility: 'request',
       });
 
       if (memories.length === 0) {
@@ -47,7 +48,7 @@ export const listTool = {
 
       const lines = memories.map(
         m =>
-          `- **${m.id}** (${m.type}) [${m.tags.join(', ') || 'no tags'}] — ${m.content.split('\n')[0].slice(0, 80)}`
+          `- **${m.id}** (${m.type}, ${m.status}, ${m.injection_policy}) [${m.tags.join(', ') || 'no tags'}] — ${m.summary.slice(0, 80)}`
       );
 
       return {

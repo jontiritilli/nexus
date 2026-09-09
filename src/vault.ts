@@ -9,7 +9,7 @@ import {
   stat,
   unlink,
 } from 'fs/promises';
-import { join, dirname } from 'path';
+import { basename, join, dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
@@ -26,7 +26,21 @@ import {
   readMaintenanceEvents,
   type MaintenanceEvent,
 } from './provenance.js';
-import { sameProject } from './project.js';
+import { normalizeProjectId, sameProject } from './project.js';
+import {
+  MEMORY_SCHEMA_VERSION,
+  deriveMemorySummary,
+  isMemoryInjectionPolicy,
+  isMemorySensitivity,
+  isMemoryStatus,
+  isMemoryVisible,
+  resolveMemorySchema,
+  type MemoryInjectionPolicy,
+  type MemorySensitivity,
+  type MemoryStatus,
+  type MemoryVisibility,
+  type ResolvedMemorySchema,
+} from './memory-schema.js';
 
 export type MemoryType =
   | 'preference'
@@ -36,7 +50,7 @@ export type MemoryType =
   | 'decision';
 export type Tier = 'global' | 'project';
 
-export interface Memory {
+export interface Memory extends ResolvedMemorySchema {
   id: string;
   type: MemoryType;
   tier: Tier;
@@ -215,6 +229,19 @@ async function withMemoryLock<T>(
   }
 }
 
+async function withMemoryLocks<T>(
+  vaultPath: string,
+  ids: string[],
+  operation: () => Promise<T>,
+): Promise<T> {
+  const ordered = [...new Set(ids)].sort();
+  const acquire = async (index: number): Promise<T> => {
+    if (index >= ordered.length) return operation();
+    return withMemoryLock(vaultPath, ordered[index], () => acquire(index + 1));
+  };
+  return acquire(0);
+}
+
 export async function saveMemory(params: {
   content: string;
   type: MemoryType;
@@ -228,14 +255,61 @@ export async function saveMemory(params: {
   source?: 'manual' | 'extract';
   session_id?: string;
   derived_from?: string[];
+  canonical_project_id?: string;
+  summary?: string;
+  status?: MemoryStatus;
+  supersedes?: string[];
+  observed_at?: string;
+  valid_from?: string;
+  expires_at?: string;
+  evidence_refs?: string[];
+  sensitivity?: MemorySensitivity;
+  injection_policy?: MemoryInjectionPolicy;
   // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
   provenance?: 'created' | 'suppress';
 }): Promise<Memory> {
+  if (!TYPE_DIRS.includes(params.type)) throw new Error('Invalid memory type.');
+  if (params.tier !== undefined && !['global', 'project'].includes(params.tier)) {
+    throw new Error('Invalid memory tier.');
+  }
   const weight = finiteNumber(params.weight, 0.5);
   const confidence = finiteNumber(params.confidence, 1);
   const vaultPath = await getVaultPath();
   const tier = params.tier ?? 'global';
-  const project = params.project ?? '';
+  const project = tier === 'project'
+    ? (params.project ?? params.canonical_project_id ?? '')
+    : '';
+  if (tier === 'project' && !normalizeProjectId(params.canonical_project_id ?? project)) {
+    throw new Error('Project memories require a project or canonical project ID.');
+  }
+  if (params.status !== undefined && !isMemoryStatus(params.status)) {
+    throw new Error('Invalid memory status.');
+  }
+  if (params.sensitivity !== undefined && !isMemorySensitivity(params.sensitivity)) {
+    throw new Error('Invalid memory sensitivity.');
+  }
+  if (
+    params.injection_policy !== undefined &&
+    !isMemoryInjectionPolicy(params.injection_policy)
+  ) {
+    throw new Error('Invalid memory injection policy.');
+  }
+  for (const [field, value] of [
+    ['observed_at', params.observed_at],
+    ['valid_from', params.valid_from],
+    ['expires_at', params.expires_at],
+  ] as const) {
+    if (value !== undefined && !Number.isFinite(Date.parse(value))) {
+      throw new Error(`${field} must be a valid timestamp.`);
+    }
+  }
+  if (
+    params.valid_from &&
+    params.expires_at &&
+    Date.parse(params.expires_at) <= Date.parse(params.valid_from)
+  ) {
+    throw new Error('expires_at must be after valid_from.');
+  }
   await mkdir(tierDir(vaultPath, tier, project, params.type), {
     recursive: true,
   });
@@ -245,6 +319,23 @@ export async function saveMemory(params: {
     ? `${slugify(params.title)}-${id.slice(0, 8)}`
     : id;
   const ts = now();
+  const schema = resolveMemorySchema({
+    schema_version: MEMORY_SCHEMA_VERSION,
+    canonical_project_id: params.canonical_project_id,
+    summary: params.summary,
+    status: params.status,
+    supersedes: params.supersedes,
+    observed_at: params.observed_at,
+    valid_from: params.valid_from,
+    expires_at: params.expires_at,
+    evidence_refs: params.evidence_refs,
+    sensitivity: params.sensitivity,
+    injection_policy: params.injection_policy,
+  }, {
+    content: params.content,
+    project,
+    created: ts,
+  });
 
   const frontmatter: Record<string, unknown> = {
     id,
@@ -258,6 +349,7 @@ export async function saveMemory(params: {
     access_count: 0,
     confidence,
     weight,
+    ...schema,
   };
   if (params.title) frontmatter.title = params.title;
   if (params.source) frontmatter.source = params.source;
@@ -298,6 +390,7 @@ export async function saveMemory(params: {
     weight,
     content: params.content.trim(),
     filePath,
+    ...schema,
     ...(params.title ? { title: params.title } : {}),
     ...(params.source ? { source: params.source } : {}),
     ...(params.session_id ? { session_id: params.session_id } : {}),
@@ -316,6 +409,7 @@ export async function saveMemory(params: {
       event: 'created',
       ...(params.source ? { source: params.source } : {}),
       ...(params.session_id ? { session_id: params.session_id } : {}),
+      ...(memory.evidence_refs.length ? { evidence_refs: memory.evidence_refs } : {}),
     }).catch(() => {});
   }
   return memory;
@@ -350,6 +444,13 @@ function finiteDateMs(value: unknown): number | null {
   if (typeof value !== 'string' || !value) return null;
   const ms = new Date(value).getTime();
   return Number.isFinite(ms) ? ms : null;
+}
+
+function frontmatterDate(value: unknown, fallback = ''): string {
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return value.toISOString();
+  }
+  return typeof value === 'string' && value ? value : fallback;
 }
 
 function sanitizeFrontmatter(data: Record<string, unknown>): void {
@@ -432,20 +533,25 @@ export function parseMemoryFile(
 ): Memory {
   const parsed = matter(raw);
   const d = parsed.data;
+  const content = parsed.content.trim();
+  const project = d.project || '';
+  const created = frontmatterDate(d.created);
+  const schema = resolveMemorySchema(d, { content, project, created });
   return {
     id: d.id || fallbackId || filePath.replace(/.*\//, '').replace('.md', ''),
     type: (d.type || 'preference') as MemoryType,
     tier: (d.tier || 'global') as Tier,
-    project: d.project || '',
+    project,
     tags: d.tags || [],
-    created: d.created || '',
-    last_accessed: d.last_accessed || d.created || '',
-    last_decayed: d.last_decayed || d.created || '',
+    created,
+    last_accessed: frontmatterDate(d.last_accessed, created),
+    last_decayed: frontmatterDate(d.last_decayed, created),
     access_count: finiteNumber(d.access_count, 0),
     confidence: finiteNumber(d.confidence, 1.0),
     weight: finiteNumber(d.weight, 0.5),
-    content: parsed.content.trim(),
+    content,
     filePath,
+    ...schema,
     ...(d.title ? { title: d.title as string } : {}),
     ...(d.source ? { source: d.source as 'manual' | 'extract' } : {}),
     ...(d.session_id ? { session_id: d.session_id as string } : {}),
@@ -514,17 +620,53 @@ export async function deleteMemory(id: string): Promise<boolean> {
   return true;
 }
 
+export interface MemoryUpdatePatch {
+  content?: string;
+  tags?: string[];
+  weight?: number;
+  confidence?: number;
+  derived_from?: string[];
+  summary?: string;
+  status?: MemoryStatus;
+  observed_at?: string;
+  valid_from?: string;
+  expires_at?: string;
+  evidence_refs?: string[];
+  sensitivity?: MemorySensitivity;
+  injection_policy?: MemoryInjectionPolicy;
+}
+
 export async function updateMemory(
   id: string,
-  patch: {
-    content?: string;
-    tags?: string[];
-    weight?: number;
-    confidence?: number;
-    derived_from?: string[];
-  },
+  patch: MemoryUpdatePatch,
+  opts: { source?: 'manual' | 'extract'; sessionId?: string; evidenceRefs?: string[] } = {},
 ): Promise<Memory | null> {
+  if (patch.status === 'superseded') {
+    throw new Error('Use supersedeMemory() to update both sides of a supersession.');
+  }
+  if (patch.status !== undefined && !isMemoryStatus(patch.status)) {
+    throw new Error('Invalid memory status.');
+  }
+  if (patch.sensitivity !== undefined && !isMemorySensitivity(patch.sensitivity)) {
+    throw new Error('Invalid memory sensitivity.');
+  }
+  if (
+    patch.injection_policy !== undefined &&
+    !isMemoryInjectionPolicy(patch.injection_policy)
+  ) {
+    throw new Error('Invalid memory injection policy.');
+  }
+  for (const [field, value] of [
+    ['observed_at', patch.observed_at],
+    ['valid_from', patch.valid_from],
+    ['expires_at', patch.expires_at],
+  ] as const) {
+    if (value !== undefined && value !== '' && !Number.isFinite(Date.parse(value))) {
+      throw new Error(`${field} must be a valid timestamp.`);
+    }
+  }
   const vaultPath = await getVaultPath();
+  let refreshedDerivedSummary = false;
   const updated = await withMemoryLock(vaultPath, id, async () => {
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
@@ -536,6 +678,46 @@ export async function updateMemory(
     if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
     if (patch.derived_from !== undefined) {
       parsed.data.derived_from = patch.derived_from;
+    }
+    if (patch.summary !== undefined) parsed.data.summary = patch.summary.trim();
+    if (
+      patch.content !== undefined &&
+      patch.summary === undefined &&
+      (
+        parsed.data.summary === undefined ||
+        parsed.data.summary === deriveMemorySummary(parsed.content.trim())
+      )
+    ) {
+      parsed.data.summary = deriveMemorySummary(patch.content);
+      refreshedDerivedSummary = true;
+    }
+    if (patch.status !== undefined) parsed.data.status = patch.status;
+    if (patch.observed_at !== undefined) parsed.data.observed_at = patch.observed_at;
+    if (patch.valid_from !== undefined) {
+      if (patch.valid_from) parsed.data.valid_from = patch.valid_from;
+      else delete parsed.data.valid_from;
+    }
+    if (patch.expires_at !== undefined) {
+      if (patch.expires_at) parsed.data.expires_at = patch.expires_at;
+      else delete parsed.data.expires_at;
+    }
+    if (patch.evidence_refs !== undefined) parsed.data.evidence_refs = patch.evidence_refs;
+    if (patch.sensitivity !== undefined) parsed.data.sensitivity = patch.sensitivity;
+    if (patch.injection_policy !== undefined) {
+      parsed.data.injection_policy = patch.injection_policy;
+    }
+    if (
+      patch.summary !== undefined ||
+      refreshedDerivedSummary ||
+      patch.status !== undefined ||
+      patch.observed_at !== undefined ||
+      patch.valid_from !== undefined ||
+      patch.expires_at !== undefined ||
+      patch.evidence_refs !== undefined ||
+      patch.sensitivity !== undefined ||
+      patch.injection_policy !== undefined
+    ) {
+      parsed.data.schema_version = MEMORY_SCHEMA_VERSION;
     }
 
     const newContent =
@@ -569,18 +751,243 @@ export async function updateMemory(
     }).catch(() => {});
   }
   const changedFields = (
-    ['content', 'tags', 'weight', 'confidence', 'derived_from'] as const
+    [
+      'content',
+      'tags',
+      'weight',
+      'confidence',
+      'derived_from',
+      'summary',
+      'status',
+      'observed_at',
+      'valid_from',
+      'expires_at',
+      'evidence_refs',
+      'sensitivity',
+      'injection_policy',
+    ] as const
   )
     .filter((f) => patch[f] !== undefined);
+  if (refreshedDerivedSummary && !changedFields.includes('summary')) {
+    changedFields.push('summary');
+  }
   if (changedFields.length) {
     logEvent(vaultPath, {
       ts: now(),
       memory_id: id,
       event: 'edited',
       fields: changedFields,
+      ...(opts.source ? { source: opts.source } : {}),
+      ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+      ...(opts.evidenceRefs?.length ? { evidence_refs: opts.evidenceRefs } : {}),
     }).catch(() => {});
   }
   return updated;
+}
+
+export interface MemoryMovePatch {
+  type?: MemoryType;
+  tier?: Tier;
+  project?: string;
+  canonical_project_id?: string;
+}
+
+function memoryScope(memory: Pick<Memory, 'tier' | 'canonical_project_id'>): string {
+  return memory.tier === 'global'
+    ? 'global'
+    : `project/${memory.canonical_project_id}`;
+}
+
+/** Move the fields that determine physical storage through one explicit path. */
+export async function moveMemory(
+  id: string,
+  patch: MemoryMovePatch,
+): Promise<Memory | null> {
+  if (patch.type !== undefined && !TYPE_DIRS.includes(patch.type)) {
+    throw new Error('Invalid memory type.');
+  }
+  if (patch.tier !== undefined && !['global', 'project'].includes(patch.tier)) {
+    throw new Error('Invalid memory tier.');
+  }
+  const vaultPath = await getVaultPath();
+  const moved = await withMemoryLock(vaultPath, id, async () => {
+    const current = await findMemoryByIdUncached(vaultPath, id);
+    if (!current) return null;
+
+    const nextType = patch.type ?? current.type;
+    const nextTier = patch.tier ?? current.tier;
+    const nextProject = nextTier === 'global' ? '' : (patch.project ?? current.project);
+    const nextCanonicalProject = nextTier === 'global'
+      ? ''
+      : normalizeProjectId(patch.canonical_project_id ?? nextProject);
+    if (nextTier === 'project' && (!nextProject || !nextCanonicalProject)) {
+      throw new Error('Project memories require a project and canonical project ID.');
+    }
+
+    const raw = await readFile(current.filePath, 'utf-8');
+    const document = matter(raw);
+    document.data.schema_version = MEMORY_SCHEMA_VERSION;
+    document.data.type = nextType;
+    document.data.tier = nextTier;
+    document.data.project = nextProject;
+    document.data.canonical_project_id = nextCanonicalProject;
+
+    const destinationPath = join(
+      tierDir(vaultPath, nextTier, nextProject, nextType),
+      basename(current.filePath),
+    );
+    if (destinationPath !== current.filePath && existsSync(destinationPath)) {
+      throw new Error(`Move destination already exists: ${destinationPath}`);
+    }
+
+    await writeMemoryFile(current.filePath, document.content, document.data);
+    if (destinationPath !== current.filePath) {
+      await mkdir(dirname(destinationPath), { recursive: true });
+      try {
+        await rename(current.filePath, destinationPath);
+      } catch (error) {
+        await writeMemoryFile(current.filePath, matter(raw).content, matter(raw).data)
+          .catch(() => {});
+        throw error;
+      }
+    }
+    invalidateCache();
+    return {
+      before: current,
+      after: parseMemoryFile(
+        destinationPath,
+        matter.stringify(document.content, document.data),
+        id,
+      ),
+    };
+  });
+  if (!moved) return null;
+
+  upsertEmbedding(vaultPath, id, memoryEmbedText(moved.after), {
+    type: moved.after.type,
+    tier: moved.after.tier,
+    project: moved.after.project,
+    filePath: moved.after.filePath,
+  }).catch(() => {});
+  await logEvent(vaultPath, {
+    ts: now(),
+    memory_id: id,
+    event: 'moved',
+    fields: ['type', 'tier', 'project', 'canonical_project_id'],
+    from_scope: memoryScope(moved.before),
+    to_scope: memoryScope(moved.after),
+  }).catch(() => {});
+  return moved.after;
+}
+
+export interface SupersessionResult {
+  predecessor: Memory;
+  successor: Memory;
+  changed: boolean;
+}
+
+/**
+ * Link a successor and predecessor under stable multi-memory locks. Both files
+ * are validated before either write; a second-write failure restores the first.
+ */
+export async function supersedeMemory(
+  predecessorId: string,
+  successorId: string,
+  opts: { evidenceRefs?: string[]; sessionId?: string } = {},
+): Promise<SupersessionResult | null> {
+  if (predecessorId === successorId) {
+    throw new Error('A memory cannot supersede itself.');
+  }
+  const vaultPath = await getVaultPath();
+  const result = await withMemoryLocks(vaultPath, [predecessorId, successorId], async () => {
+    const predecessor = await findMemoryByIdUncached(vaultPath, predecessorId);
+    const successor = await findMemoryByIdUncached(vaultPath, successorId);
+    if (!predecessor || !successor) return null;
+    if (memoryScope(predecessor) !== memoryScope(successor)) {
+      throw new Error('Supersession cannot cross memory scopes.');
+    }
+    if (successor.status !== 'active') {
+      throw new Error('A supersession successor must be active.');
+    }
+    if (
+      predecessor.status === 'superseded' &&
+      successor.supersedes.includes(predecessorId)
+    ) {
+      return { predecessor, successor, changed: false };
+    }
+    if (predecessor.status !== 'active' && predecessor.status !== 'contested') {
+      throw new Error(`Cannot supersede a ${predecessor.status} memory.`);
+    }
+
+    const predecessorRaw = await readFile(predecessor.filePath, 'utf-8');
+    const successorRaw = await readFile(successor.filePath, 'utf-8');
+    const predecessorDocument = matter(predecessorRaw);
+    const successorDocument = matter(successorRaw);
+    const evidenceRefs = [...new Set(opts.evidenceRefs ?? [])];
+
+    predecessorDocument.data.schema_version = MEMORY_SCHEMA_VERSION;
+    predecessorDocument.data.status = 'superseded';
+    predecessorDocument.data.evidence_refs = [
+      ...new Set([...predecessor.evidence_refs, ...evidenceRefs]),
+    ];
+    successorDocument.data.schema_version = MEMORY_SCHEMA_VERSION;
+    successorDocument.data.supersedes = [
+      ...new Set([...successor.supersedes, predecessorId]),
+    ];
+    successorDocument.data.evidence_refs = [
+      ...new Set([...successor.evidence_refs, ...evidenceRefs]),
+    ];
+
+    await writeMemoryFile(
+      successor.filePath,
+      successorDocument.content,
+      successorDocument.data,
+    );
+    try {
+      await writeMemoryFile(
+        predecessor.filePath,
+        predecessorDocument.content,
+        predecessorDocument.data,
+      );
+    } catch (error) {
+      const original = matter(successorRaw);
+      await writeMemoryFile(successor.filePath, original.content, original.data).catch(() => {});
+      throw error;
+    }
+
+    invalidateCache();
+    return {
+      predecessor: parseMemoryFile(
+        predecessor.filePath,
+        matter.stringify(predecessorDocument.content, predecessorDocument.data),
+        predecessorId,
+      ),
+      successor: parseMemoryFile(
+        successor.filePath,
+        matter.stringify(successorDocument.content, successorDocument.data),
+        successorId,
+      ),
+      changed: true,
+    };
+  });
+  if (!result || !result.changed) return result;
+
+  removeEmbedding(vaultPath, predecessorId).catch(() => {});
+  upsertEmbedding(vaultPath, successorId, memoryEmbedText(result.successor), {
+    type: result.successor.type,
+    tier: result.successor.tier,
+    project: result.successor.project,
+    filePath: result.successor.filePath,
+  }).catch(() => {});
+  await logEvent(vaultPath, {
+    ts: now(),
+    memory_id: predecessorId,
+    event: 'superseded',
+    related_memory_id: successorId,
+    evidence_refs: opts.evidenceRefs ?? [],
+    ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+  }).catch(() => {});
+  return result;
 }
 
 // In-memory cache with TTL to avoid repeated full vault scans
@@ -658,6 +1065,9 @@ export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
           const m = parseMemoryFile(filePath, raw);
           if (!m.tier || m.tier === 'global') m.tier = defaultTier;
           if (!m.project) m.project = defaultProject;
+          if (!m.canonical_project_id) {
+            m.canonical_project_id = normalizeProjectId(m.project);
+          }
           memories.push(m);
         } catch {
           // skip malformed files
@@ -703,14 +1113,23 @@ export async function listMemories(filter?: {
   /** Global memories plus memories belonging to this active project. */
   scopeProject?: string;
   tags?: string[];
+  visibility?: MemoryVisibility;
+  nowMs?: number;
 }): Promise<Memory[]> {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
+  memories = memories.filter((memory) => isMemoryVisible(
+    memory,
+    filter?.visibility ?? 'request',
+    filter?.nowMs,
+  ));
 
   if (filter?.type) memories = memories.filter((m) => m.type === filter.type);
   if (filter?.tier) memories = memories.filter((m) => m.tier === filter.tier);
   if (filter?.project)
-    memories = memories.filter((m) => sameProject(m.project, filter.project!));
+    memories = memories.filter((m) =>
+      sameProject(m.canonical_project_id || m.project, filter.project!),
+    );
   if (filter?.scopeProject !== undefined) {
     memories = memories.filter(
       (memory) =>
@@ -718,7 +1137,7 @@ export async function listMemories(filter?: {
         (
           memory.tier === 'project' &&
           !!filter.scopeProject &&
-          sameProject(memory.project, filter.scopeProject)
+          sameProject(memory.canonical_project_id || memory.project, filter.scopeProject)
         ),
     );
   }
@@ -741,6 +1160,8 @@ export async function searchMemories(
     scopeProject?: string;
     limit?: number;
     explain?: boolean;
+    visibility?: MemoryVisibility;
+    nowMs?: number;
   },
 ): Promise<
   Array<
@@ -759,11 +1180,18 @@ export async function searchMemories(
 > {
   const vaultPath = await getVaultPath();
   let memories = await readAllMemories(vaultPath);
+  memories = memories.filter((memory) => isMemoryVisible(
+    memory,
+    opts?.visibility ?? 'request',
+    opts?.nowMs,
+  ));
 
   if (opts?.type) memories = memories.filter((m) => m.type === opts.type);
   if (opts?.tier) memories = memories.filter((m) => m.tier === opts.tier);
   if (opts?.project)
-    memories = memories.filter((m) => sameProject(m.project, opts.project!));
+    memories = memories.filter((m) =>
+      sameProject(m.canonical_project_id || m.project, opts.project!),
+    );
   if (opts?.scopeProject !== undefined) {
     memories = memories.filter(
       (memory) =>
@@ -771,7 +1199,7 @@ export async function searchMemories(
         (
           memory.tier === 'project' &&
           !!opts.scopeProject &&
-          sameProject(memory.project, opts.scopeProject)
+          sameProject(memory.canonical_project_id || memory.project, opts.scopeProject)
         ),
     );
   }
@@ -850,6 +1278,7 @@ export async function searchMemories(
 
 export interface PruneEligibilityOptions {
   maxAgeDays?: number;
+  /** @deprecated Lifetime access count no longer vetoes stale eligibility. */
   minAccessCount?: number;
   nowMs?: number;
 }
@@ -857,23 +1286,30 @@ export interface PruneEligibilityOptions {
 function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
   oldEnough: boolean;
   lowWeight: boolean;
-  accessEligible: boolean;
   protectedDecision: boolean;
+  protectedContested: boolean;
 } {
   const maxAgeDays = opts.maxAgeDays ?? 90;
-  const minAccessCount = opts.minAccessCount ?? 0;
+  const status = memory.status ?? 'active';
   const lastDateMs = finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created);
   const ageDays = lastDateMs === null
     ? Infinity
     : ((opts.nowMs ?? Date.now()) - lastDateMs) / 86400000;
-  const horizon = Math.floor(
-    maxAgeDays * Math.min(1, Math.max(0.1, memory.confidence)),
-  );
+  const lifecycleMultiplier = status === 'superseded'
+    ? 0.25
+    : status === 'archived'
+      ? 0.5
+      : 1;
+  const evidenceMultiplier = memory.evidence_refs?.length > 0 ? 1.5 : 1;
+  const horizon = Math.floor(maxAgeDays *
+    Math.min(1, Math.max(0.1, memory.confidence)) *
+    lifecycleMultiplier *
+    evidenceMultiplier);
   return {
     oldEnough: ageDays > horizon,
-    lowWeight: memory.weight < 0.4,
-    accessEligible: memory.access_count <= minAccessCount,
+    lowWeight: status === 'active' ? memory.weight < 0.4 : true,
     protectedDecision: memory.type === 'decision',
+    protectedContested: status === 'contested',
   };
 }
 
@@ -882,12 +1318,15 @@ export function isPruneCandidate(
   opts: PruneEligibilityOptions = {},
 ): boolean {
   const signals = pruneSignals(memory, opts);
-  return !signals.protectedDecision && signals.oldEnough && signals.lowWeight && signals.accessEligible;
+  return !signals.protectedDecision &&
+    !signals.protectedContested &&
+    signals.oldEnough &&
+    signals.lowWeight;
 }
 
 export interface PruneMaintenanceStatus {
   candidates: number;
-  oldLowWeightProtectedByAccess: number;
+  candidatesWithPriorAccess: number;
   lastRun?: MaintenanceEvent;
 }
 
@@ -900,11 +1339,10 @@ export async function getPruneMaintenanceStatus(
     readMaintenanceEvents(vaultPath),
   ]);
   const candidates = memories.filter((memory) => isPruneCandidate(memory, opts)).length;
-  const oldLowWeightProtectedByAccess = memories.filter((memory) => {
-    const signals = pruneSignals(memory, opts);
-    return !signals.protectedDecision && signals.oldEnough && signals.lowWeight && !signals.accessEligible;
-  }).length;
-  return { candidates, oldLowWeightProtectedByAccess, lastRun: runs.at(-1) };
+  const candidatesWithPriorAccess = memories.filter(
+    (memory) => memory.access_count > 0 && isPruneCandidate(memory, opts),
+  ).length;
+  return { candidates, candidatesWithPriorAccess, lastRun: runs.at(-1) };
 }
 
 export async function pruneMemories(opts?: {
@@ -990,6 +1428,7 @@ export async function applyFeedback(
   outcome: FeedbackOutcome,
 ): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
+  let lifecycleChanged = false;
   const updated = await withMemoryLock(vaultPath, id, async () => {
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
@@ -1010,11 +1449,21 @@ export async function applyFeedback(
         0.1,
         finiteNumber(parsed.data.weight, 0.5) - 0.1,
       );
+      if (memory.status === 'active') {
+        parsed.data.schema_version = MEMORY_SCHEMA_VERSION;
+        parsed.data.status = 'contested';
+        lifecycleChanged = true;
+      }
     } else if (outcome === 'stale') {
       parsed.data.confidence = Math.max(
         0,
         finiteNumber(parsed.data.confidence, 1) - 0.3,
       );
+      if (memory.status === 'active' || memory.status === 'contested') {
+        parsed.data.schema_version = MEMORY_SCHEMA_VERSION;
+        parsed.data.status = 'archived';
+        lifecycleChanged = true;
+      }
     }
 
     await writeMemoryFile(memory.filePath, parsed.content, parsed.data);
@@ -1031,6 +1480,11 @@ export async function applyFeedback(
     memory_id: id,
     event: 'feedback',
     outcome,
+    fields: [
+      ...(outcome === 'helpful' || outcome === 'wrong' ? ['weight'] : []),
+      ...(outcome === 'wrong' || outcome === 'stale' ? ['confidence'] : []),
+      ...(lifecycleChanged ? ['status'] : []),
+    ],
   }).catch(() => {});
   return updated;
 }

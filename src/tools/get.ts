@@ -1,4 +1,5 @@
 import { getMemory } from '../vault.js';
+import { isMemoryVisible } from '../memory-schema.js';
 
 export const getTool = {
   definition: {
@@ -25,11 +26,17 @@ export const getTool = {
           isError: true,
         };
       }
+      if (!isMemoryVisible(memory, 'request')) {
+        return {
+          content: [{ type: 'text', text: `Memory is not available for model retrieval: ${args.id}` }],
+          isError: true,
+        };
+      }
       return {
         content: [
           {
             type: 'text',
-            text: `## ${memory.id}\nType: ${memory.type}\nTags: ${memory.tags.join(', ') || 'none'}\nCreated: ${memory.created}\nWeight: ${memory.weight}\n\n${memory.content}`,
+            text: `## ${memory.id}\nSchema: v${memory.schema_version}\nType: ${memory.type}\nTier: ${memory.tier}${memory.project ? `/${memory.project}` : ''}\nCanonical project: ${memory.canonical_project_id || 'none'}\nStatus: ${memory.status}\nSensitivity: ${memory.sensitivity}\nInjection: ${memory.injection_policy}\nSummary: ${memory.summary}\nTags: ${memory.tags.join(', ') || 'none'}\nCreated: ${memory.created}\nObserved: ${memory.observed_at || 'unknown'}\nWeight: ${memory.weight}\nConfidence: ${memory.confidence}\nEvidence: ${memory.evidence_refs.join(', ') || 'none'}\nSupersedes: ${memory.supersedes.join(', ') || 'none'}\n\n${memory.content}`,
           },
         ],
       };

@@ -260,7 +260,10 @@ export async function reflect(opts?: {
   updates: number;
   skipped: boolean;
 }> {
-  const memories = await listMemories(opts?.type ? { type: opts.type as any } : undefined);
+  const memories = await listMemories({
+    ...(opts?.type ? { type: opts.type as any } : {}),
+    visibility: 'automatic',
+  });
 
   if (memories.length === 0) {
     console.log('No memories to reflect on.');

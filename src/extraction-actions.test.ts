@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deterministicExtractionEpisodeId,
+  deterministicExtractionMemoryId,
+  validateExtractionPlan,
+} from './extraction-actions.js';
+import type { Memory } from './vault.js';
+
+function memory(id: string, overrides: Partial<Memory> = {}): Memory {
+  return {
+    id,
+    type: 'context',
+    tier: 'project',
+    project: 'nexus',
+    tags: [],
+    created: '2026-01-01T00:00:00Z',
+    last_accessed: '2026-01-01T00:00:00Z',
+    last_decayed: '2026-01-01T00:00:00Z',
+    access_count: 0,
+    confidence: 0.8,
+    weight: 0.5,
+    content: `Content for ${id}`,
+    filePath: `/tmp/${id}.md`,
+    schema_version: 2,
+    canonical_project_id: 'nexus',
+    summary: `Content for ${id}`,
+    status: 'active',
+    supersedes: [],
+    observed_at: '2026-01-01T00:00:00Z',
+    evidence_refs: [],
+    sensitivity: 'normal',
+    injection_policy: 'automatic',
+    ...overrides,
+  };
+}
+
+const context = {
+  candidates: [memory('existing')],
+  project: 'nexus',
+  turnIds: ['turn-1', 'turn-2'],
+  nowIso: '2026-09-08T12:00:00Z',
+};
+
+const draft = {
+  content: 'A new durable fact.',
+  type: 'context',
+  title: 'new-fact',
+  confidence: 0.8,
+  tags: ['nexus'],
+  evidence_refs: ['turn-2'],
+};
+
+describe('lifecycle-aware extraction validation', () => {
+  it('validates create, update, supersede, and ignore before writes', () => {
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'create', memory: draft },
+        {
+          action: 'update',
+          id: 'existing',
+          patch: { content: 'Clearer existing content.', evidence_refs: ['turn-1'] },
+        },
+        { action: 'ignore', reason: 'ephemeral detail' },
+      ],
+      episode: null,
+    }, context);
+    expect(result).toMatchObject({
+      ok: true,
+      collapsed: 0,
+      actions: [
+        { action: 'create', memory: { summary: 'A new durable fact.', observed_at: context.nowIso } },
+        { action: 'update', id: 'existing' },
+        { action: 'ignore' },
+      ],
+    });
+  });
+
+  it('validates a same-type replacement', () => {
+    const result = validateExtractionPlan({
+      actions: [{
+        action: 'supersede',
+        id: 'existing',
+        replacement: { ...draft, content: 'The corrected durable fact.' },
+      }],
+      episode: null,
+    }, context);
+    expect(result).toMatchObject({ ok: true, actions: [{ action: 'supersede', id: 'existing' }] });
+  });
+
+  it('rejects ungrounded evidence and unavailable targets', () => {
+    expect(validateExtractionPlan({
+      actions: [{ action: 'create', memory: { ...draft, evidence_refs: ['other-turn'] } }],
+    }, context)).toMatchObject({ ok: false, error: expect.stringContaining('evidence_refs') });
+    expect(validateExtractionPlan({
+      actions: [{ action: 'update', id: 'missing', patch: { content: 'x', evidence_refs: ['turn-1'] } }],
+    }, context)).toMatchObject({ ok: false, error: expect.stringContaining('unavailable') });
+  });
+
+  it('rejects cross-project and duplicate targets before any action is accepted', () => {
+    const other = memory('other', { project: 'other', canonical_project_id: 'other' });
+    expect(validateExtractionPlan({
+      actions: [{ action: 'update', id: 'other', patch: { content: 'x', evidence_refs: ['turn-1'] } }],
+    }, { ...context, candidates: [...context.candidates, other] })).toMatchObject({ ok: false });
+    expect(validateExtractionPlan({
+      actions: [
+        { action: 'update', id: 'existing', patch: { content: 'first', evidence_refs: ['turn-1'] } },
+        { action: 'update', id: 'existing', patch: { content: 'second', evidence_refs: ['turn-2'] } },
+      ],
+    }, context)).toMatchObject({ ok: false, error: expect.stringContaining('more than once') });
+  });
+
+  it('collapses exact existing and same-batch creates', () => {
+    const duplicateExisting = { ...draft, content: 'Content for existing' };
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'create', memory: duplicateExisting },
+        { action: 'create', memory: draft },
+        { action: 'create', memory: { ...draft, title: 'same-again' } },
+      ],
+    }, context);
+    expect(result).toMatchObject({ ok: true, collapsed: 2 });
+    if (result.ok) expect(result.actions).toHaveLength(1);
+  });
+
+  it('prevents policy relaxation and sensitive automatic injection', () => {
+    const restricted = memory('restricted', {
+      sensitivity: 'restricted',
+      injection_policy: 'never',
+    });
+    expect(validateExtractionPlan({
+      actions: [{
+        action: 'update',
+        id: 'restricted',
+        patch: { sensitivity: 'normal', evidence_refs: ['turn-1'], content: 'Changed.' },
+      }],
+    }, { ...context, candidates: [restricted] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('reduce sensitivity'),
+    });
+    expect(validateExtractionPlan({
+      actions: [{
+        action: 'create',
+        memory: { ...draft, sensitivity: 'confidential', injection_policy: 'automatic' },
+      }],
+    }, context)).toMatchObject({ ok: false, error: expect.stringContaining('cannot be automatically') });
+
+    expect(validateExtractionPlan({
+      actions: [{
+        action: 'supersede',
+        id: 'restricted',
+        replacement: { ...draft, sensitivity: 'normal', injection_policy: 'automatic' },
+      }],
+    }, { ...context, candidates: [restricted] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('reduces sensitivity'),
+    });
+  });
+
+  it('preserves prior evidence, refreshes derived summaries, and rejects unsupported patches', () => {
+    const evidenced = memory('existing', { evidence_refs: ['episode-old'] });
+    const result = validateExtractionPlan({
+      actions: [{
+        action: 'update',
+        id: 'existing',
+        patch: { content: 'New first line.\nMore detail.', evidence_refs: ['turn-1'] },
+      }],
+    }, { ...context, candidates: [evidenced] });
+    expect(result).toMatchObject({
+      ok: true,
+      actions: [{
+        action: 'update',
+        patch: {
+          summary: 'New first line.',
+          evidence_refs: ['episode-old', 'turn-1'],
+        },
+      }],
+    });
+    expect(validateExtractionPlan({
+      actions: [{
+        action: 'update',
+        id: 'existing',
+        patch: { status: 'archived', content: 'Changed.', evidence_refs: ['turn-1'] },
+      }],
+    }, context)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('cannot update status'),
+    });
+  });
+
+  it('accepts the legacy create-only response during rollout', () => {
+    const result = validateExtractionPlan({ memories: [draft], episode: null }, context);
+    expect(result).toMatchObject({
+      ok: true,
+      actions: [{ action: 'create', memory: { evidence_refs: ['turn-2'] } }],
+    });
+  });
+});
+
+describe('deterministic extraction identity', () => {
+  it('is stable for retries and differs across actions and cursors', () => {
+    const first = deterministicExtractionMemoryId('transcript', 'cursor', 0, 'Content');
+    expect(first).toBe(deterministicExtractionMemoryId('transcript', 'cursor', 0, ' Content '));
+    expect(first).not.toBe(deterministicExtractionMemoryId('transcript', 'cursor', 1, 'Content'));
+    expect(first).not.toBe(deterministicExtractionMemoryId('transcript', 'cursor-2', 0, 'Content'));
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(deterministicExtractionEpisodeId('transcript', 'cursor')).toBe(
+      deterministicExtractionEpisodeId('transcript', 'cursor'),
+    );
+  });
+});

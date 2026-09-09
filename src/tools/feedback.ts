@@ -36,7 +36,7 @@ export const feedbackTool = {
         content: [
           {
             type: 'text',
-            text: `Feedback applied: ${args.id} (${args.outcome}) → weight: ${updated.weight.toFixed(3)}, confidence: ${updated.confidence.toFixed(3)}`,
+            text: `Feedback applied: ${args.id} (${args.outcome}) → status: ${updated.status}, weight: ${updated.weight.toFixed(3)}, confidence: ${updated.confidence.toFixed(3)}`,
           },
         ],
       };

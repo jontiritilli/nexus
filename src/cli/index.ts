@@ -18,10 +18,18 @@ import {
   saveConfig,
   getVaultPath,
   touchMemory,
+  moveMemory,
+  supersedeMemory,
   type Memory,
   type MemoryType,
   type Tier,
 } from '../vault.js';
+import {
+  isMemoryInjectionPolicy,
+  isMemorySensitivity,
+  type MemoryInjectionPolicy,
+  type MemorySensitivity,
+} from '../memory-schema.js';
 import {
   embed,
   searchSimilar,
@@ -40,6 +48,7 @@ import {
   deriveProjectFromCwd,
   normalizeProjectId,
   projectFromHookInput,
+  sameProject,
 } from '../project.js';
 
 const BANNER = `
@@ -94,12 +103,18 @@ function printMemory(m: any, verbose = false) {
     console.log(
       `Created: ${m.created} | Last accessed: ${m.last_accessed || '—'} | Access count: ${m.access_count ?? 0}`,
     );
+    console.log(
+      `Schema: v${m.schema_version} | Status: ${m.status} | Sensitivity: ${m.sensitivity} | Injection: ${m.injection_policy}`,
+    );
+    if (m.summary) console.log(`Summary: ${m.summary}`);
+    if (m.supersedes?.length) console.log(`Supersedes: ${m.supersedes.join(', ')}`);
+    if (m.evidence_refs?.length) console.log(`Evidence: ${m.evidence_refs.join(', ')}`);
     console.log(`\n${m.content}`);
   } else {
     const tier =
       m.tier === 'project' && m.project ? `project/${m.project}` : 'global';
     console.log(
-      `  ${m.id.padEnd(40)} [${m.type}/${tier}] ${m.content.split('\n')[0].slice(0, 50)}`,
+      `  ${m.id.padEnd(40)} [${m.type}/${tier}/${m.status}] ${m.summary || m.content.split('\n')[0].slice(0, 50)}`,
     );
   }
 }
@@ -182,7 +197,20 @@ export function runCli() {
     .option('--title <title>', 'Short title for ID generation')
     .option('--weight <weight>', 'Importance 0-1', parseUnitFloat, 0.5)
     .option('--confidence <confidence>', 'Confidence 0-1', parseUnitFloat, 1.0)
+    .option('--summary <summary>', 'Concise retrieval summary')
+    .option('--sensitivity <level>', 'Sensitivity: normal|personal|confidential|restricted')
+    .option('--injection-policy <policy>', 'Injection: automatic|on_request|never')
+    .option('--observed-at <timestamp>', 'When this fact was observed')
+    .option('--valid-from <timestamp>', 'Earliest validity timestamp')
+    .option('--expires-at <timestamp>', 'Expiry or review timestamp')
+    .option('--evidence <refs>', 'Comma-separated evidence references')
     .action(async (content, opts) => {
+      if (opts.sensitivity && !isMemorySensitivity(opts.sensitivity)) {
+        throw new Error('Invalid sensitivity.');
+      }
+      if (opts.injectionPolicy && !isMemoryInjectionPolicy(opts.injectionPolicy)) {
+        throw new Error('Invalid injection policy.');
+      }
       const memory = await saveMemory({
         content,
         type: opts.type as MemoryType,
@@ -194,6 +222,15 @@ export function runCli() {
         title: opts.title,
         weight: opts.weight,
         confidence: opts.confidence,
+        summary: opts.summary,
+        sensitivity: opts.sensitivity as MemorySensitivity | undefined,
+        injection_policy: opts.injectionPolicy as MemoryInjectionPolicy | undefined,
+        observed_at: opts.observedAt,
+        valid_from: opts.validFrom,
+        expires_at: opts.expiresAt,
+        evidence_refs: opts.evidence
+          ? opts.evidence.split(',').map((value: string) => value.trim()).filter(Boolean)
+          : undefined,
       });
       console.log(
         `Saved: ${memory.id} [${memory.tier}${memory.project ? `/${memory.project}` : ''}]`,
@@ -220,6 +257,7 @@ export function runCli() {
         project: opts.project,
         limit,
         explain: opts.why,
+        visibility: 'human',
       });
 
       const seen = new Set<string>(kwResults.map((m) => m.id));
@@ -230,17 +268,20 @@ export function runCli() {
       // Vector pass — same path the hook uses
       try {
         const vaultPath = await getVaultPath();
-        const allMems = await listMemories();
+        const allMems = await listMemories({ visibility: 'human' });
         const queryVec = await embed(query);
-        const hits = await searchSimilar(vaultPath, queryVec, { limit });
+        const hits = await searchSimilar(vaultPath, queryVec, {
+          limit: Math.max(limit * 10, 50),
+        });
         const memMap = new Map(allMems.map((m) => [m.id, m]));
-        const semanticHits = mergeSemanticHits(hits, memMap, seen);
+        const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'human');
         for (const m of semanticHits) {
           // Apply the same type/tier/project filters the keyword pass used
           if (typeFilter && m.type !== typeFilter) continue;
           if (tierFilter && m.tier !== tierFilter) continue;
-          if (opts.project && m.project !== opts.project) continue;
+          if (opts.project && !sameProject(m.project, opts.project)) continue;
           results.push({ ...m, score: 0, _source: 'semantic' });
+          if (results.length >= limit) break;
         }
       } catch {
         // Index not built or unavailable — keyword-only results
@@ -272,6 +313,7 @@ export function runCli() {
     .option('--tier <tier>', 'Filter by tier: global|project')
     .option('--project <project>', 'Filter by project name')
     .option('--tags <tags>', 'Filter by tags (comma-separated)')
+    .option('--all', 'Include inactive memories for auditing')
     .option('-v, --verbose', 'Show full content')
     .action(async (opts) => {
       const memories = await listMemories({
@@ -281,6 +323,7 @@ export function runCli() {
         tags: opts.tags
           ? opts.tags.split(',').map((t: string) => t.trim())
           : undefined,
+        visibility: opts.all ? 'audit' : 'human',
       });
       if (memories.length === 0) {
         console.log('No memories found.');
@@ -316,6 +359,55 @@ export function runCli() {
     });
 
   program
+    .command('move <id>')
+    .description('Move a memory to a different type, tier, or project')
+    .option('--type <type>', 'Memory type')
+    .option('--tier <tier>', 'Tier: global|project')
+    .option('--project <project>', 'Project name')
+    .option('--canonical-project <id>', 'Canonical project ID')
+    .action(async (id, opts) => {
+      const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style', 'decision'];
+      if (opts.type && !validTypes.includes(opts.type as MemoryType)) {
+        throw new Error('Invalid memory type.');
+      }
+      if (opts.tier && !['global', 'project'].includes(opts.tier)) {
+        throw new Error('Invalid memory tier.');
+      }
+      const moved = await moveMemory(id, {
+        type: opts.type as MemoryType | undefined,
+        tier: opts.tier as Tier | undefined,
+        project: opts.project,
+        canonical_project_id: opts.canonicalProject,
+      });
+      if (!moved) {
+        console.error(`Memory not found: ${id}`);
+        process.exit(1);
+      }
+      console.log(`Moved: ${id} → ${moved.type}/${moved.tier}${moved.project ? `/${moved.project}` : ''}`);
+    });
+
+  program
+    .command('supersede <predecessor> <successor>')
+    .description('Mark one memory superseded by an active successor')
+    .option('--evidence <refs>', 'Comma-separated evidence references')
+    .option('--session-id <id>', 'Originating session ID')
+    .action(async (predecessor, successor, opts) => {
+      const result = await supersedeMemory(predecessor, successor, {
+        evidenceRefs: opts.evidence
+          ? opts.evidence.split(',').map((value: string) => value.trim()).filter(Boolean)
+          : undefined,
+        sessionId: opts.sessionId,
+      });
+      if (!result) {
+        console.error('One or both memories were not found.');
+        process.exit(1);
+      }
+      console.log(result.changed
+        ? `Superseded: ${predecessor} → ${successor}`
+        : `Already superseded: ${predecessor} → ${successor}`);
+    });
+
+  program
     .command('delete <id>')
     .description('Remove a memory')
     .action(async (id) => {
@@ -343,7 +435,7 @@ export function runCli() {
     .option('--force', 'Re-embed all memories from scratch')
     .action(async (opts) => {
       const vaultPath = await getVaultPath();
-      const memories = await listMemories();
+      const memories = await listMemories({ visibility: 'audit' });
       if (memories.length === 0) {
         console.log('No memories to index.');
         return;
@@ -418,6 +510,7 @@ export function runCli() {
         const kwResults = await searchMemories(resolvedQuery, {
           limit,
           scopeProject: activeProject,
+          visibility: 'automatic',
         });
         for (const m of kwResults) {
           allMemories.push(m);
@@ -426,7 +519,10 @@ export function runCli() {
 
         if (opts.semantic) {
           const vaultPath = await getVaultPath();
-          const allMems = await listMemories({ scopeProject: activeProject });
+          const allMems = await listMemories({
+            scopeProject: activeProject,
+            visibility: 'automatic',
+          });
 
           const embedStart = Date.now();
           const queryVec = await embed(resolvedQuery);
@@ -441,7 +537,7 @@ export function runCli() {
           searchMs = Date.now() - searchStart;
 
           const memMap = new Map(allMems.map((m) => [m.id, m]));
-          const semanticHits = mergeSemanticHits(hits, memMap, seen);
+          const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'automatic');
           for (const m of semanticHits) allMemories.push(m);
           semanticRan = true;
         }
@@ -449,7 +545,10 @@ export function runCli() {
 
       // Always include top N high-weight memories not surfaced by search
       // listMemories() returns sorted by weight DESC, so first N >= threshold = highest weight
-      const topMems = await listMemories({ scopeProject: activeProject });
+      const topMems = await listMemories({
+        scopeProject: activeProject,
+        visibility: 'automatic',
+      });
       const globalTopMems = topMems.filter((memory) => memory.tier === 'global');
       let hwCount = 0;
       for (const m of globalTopMems) {
@@ -556,16 +655,16 @@ export function runCli() {
           type: opts.type as MemoryType | undefined,
           tier: opts.tier as Tier | undefined,
           project: opts.project,
+          visibility: 'human',
         }),
         embed(query),
       ]);
 
       const limit = parseInt(opts.limit);
       const hits = await searchSimilar(vaultPath, queryVec, {
-        limit,
+        limit: Math.max(limit * 10, 50),
         type: opts.type,
         tier: opts.tier,
-        project: opts.project,
       });
 
       if (hits.length === 0) {
@@ -579,7 +678,8 @@ export function runCli() {
           const m = memMap.get(id);
           return m ? { ...m, score } : null;
         })
-        .filter(Boolean) as Array<any>;
+        .filter(Boolean)
+        .slice(0, limit) as Array<any>;
 
       console.log(`${results.length} similar memories for "${query}":`);
       for (const m of results) {
@@ -677,7 +777,7 @@ export function runCli() {
     .description('Show vault and extraction health')
     .action(async () => {
       const [memories, extraction, pruning] = await Promise.all([
-        listMemories(),
+        listMemories({ visibility: 'audit' }),
         getExtractionHealth(),
         getPruneMaintenanceStatus(),
       ]);
@@ -709,7 +809,7 @@ export function runCli() {
       console.log('');
       console.log('stale-memory maintenance:');
       console.log(`  prune candidates: ${pruning.candidates}`);
-      console.log(`  old/low-weight but protected by lifetime access: ${pruning.oldLowWeightProtectedByAccess}`);
+      console.log(`  candidates with prior lifetime access: ${pruning.candidatesWithPriorAccess}`);
       if (pruning.lastRun) {
         console.log(`  last prune run: ${pruning.lastRun.ts} — ${pruning.lastRun.removed}/${pruning.lastRun.candidates} removed, ${pruning.lastRun.conflicts} conflicts`);
       } else {

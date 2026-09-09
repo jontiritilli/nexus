@@ -20,6 +20,15 @@ function makeMemory(id: string, confidence: number): Memory {
     weight: 0.5,
     content: `Content for ${id}`,
     filePath: `/fake/${id}.md`,
+    schema_version: 1,
+    canonical_project_id: '',
+    summary: `Content for ${id}`,
+    status: 'active',
+    supersedes: [],
+    observed_at: '',
+    evidence_refs: [],
+    sensitivity: 'normal',
+    injection_policy: 'automatic',
   };
 }
 
@@ -102,6 +111,30 @@ describe('mergeSemanticHits - relevance floor', () => {
       new Set(),
     );
     expect(result).toEqual([]);
+  });
+});
+
+describe('mergeSemanticHits - lifecycle policy', () => {
+  it('excludes inactive and non-automatic memories from hook retrieval', () => {
+    const automatic = makeMemory('automatic', 0.9);
+    const onRequest = { ...makeMemory('on-request', 0.9), injection_policy: 'on_request' as const };
+    const archived = { ...makeMemory('archived', 0.9), status: 'archived' as const };
+    const result = mergeSemanticHits(
+      [
+        { id: 'on-request', score: 0.99 },
+        { id: 'archived', score: 0.98 },
+        { id: 'automatic', score: 0.97 },
+      ],
+      new Map([
+        ['automatic', automatic],
+        ['on-request', onRequest],
+        ['archived', archived],
+      ]),
+      new Set(),
+      0.5,
+      'automatic',
+    );
+    expect(result.map((memory) => memory.id)).toEqual(['automatic']);
   });
 });
 

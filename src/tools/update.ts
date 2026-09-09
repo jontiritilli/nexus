@@ -1,4 +1,10 @@
-import { updateMemory } from '../vault.js';
+import { updateMemory, type MemoryUpdatePatch } from '../vault.js';
+import {
+  MEMORY_INJECTION_POLICIES,
+  MEMORY_SENSITIVITIES,
+  isMemoryInjectionPolicy,
+  isMemorySensitivity,
+} from '../memory-schema.js';
 
 export const updateTool = {
   definition: {
@@ -29,6 +35,22 @@ export const updateTool = {
           type: 'number',
           description: 'New confidence 0.0–1.0.',
         },
+        summary: { type: 'string', description: 'New concise summary.' },
+        status: {
+          type: 'string',
+          enum: ['active', 'contested', 'archived'],
+          description: 'Lifecycle status. Use supersede_memory for superseded.',
+        },
+        observed_at: { type: 'string', description: 'When the fact was observed.' },
+        valid_from: { type: 'string', description: 'Earliest validity timestamp; empty clears.' },
+        expires_at: { type: 'string', description: 'Expiry timestamp; empty clears.' },
+        evidence_refs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Replacement evidence reference list.',
+        },
+        sensitivity: { type: 'string', enum: MEMORY_SENSITIVITIES },
+        injection_policy: { type: 'string', enum: MEMORY_INJECTION_POLICIES },
       },
       required: ['id'],
     },
@@ -36,15 +58,42 @@ export const updateTool = {
 
   handler: async (args: any) => {
     try {
-      const patch: { content?: string; tags?: string[]; weight?: number; confidence?: number } = {};
+      const patch: MemoryUpdatePatch = {};
       if (args.content !== undefined) patch.content = typeof args.content === 'string' ? args.content : JSON.stringify(args.content);
       if (args.tags !== undefined) patch.tags = Array.isArray(args.tags) ? args.tags.filter((t: unknown): t is string => typeof t === 'string') : [];
       if (args.weight !== undefined) patch.weight = args.weight;
       if (args.confidence !== undefined) patch.confidence = args.confidence;
+      if (args.summary !== undefined) patch.summary = args.summary;
+      if (args.status !== undefined) {
+        if (!['active', 'contested', 'archived'].includes(args.status)) {
+          return { content: [{ type: 'text', text: 'Invalid status. Use supersede_memory for superseded.' }], isError: true };
+        }
+        patch.status = args.status;
+      }
+      if (args.observed_at !== undefined) patch.observed_at = args.observed_at;
+      if (args.valid_from !== undefined) patch.valid_from = args.valid_from;
+      if (args.expires_at !== undefined) patch.expires_at = args.expires_at;
+      if (args.evidence_refs !== undefined) {
+        patch.evidence_refs = Array.isArray(args.evidence_refs)
+          ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
+          : [];
+      }
+      if (args.sensitivity !== undefined) {
+        if (!isMemorySensitivity(args.sensitivity)) {
+          return { content: [{ type: 'text', text: 'Invalid sensitivity.' }], isError: true };
+        }
+        patch.sensitivity = args.sensitivity;
+      }
+      if (args.injection_policy !== undefined) {
+        if (!isMemoryInjectionPolicy(args.injection_policy)) {
+          return { content: [{ type: 'text', text: 'Invalid injection_policy.' }], isError: true };
+        }
+        patch.injection_policy = args.injection_policy;
+      }
 
       if (Object.keys(patch).length === 0) {
         return {
-          content: [{ type: 'text', text: 'No fields to update. Provide at least one of: content, tags, weight, confidence.' }],
+          content: [{ type: 'text', text: 'No fields to update.' }],
           isError: true,
         };
       }
@@ -62,7 +111,7 @@ export const updateTool = {
         content: [
           {
             type: 'text',
-            text: `Updated memory: ${updated.id}\nChanged: ${changed}\nTags: ${updated.tags.join(', ') || 'none'}\nWeight: ${updated.weight} | Confidence: ${updated.confidence}`,
+            text: `Updated memory: ${updated.id}\nChanged: ${changed}\nStatus: ${updated.status}\nSensitivity: ${updated.sensitivity} | Injection: ${updated.injection_policy}\nTags: ${updated.tags.join(', ') || 'none'}\nWeight: ${updated.weight} | Confidence: ${updated.confidence}`,
           },
         ],
       };

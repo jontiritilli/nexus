@@ -3,13 +3,17 @@ import { dirname } from 'path';
 import {
   saveMemory,
   getVaultPath,
+  getMemory,
   listMemories,
-  type MemoryType,
+  updateMemory,
+  supersedeMemory,
+  type Memory,
+  type MemoryUpdatePatch,
 } from './vault.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
-import { deriveProjectFromCwd } from './project.js';
+import { deriveProjectFromCwd, sameProject } from './project.js';
 import { resolveAuth, redactTokens } from './auth.js';
 import {
   acquireTranscriptLease,
@@ -19,12 +23,21 @@ import {
   getExtractionStateHealth,
   getTranscriptExtractState,
   recordExtractionFailure,
+  recordPendingExtractionPlan,
   recordExtractionSuccess,
   resolveExtractPaths,
   transcriptKey,
   type ExtractPaths,
   type ExtractionFailureKind,
 } from './extract-state.js';
+import {
+  deterministicExtractionEpisodeId,
+  deterministicExtractionMemoryId,
+  validateExtractionPlan,
+  type ExtractedMemoryDraft,
+  type ExtractionAction,
+  type ExtractionModelResult,
+} from './extraction-actions.js';
 
 export const SIMILARITY_THRESHOLD = 0.9;
 const EXTRACT_METRICS_CAP = 1000;
@@ -45,31 +58,18 @@ interface StopEvent {
   cwd?: string;
 }
 
-interface ExtractedMemory {
-  content: string;
-  type: MemoryType;
-  title: string;
-  confidence: number;
-  tags: string[];
-}
-
-interface ExtractedEpisode {
-  title: string;
-  summary: string;
-  tags: string[];
-}
-
-interface ExtractionResult {
-  memories: ExtractedMemory[];
-  episode: ExtractedEpisode | null;
-}
-
 interface TranscriptMessage {
   type: 'user' | 'assistant';
   message: {
     role?: string;
     content: string | Array<{ type: string; text?: string }>;
   };
+  uuid?: string;
+}
+
+export interface TranscriptTurn {
+  role: 'user' | 'assistant';
+  text: string;
   uuid?: string;
 }
 
@@ -111,7 +111,7 @@ export function readTranscriptTurns(
   lines: string[],
   sinceUuid?: string,
 ): {
-  turns: Array<{ role: 'user' | 'assistant'; text: string }>;
+  turns: TranscriptTurn[];
   lastUuid: string | undefined;
   cursorFound: boolean;
 } {
@@ -142,10 +142,14 @@ export function readTranscriptTurns(
         .map((b) => b.text!)
         .join('\n');
     }
-    return { role: r.type as 'user' | 'assistant', text: text.slice(0, 2000) };
+    return {
+      role: r.type as 'user' | 'assistant',
+      text: text.slice(0, 2000),
+      ...(r.uuid ? { uuid: r.uuid } : {}),
+    };
   }).filter((t) => t.text.length > 0);
 
-  const lastUuid = fresh[fresh.length - 1]?.uuid;
+  const lastUuid = turns.at(-1)?.uuid;
   return { turns, lastUuid, cursorFound };
 }
 
@@ -168,22 +172,51 @@ CONFIDENCE SCALE:
 - 0.5: tentative, uncertain whether worth keeping
 
 RULES:
-- Only extract information not already covered by existing memories
-- Prefer updating over creating new when content overlaps
+- Return one explicit action for each durable fact: create, update, supersede, or ignore
+- Prefer update for clearer or additive knowledge with the same meaning
+- Prefer supersede when a newer fact invalidates an existing memory
+- Create only when no compatible candidate exists
+- Use only candidate IDs exactly as supplied; never invent an update or supersede ID
+- Every create, update, and supersede must cite evidence_refs from the bracketed transcript turn UUIDs
+- Never delete memories or change type, tier, or project
+- Never reduce sensitivity or make injection_policy less restrictive
 - Skip ephemeral task details, in-progress work, and debugging steps
 - An episode should only be saved if meaningful work landed (code committed, design finalized, non-obvious insight established)
-- If nothing worth saving was discussed, return empty arrays and null episode
+- If nothing worth saving was discussed, return an ignore action and null episode
 
 Respond ONLY with valid JSON matching this schema exactly:
 {
-  "memories": [
-    {
-      "content": "plain text memory body with Why: and How to apply: lines for preference/pattern types",
+  "actions": [
+    { "action": "create", "memory": {
+      "content": "plain text durable memory",
       "type": "preference|pattern|context|style|decision",
-      "title": "short kebab-friendly display name",
+      "title": "short display name",
       "confidence": 0.5,
-      "tags": ["tag1", "tag2"]
-    }
+      "tags": ["tag1"],
+      "summary": "concise retrieval summary",
+      "observed_at": "ISO-8601 timestamp",
+      "evidence_refs": ["exact-turn-uuid"],
+      "sensitivity": "normal|personal|confidential|restricted",
+      "injection_policy": "automatic|on_request|never"
+    } },
+    { "action": "update", "id": "candidate-id", "patch": {
+      "content": "updated memory body",
+      "summary": "updated summary",
+      "evidence_refs": ["exact-turn-uuid"]
+    } },
+    { "action": "supersede", "id": "candidate-id", "replacement": {
+      "content": "replacement memory body",
+      "type": "same type as candidate",
+      "title": "short display name",
+      "confidence": 0.8,
+      "tags": ["tag1"],
+      "summary": "concise retrieval summary",
+      "observed_at": "ISO-8601 timestamp",
+      "evidence_refs": ["exact-turn-uuid"],
+      "sensitivity": "normal|personal|confidential|restricted",
+      "injection_policy": "automatic|on_request|never"
+    } },
+    { "action": "ignore", "reason": "why no durable change is appropriate" }
   ],
   "episode": {
     "title": "Short episode title",
@@ -195,35 +228,118 @@ Respond ONLY with valid JSON matching this schema exactly:
 If no episode should be saved, set "episode" to null.`;
 
 export function buildExtractionUserMessage(
-  turns: Array<{ role: 'user' | 'assistant'; text: string }>,
-  existingMemories: Array<{ id: string; title?: string; content: string }>,
+  turns: TranscriptTurn[],
+  existingMemories: Memory[],
 ): string {
   const existing = existingMemories
-    .slice(0, 60)
-    .map((m) => `- ${m.id}: ${(m.title || m.content.split('\n')[0]).slice(0, 80)}`)
+    .slice(0, 40)
+    .map((memory) => JSON.stringify({
+      id: memory.id,
+      type: memory.type,
+      tier: memory.tier,
+      project: memory.canonical_project_id,
+      title: memory.title,
+      summary: memory.summary,
+      status: memory.status,
+      observed_at: memory.observed_at,
+      valid_from: memory.valid_from,
+      expires_at: memory.expires_at,
+      confidence: memory.confidence,
+      evidence_refs: memory.evidence_refs,
+      sensitivity: memory.sensitivity,
+      injection_policy: memory.injection_policy,
+      content: memory.content.slice(0, 1200),
+    }))
     .join('\n');
 
   const convo = turns
-    .map((t) => `${t.role.toUpperCase()}: ${t.text}`)
+    .map((turn) => `${turn.role.toUpperCase()} [turn:${turn.uuid ?? 'unavailable'}]: ${turn.text}`)
     .join('\n\n');
 
-  return `EXISTING MEMORIES (do not duplicate these):
+  return `MEMORY CANDIDATES (use only these IDs for update or supersede):
 ${existing || '(none yet)'}
 
 CONVERSATION:
 ${convo}`;
 }
 
-export function parseResult(raw: string): ExtractionResult | null {
-  const parsed = parseLLMJson<ExtractionResult>(raw);
-  // Validate shape
-  if (!parsed || !Array.isArray(parsed.memories)) return null;
+export function parseResult(raw: string): ExtractionModelResult | null {
+  const parsed = parseLLMJson<ExtractionModelResult>(raw);
+  if (!parsed || (!Array.isArray(parsed.actions) && !Array.isArray(parsed.memories))) return null;
   return parsed;
+}
+
+function candidateText(memory: Memory): string {
+  return [memory.title, memory.summary, memory.tags.join(' '), memory.content]
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase();
+}
+
+function queryTokens(turns: TranscriptTurn[]): string[] {
+  return [...new Set(
+    turns
+      .flatMap((turn) => turn.text.toLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? [])
+      .filter((token) => !['about', 'after', 'again', 'from', 'have', 'that', 'this', 'with', 'would'].includes(token)),
+  )].slice(0, 120);
+}
+
+/** Select a bounded union of lexical and semantic candidates for model actions. */
+export async function selectExtractionCandidates(
+  vaultPath: string,
+  turns: TranscriptTurn[],
+  memories: Memory[],
+  deps: { embed: typeof embed; searchSimilar: typeof searchSimilar } = { embed, searchSimilar },
+  limit = 40,
+): Promise<Memory[]> {
+  if (memories.length <= limit) return memories;
+  const tokens = queryTokens(turns);
+  const lexical = memories
+    .map((memory) => {
+      const text = candidateText(memory);
+      const score = tokens.reduce((total, token) => total + (text.includes(token) ? 1 : 0), 0);
+      return { memory, score };
+    })
+    .sort((left, right) =>
+      right.score - left.score ||
+      right.memory.weight - left.memory.weight ||
+      Date.parse(right.memory.last_accessed) - Date.parse(left.memory.last_accessed),
+    )
+    .slice(0, limit)
+    .map(({ memory }) => memory);
+
+  let semantic: Memory[] = [];
+  try {
+    const query = turns.map((turn) => turn.text).join('\n').slice(-8_000);
+    const vector = await deps.embed(query);
+    const hits = await deps.searchSimilar(vaultPath, vector, { limit: limit * 2 });
+    const eligible = new Map(memories.map((memory) => [memory.id, memory]));
+    semantic = hits
+      .map((hit) => eligible.get(hit.id))
+      .filter((memory): memory is Memory => Boolean(memory));
+  } catch {
+    // The vector index is optional. Lexical candidates remain sufficient for a safe plan.
+  }
+
+  const selected: Memory[] = [];
+  const seen = new Set<string>();
+  const add = (memory: Memory | undefined) => {
+    if (!memory || seen.has(memory.id) || selected.length >= limit) return;
+    seen.add(memory.id);
+    selected.push(memory);
+  };
+  for (let index = 0; selected.length < limit; index++) {
+    const before = selected.length;
+    add(semantic[index]);
+    add(lexical[index]);
+    if (selected.length === before && index >= semantic.length && index >= lexical.length) break;
+  }
+  return selected;
 }
 
 export async function isSimilarToExisting(
   vaultPath: string,
-  candidate: Pick<ExtractedMemory, 'content' | 'tags'>,
+  candidate: Pick<ExtractedMemoryDraft, 'content' | 'tags'>,
   threshold: number,
   deps: {
     embed: typeof embed;
@@ -245,11 +361,55 @@ export async function isSimilarToExisting(
 
 export async function findBatchDuplicates(
   vaultPath: string,
-  memories: Array<Pick<ExtractedMemory, 'content' | 'tags'>>,
+  memories: Array<Pick<ExtractedMemoryDraft, 'content' | 'tags'>>,
   threshold: number,
   check = isSimilarToExisting,
 ): Promise<Array<{ id: string; score: number } | null>> {
   return Promise.all(memories.map((memory) => check(vaultPath, memory, threshold)));
+}
+
+function cosineSimilarity(left: number[], right: number[]): number {
+  if (left.length !== right.length || left.length === 0) return -1;
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index++) {
+    dot += left[index] * right[index];
+    leftNorm += left[index] ** 2;
+    rightNorm += right[index] ** 2;
+  }
+  if (leftNorm === 0 || rightNorm === 0) return -1;
+  return dot / Math.sqrt(leftNorm * rightNorm);
+}
+
+/** Keep the first semantic representative when one model response repeats itself. */
+export async function findIntraBatchDuplicates(
+  memories: Array<Pick<ExtractedMemoryDraft, 'content' | 'tags'>>,
+  threshold: number,
+  embedder: typeof embed = embed,
+): Promise<boolean[]> {
+  if (memories.length < 2) return memories.map(() => false);
+  try {
+    const vectors = await Promise.all(
+      memories.map((memory) => embedder(memoryEmbedText(memory))),
+    );
+    const duplicates = memories.map(() => false);
+    for (let index = 0; index < vectors.length; index++) {
+      if (duplicates[index]) continue;
+      for (let candidate = index + 1; candidate < vectors.length; candidate++) {
+        if (
+          !duplicates[candidate] &&
+          cosineSimilarity(vectors[index], vectors[candidate]) >= threshold
+        ) {
+          duplicates[candidate] = true;
+        }
+      }
+    }
+    return duplicates;
+  } catch {
+    // Exact plan validation still provides a deterministic fallback.
+    return memories.map(() => false);
+  }
 }
 
 export interface ExtractOutcome {
@@ -269,10 +429,16 @@ export interface ExtractDependencies {
   callClaude: typeof callClaude;
   lastLLMFailure: typeof lastLLMFailure;
   getVaultPath: typeof getVaultPath;
+  getMemory: typeof getMemory;
   listMemories: typeof listMemories;
   saveMemory: typeof saveMemory;
+  updateMemory: typeof updateMemory;
+  supersedeMemory: typeof supersedeMemory;
   saveEpisode: typeof saveEpisode;
   findBatchDuplicates: typeof findBatchDuplicates;
+  findIntraBatchDuplicates: typeof findIntraBatchDuplicates;
+  embed: typeof embed;
+  searchSimilar: typeof searchSimilar;
   now: () => Date;
   random: () => number;
 }
@@ -281,16 +447,68 @@ const DEFAULT_EXTRACT_DEPENDENCIES: ExtractDependencies = {
   callClaude,
   lastLLMFailure,
   getVaultPath,
+  getMemory,
   listMemories,
   saveMemory,
+  updateMemory,
+  supersedeMemory,
   saveEpisode,
   findBatchDuplicates,
+  findIntraBatchDuplicates,
+  embed,
+  searchSimilar,
   now: () => new Date(),
   random: Math.random,
 };
 
 function errorCode(error: unknown): string {
   return (error as NodeJS.ErrnoException).code ?? 'I/O error';
+}
+
+function sameStringValues(left: string[], right: string[]): boolean {
+  const leftValues = [...new Set(left)].sort();
+  const rightValues = [...new Set(right)].sort();
+  return leftValues.length === rightValues.length &&
+    leftValues.every((value, index) => value === rightValues[index]);
+}
+
+function memoryMatchesPatch(memory: Memory, patch: MemoryUpdatePatch): boolean {
+  return Object.entries(patch).every(([field, expected]) => {
+    const current = memory[field as keyof Memory];
+    if (Array.isArray(expected)) {
+      return Array.isArray(current) && sameStringValues(current, expected);
+    }
+    if (field === 'content' || field === 'summary') {
+      return typeof current === 'string' && current.trim() === String(expected).trim();
+    }
+    if ((field === 'valid_from' || field === 'expires_at') && expected === '') {
+      return current === undefined;
+    }
+    return current === expected;
+  });
+}
+
+function memoryMatchesDraft(
+  memory: Memory,
+  draft: ExtractedMemoryDraft,
+  tier: Memory['tier'],
+  project: string,
+): boolean {
+  return memory.type === draft.type &&
+    memory.tier === tier &&
+    (tier === 'global' || sameProject(memory.canonical_project_id, project)) &&
+    memory.status === 'active' &&
+    memory.content.trim() === draft.content.trim() &&
+    memory.title === draft.title &&
+    memory.confidence === draft.confidence &&
+    sameStringValues(memory.tags, draft.tags) &&
+    memory.summary === draft.summary &&
+    memory.observed_at === draft.observed_at &&
+    memory.valid_from === draft.valid_from &&
+    memory.expires_at === draft.expires_at &&
+    memory.sensitivity === draft.sensitivity &&
+    memory.injection_policy === draft.injection_policy &&
+    draft.evidence_refs.every((ref) => memory.evidence_refs.includes(ref));
 }
 
 async function recordFailureSafely(
@@ -430,127 +648,310 @@ export async function extract(opts: {
     let existing;
     try {
       vaultPath = await deps.getVaultPath();
-      existing = await deps.listMemories();
+      existing = await deps.listMemories({
+        scopeProject: project,
+        visibility: 'automatic',
+      });
     } catch (error) {
       const message = `Vault could not be read (${errorCode(error)}).`;
       await log(message, paths.logPath);
       await recordFailureSafely(key, opts.sessionId, 'vault-io', message, paths, deps);
       return outcome('failed', 'vault-io');
     }
-    const existingSummary = existing.map((memory) => ({
-      id: memory.id,
-      title: memory.title,
-      content: memory.content,
-    }));
-
-    const model = resolveExtractModel();
-    const userMessage = buildExtractionUserMessage(transcript.turns, existingSummary);
-    await log(
-      `Extracting ${transcript.turns.length} new turns (session: ${opts.sessionId ?? 'unknown'}, transcript: ${key}, model: ${model}).`,
-      paths.logPath,
-    );
-
-    const response = await deps.callClaude({
-      model,
-      system: EXTRACTION_SYSTEM_PROMPT,
-      prompt: userMessage,
-      maxTokens: 4096,
-    });
-
-    if (!response) {
-      const failure = deps.lastLLMFailure();
-      const kind = failure?.kind ?? 'api';
-      const message = describeLLMFailure(failure);
-      await log(`Extraction failed — ${message}`, paths.logPath);
-      await recordFailureSafely(key, opts.sessionId, kind, message, paths, deps, failure?.status);
-      return outcome('failed', kind);
+    const turnIds = transcript.turns
+      .map((turn) => turn.uuid)
+      .filter((uuid): uuid is string => Boolean(uuid));
+    if (turnIds.length !== transcript.turns.length) {
+      const message = 'New transcript content has turns without stable UUIDs; refusing ungrounded writes.';
+      await log(message, paths.logPath);
+      await recordFailureSafely(key, opts.sessionId, 'transcript-io', message, paths, deps);
+      return outcome('failed', 'transcript-io');
     }
 
-    const usageRecord = {
-      model,
-      inputTokens: response.usage.inputTokens,
-      outputTokens: response.usage.outputTokens,
-      cacheReadTokens: response.usage.cacheReadTokens,
-      ts: deps.now().toISOString(),
-    };
-    await log(
-      `Usage: input=${usageRecord.inputTokens} output=${usageRecord.outputTokens} cacheRead=${usageRecord.cacheReadTokens}`,
-      paths.logPath,
-    );
-    await logUsage(usageRecord, paths.metricsPath);
+    let pendingPlan;
+    try {
+      pendingPlan = (await getTranscriptExtractState(key, paths)).state?.pending_plan;
+    } catch (error) {
+      const message = `Extraction state could not be refreshed (${errorCode(error)}).`;
+      await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+      return outcome('failed', 'state-io');
+    }
 
-    const result = parseResult(response.text);
-    if (!result) {
-      const message = 'Claude returned malformed extraction JSON.';
+    let candidates: Memory[];
+    let result: ExtractionModelResult;
+    let planCursor = transcript.lastUuid;
+    if (pendingPlan) {
+      planCursor = pendingPlan.cursor;
+      if (!turnIds.includes(planCursor)) {
+        const message = 'Pending extraction cursor is no longer present in the transcript.';
+        await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+        return outcome('failed', 'state-io');
+      }
+      try {
+        const resolved = await Promise.all(
+          pendingPlan.candidate_ids.map((id) => deps.getMemory(id)),
+        );
+        candidates = resolved.filter((memory): memory is Memory => Boolean(memory));
+      } catch (error) {
+        const message = `Pending extraction candidates could not be read (${errorCode(error)}).`;
+        await recordFailureSafely(key, opts.sessionId, 'vault-io', message, paths, deps);
+        return outcome('failed', 'vault-io');
+      }
+      if (!pendingPlan.result || typeof pendingPlan.result !== 'object') {
+        const message = 'Stored extraction plan is invalid; refusing partial-plan replay.';
+        await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+        return outcome('failed', 'state-io');
+      }
+      result = pendingPlan.result as ExtractionModelResult;
+      await log(`Resuming validated extraction plan at cursor ${planCursor}.`, paths.logPath);
+    } else {
+      candidates = await selectExtractionCandidates(
+        vaultPath,
+        transcript.turns,
+        existing,
+        { embed: deps.embed, searchSimilar: deps.searchSimilar },
+      );
+      const model = resolveExtractModel();
+      const userMessage = buildExtractionUserMessage(transcript.turns, candidates);
+      await log(
+        `Extracting ${transcript.turns.length} new turns with ${candidates.length} candidates (session: ${opts.sessionId ?? 'unknown'}, transcript: ${key}, model: ${model}).`,
+        paths.logPath,
+      );
+
+      const response = await deps.callClaude({
+        model,
+        system: EXTRACTION_SYSTEM_PROMPT,
+        prompt: userMessage,
+        maxTokens: 4096,
+      });
+
+      if (!response) {
+        const failure = deps.lastLLMFailure();
+        const kind = failure?.kind ?? 'api';
+        const message = describeLLMFailure(failure);
+        await log(`Extraction failed — ${message}`, paths.logPath);
+        await recordFailureSafely(key, opts.sessionId, kind, message, paths, deps, failure?.status);
+        return outcome('failed', kind);
+      }
+
+      const usageRecord = {
+        model,
+        inputTokens: response.usage.inputTokens,
+        outputTokens: response.usage.outputTokens,
+        cacheReadTokens: response.usage.cacheReadTokens,
+        ts: deps.now().toISOString(),
+      };
+      await log(
+        `Usage: input=${usageRecord.inputTokens} output=${usageRecord.outputTokens} cacheRead=${usageRecord.cacheReadTokens}`,
+        paths.logPath,
+      );
+      await logUsage(usageRecord, paths.metricsPath);
+
+      const parsed = parseResult(response.text);
+      if (!parsed) {
+        const message = 'Claude returned malformed extraction JSON.';
+        await log(message, paths.logPath);
+        await recordFailureSafely(key, opts.sessionId, 'parse', message, paths, deps);
+        return outcome('failed', 'parse');
+      }
+      result = parsed;
+    }
+
+    const planNow = pendingPlan ? new Date(pendingPlan.created_at) : deps.now();
+    const plan = validateExtractionPlan(result, {
+      candidates,
+      project,
+      turnIds,
+      nowIso: planNow.toISOString(),
+    });
+    if (!plan.ok) {
+      const message = `Claude returned an invalid extraction plan: ${plan.error}`;
       await log(message, paths.logPath);
       await recordFailureSafely(key, opts.sessionId, 'parse', message, paths, deps);
       return outcome('failed', 'parse');
     }
 
-    let saved = 0;
-    let skipped = 0;
-    const savedMemoryIds: string[] = [];
-    const memories = (result.memories ?? []).filter((memory) => {
-      if (memory.content && memory.type && memory.title) return true;
-      skipped++;
-      return false;
-    });
+    if (!pendingPlan) {
+      try {
+        await recordPendingExtractionPlan(key, opts.sessionId, {
+          cursor: planCursor,
+          candidate_ids: candidates.map((memory) => memory.id),
+          result,
+        }, paths, planNow);
+      } catch (error) {
+        const message = `Validated extraction plan could not be persisted (${errorCode(error)}).`;
+        await log(message, paths.logPath);
+        await recordFailureSafely(key, opts.sessionId, 'state-io', message, paths, deps);
+        return outcome('failed', 'state-io');
+      }
+    }
 
-    let dedupResults;
+    let saved = 0;
+    let skipped = plan.collapsed;
+    const savedMemoryIds: string[] = [];
+    const createActions = plan.actions.filter(
+      (action): action is Extract<ExtractionAction, { action: 'create' }> => action.action === 'create',
+    );
+    let dedupResults: Array<{ id: string; score: number } | null>;
+    let intraBatchDuplicates: boolean[];
     try {
-      dedupResults = await deps.findBatchDuplicates(vaultPath, memories, SIMILARITY_THRESHOLD);
+      [dedupResults, intraBatchDuplicates] = await Promise.all([
+        deps.findBatchDuplicates(
+          vaultPath,
+          createActions.map((action) => action.memory),
+          SIMILARITY_THRESHOLD,
+        ),
+        deps.findIntraBatchDuplicates(
+          createActions.map((action) => action.memory),
+          SIMILARITY_THRESHOLD,
+          deps.embed,
+        ),
+      ]);
     } catch (error) {
       const message = `Candidate comparison failed (${errorCode(error)}).`;
       await log(message, paths.logPath);
       await recordFailureSafely(key, opts.sessionId, 'vault-io', message, paths, deps);
       return outcome('failed', 'vault-io', saved, skipped);
     }
+    const eligibleDuplicateIds = new Set(existing.map((memory) => memory.id));
+    let createIndex = 0;
 
-    for (const [index, memory] of memories.entries()) {
-      const duplicate = dedupResults[index];
-      if (duplicate) {
-        await log(
-          `Skipped "${memory.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)}).`,
-          paths.logPath,
-        );
+    for (const [actionIndex, action] of plan.actions.entries()) {
+      if (action.action === 'ignore') {
         skipped++;
         continue;
       }
 
       try {
-        const savedMemory = await deps.saveMemory({
-          content: memory.content,
-          type: memory.type,
-          title: memory.title,
-          confidence: Math.min(1, Math.max(0.5, memory.confidence ?? 0.6)),
-          tags: memory.tags ?? [],
-          tier,
-          project,
-          source: 'extract',
-          session_id: opts.sessionId,
-          weight: 0.5,
+        if (action.action === 'create') {
+          const id = deterministicExtractionMemoryId(
+            key,
+            planCursor,
+            actionIndex,
+            action.memory.content,
+          );
+          const duplicate = dedupResults[createIndex];
+          const batchDuplicate = intraBatchDuplicates[createIndex++];
+          if (batchDuplicate) {
+            await log(`Skipped duplicate extraction candidate: "${action.memory.title}".`, paths.logPath);
+            skipped++;
+            continue;
+          }
+          if (duplicate && duplicate.id !== id && eligibleDuplicateIds.has(duplicate.id)) {
+            await log(
+              `Skipped "${action.memory.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)}).`,
+              paths.logPath,
+            );
+            skipped++;
+            continue;
+          }
+
+          const prior = await deps.getMemory(id);
+          if (prior) {
+            if (!memoryMatchesDraft(prior, action.memory, tier, project)) {
+              throw new Error(`Deterministic memory ID collision: ${id}`);
+            }
+            savedMemoryIds.push(id);
+            skipped++;
+            continue;
+          }
+          const created = await deps.saveMemory({
+            ...action.memory,
+            id,
+            tier,
+            project,
+            status: 'active',
+            source: 'extract',
+            session_id: opts.sessionId,
+            weight: 0.5,
+          });
+          savedMemoryIds.push(created.id);
+          await log(`Created memory: "${action.memory.title}" (${action.memory.type}).`, paths.logPath);
+          saved++;
+          continue;
+        }
+
+        if (action.action === 'update') {
+          const current = await deps.getMemory(action.id);
+          if (!current) throw new Error(`Update target disappeared: ${action.id}`);
+          savedMemoryIds.push(action.id);
+          if (memoryMatchesPatch(current, action.patch)) {
+            skipped++;
+            continue;
+          }
+          const updated = await deps.updateMemory(action.id, action.patch, {
+            source: 'extract',
+            sessionId: opts.sessionId,
+            evidenceRefs: action.patch.evidence_refs,
+          });
+          if (!updated) throw new Error(`Update target disappeared: ${action.id}`);
+          await log(`Updated memory: ${action.id}.`, paths.logPath);
+          saved++;
+          continue;
+        }
+
+        const predecessor = await deps.getMemory(action.id);
+        if (!predecessor) throw new Error(`Supersession target disappeared: ${action.id}`);
+        const successorId = deterministicExtractionMemoryId(
+          key,
+          planCursor,
+          actionIndex,
+          action.replacement.content,
+        );
+        let successor = await deps.getMemory(successorId);
+        if (successor) {
+          if (!memoryMatchesDraft(
+            successor,
+            action.replacement,
+            predecessor.tier,
+            predecessor.canonical_project_id,
+          )) {
+            throw new Error(`Deterministic memory ID collision: ${successorId}`);
+          }
+        } else {
+          successor = await deps.saveMemory({
+            ...action.replacement,
+            id: successorId,
+            tier: predecessor.tier,
+            project: predecessor.project,
+            canonical_project_id: predecessor.canonical_project_id,
+            status: 'active',
+            source: 'extract',
+            session_id: opts.sessionId,
+            weight: predecessor.weight,
+          });
+        }
+        const supersession = await deps.supersedeMemory(action.id, successor.id, {
+          evidenceRefs: action.replacement.evidence_refs,
+          sessionId: opts.sessionId,
         });
-        savedMemoryIds.push(savedMemory.id);
-        await log(`Saved memory: "${memory.title}" (${memory.type}).`, paths.logPath);
-        saved++;
+        if (!supersession) throw new Error(`Supersession target disappeared: ${action.id}`);
+        savedMemoryIds.push(successor.id);
+        if (supersession.changed) {
+          await log(`Superseded memory ${action.id} with ${successor.id}.`, paths.logPath);
+          saved++;
+        } else {
+          skipped++;
+        }
       } catch (error) {
-        const message = `Memory write failed (${errorCode(error)}); cursor retained for retry.`;
+        const message = `Memory action failed (${errorCode(error)}); cursor retained for retry.`;
         await log(message, paths.logPath);
         await recordFailureSafely(key, opts.sessionId, 'memory-write', message, paths, deps);
         return outcome('failed', 'memory-write', saved, skipped);
       }
     }
 
-    if (result.episode) {
+    if (plan.episode) {
       try {
         await deps.saveEpisode({
-          title: result.episode.title,
-          summary: result.episode.summary,
+          id: deterministicExtractionEpisodeId(key, planCursor),
+          title: plan.episode.title,
+          summary: plan.episode.summary,
           project: project || undefined,
-          tags: result.episode.tags ?? [],
-          memoryIds: savedMemoryIds,
+          tags: plan.episode.tags,
+          memoryIds: [...new Set(savedMemoryIds)],
         });
-        await log(`Saved episode: "${result.episode.title}".`, paths.logPath);
+        await log(`Saved episode: "${plan.episode.title}".`, paths.logPath);
       } catch (error) {
         const message = `Episode write failed (${errorCode(error)}); cursor retained for retry.`;
         await log(message, paths.logPath);
@@ -563,7 +964,7 @@ export async function extract(opts: {
       await recordExtractionSuccess(
         key,
         opts.sessionId,
-        transcript.lastUuid,
+        planCursor,
         paths,
         deps.now(),
       );
