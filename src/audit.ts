@@ -48,7 +48,6 @@ const SUBDIR_TO_TYPE = new Map(
   Object.entries(TYPE_TO_SUBDIR).map(([type, subdir]) => [subdir, type as MemoryType]),
 );
 const MEMORY_TYPES = Object.keys(TYPE_TO_SUBDIR) as MemoryType[];
-const LONG_MEMORY_CHARACTER_THRESHOLD = 1_600;
 const GENERIC_SINGLETON_TAGS = new Set(['general', 'memory', 'misc', 'note', 'notes', 'other']);
 
 interface ScannedMemory {
@@ -699,7 +698,7 @@ function addTagActions(actions: AuditAction[], records: ScannedMemory[]): void {
   }
 }
 
-function addSummaryAndCoverageActions(actions: AuditAction[], records: ScannedMemory[]): void {
+function addSummaryActions(actions: AuditAction[], records: ScannedMemory[]): void {
   for (const record of records) {
     if (!record.memory.content.trim()) continue;
     const explicitSummary = typeof record.data.summary === 'string' ? record.data.summary.trim() : '';
@@ -717,21 +716,6 @@ function addSummaryAndCoverageActions(actions: AuditAction[], records: ScannedMe
         review_required: false,
         source: 'deterministic',
         mutation: { kind: 'update', id: record.memory.id, patch },
-      }));
-    }
-    if (record.memory.content.length > LONG_MEMORY_CHARACTER_THRESHOLD) {
-      actions.push(makeAction({
-        action_type: 'long-memory',
-        memory_ids: [record.memory.id],
-        before: { [record.memory.id]: record.state },
-        after: { [record.memory.id]: record.state },
-        confidence: 0.9,
-        evidence: [`${record.memory.content.length} characters exceeds ${LONG_MEMORY_CHARACTER_THRESHOLD}`],
-        explanation: 'The current single-vector embedding may truncate or dilute facts near the end of this memory.',
-        risk: 'medium',
-        review_required: true,
-        source: 'deterministic',
-        mutation: { kind: 'manual', instructions: 'Review for an atomic split now, or defer to the P3 chunked-embedding migration.' },
       }));
     }
   }
@@ -994,7 +978,7 @@ export async function analyzeVault(
   addEmptyActions(actions, records, upgradeActionByMemoryId);
   addScopeActions(actions, records, upgradeActionByMemoryId);
   addTagActions(actions, records);
-  addSummaryAndCoverageActions(actions, records);
+  addSummaryActions(actions, records);
   addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
   addHeuristicReviewActions(actions, records);
   addSensitiveActions(actions, records, upgradeActionByMemoryId);

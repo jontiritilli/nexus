@@ -14,9 +14,8 @@ import { homedir } from 'os';
 import { existsSync } from 'fs';
 import matter from 'gray-matter';
 import {
-  upsertEmbedding,
+  upsertMemoryEmbeddings,
   removeEmbedding,
-  memoryEmbedText,
   searchSimilar,
   lookupById,
 } from './embeddings.js';
@@ -441,12 +440,7 @@ export async function saveMemory(params: {
       throw new Error(`Memory already exists: ${id}`);
     }
     await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
-    await upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
-      type: memory.type,
-      tier: memory.tier,
-      project: memory.project,
-      filePath: memory.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, memory).catch(() => {});
     if ((params.provenance ?? 'created') === 'created') {
       await logEvent(vaultPath, {
         ts,
@@ -938,14 +932,15 @@ export async function updateMemory(
     if (
       patch.content !== undefined ||
       patch.tags !== undefined ||
-      patch.derived_from !== undefined
+      patch.derived_from !== undefined ||
+      patch.summary !== undefined ||
+      patch.status !== undefined ||
+      patch.valid_from !== undefined ||
+      patch.expires_at !== undefined ||
+      patch.sensitivity !== undefined ||
+      patch.injection_policy !== undefined
     ) {
-      await upsertEmbedding(vaultPath, id, memoryEmbedText(result), {
-        type: result.type,
-        tier: result.tier,
-        project: result.project,
-        filePath: result.filePath,
-      }).catch(() => {});
+      await upsertMemoryEmbeddings(vaultPath, result).catch(() => {});
     }
     const changedFields = (
       [
@@ -1053,12 +1048,7 @@ export async function moveMemory(
       matter.stringify(document.content, document.data),
       id,
     );
-    await upsertEmbedding(vaultPath, id, memoryEmbedText(after), {
-      type: after.type,
-      tier: after.tier,
-      project: after.project,
-      filePath: after.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, after).catch(() => {});
     await logEvent(vaultPath, {
       ts: now(),
       memory_id: id,
@@ -1162,12 +1152,7 @@ export async function supersedeMemory(
       changed: true,
     };
     await removeEmbedding(vaultPath, predecessorId).catch(() => {});
-    await upsertEmbedding(vaultPath, successorId, memoryEmbedText(result.successor), {
-      type: result.successor.type,
-      tier: result.successor.tier,
-      project: result.successor.project,
-      filePath: result.successor.filePath,
-    }).catch(() => {});
+    await upsertMemoryEmbeddings(vaultPath, result.successor).catch(() => {});
     await logEvent(vaultPath, {
       ts: now(),
       memory_id: predecessorId,
@@ -1661,6 +1646,7 @@ export async function applyFeedback(
         ...(lifecycleChanged ? ['status'] : []),
       ],
     }).catch(() => {});
+    if (lifecycleChanged) await upsertMemoryEmbeddings(vaultPath, result).catch(() => {});
     return result;
   });
   return updated;

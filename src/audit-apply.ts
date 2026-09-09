@@ -12,7 +12,7 @@ import {
   updateMemory,
   type Memory,
 } from './vault.js';
-import { memoryEmbedText, removeEmbedding, rebuildIndex, upsertEmbedding } from './embeddings.js';
+import { removeEmbedding, rebuildIndex, upsertMemoryEmbeddings } from './embeddings.js';
 import {
   verifyHistoricalRetrieval,
   type HistoricalRetrievalVerification,
@@ -490,12 +490,7 @@ async function rebuildAffectedEmbeddings(vaultPath: string, memoryIds: string[])
       await removeEmbedding(vaultPath, id);
       continue;
     }
-    await upsertEmbedding(vaultPath, id, memoryEmbedText(memory), {
-      type: memory.type,
-      tier: memory.tier,
-      project: memory.project,
-      filePath: memory.filePath,
-    });
+    await upsertMemoryEmbeddings(vaultPath, memory);
   }
 }
 

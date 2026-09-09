@@ -35,7 +35,7 @@ import {
   embed,
   searchSimilar,
   rebuildIndex,
-  memoryEmbedText,
+  upsertMemoryEmbeddings,
 } from '../embeddings.js';
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
@@ -291,6 +291,8 @@ export function runCli() {
         const queryVec = await embed(query);
         const hits = await searchSimilar(vaultPath, queryVec, {
           limit: Math.max(limit * 10, 50),
+          project: opts.project,
+          visibility: 'human',
         });
         const memMap = new Map(allMems.map((m) => [m.id, m]));
         const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'human');
@@ -467,14 +469,7 @@ export function runCli() {
         for (let i = 0; i < memories.length; i++) {
           const m = memories[i];
           process.stdout.write(`\r  ${i + 1}/${memories.length} — ${m.id}`);
-          await import('../embeddings.js').then(({ upsertEmbedding }) =>
-            upsertEmbedding(vaultPath, m.id, memoryEmbedText(m), {
-              type: m.type,
-              tier: m.tier,
-              project: m.project,
-              filePath: m.filePath,
-            }),
-          );
+          await upsertMemoryEmbeddings(vaultPath, m);
         }
         process.stdout.write('\n');
       }
@@ -552,6 +547,8 @@ export function runCli() {
           // avoids leaking another project's vectors into injected context.
           const hits = await searchSimilar(vaultPath, queryVec, {
             limit: Math.max(limit * 10, 50),
+            scopeProject: activeProject,
+            visibility: 'automatic',
           });
           searchMs = Date.now() - searchStart;
 
@@ -684,6 +681,8 @@ export function runCli() {
         limit: Math.max(limit * 10, 50),
         type: opts.type,
         tier: opts.tier,
+        project: opts.project,
+        visibility: 'human',
       });
 
       if (hits.length === 0) {

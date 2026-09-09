@@ -205,13 +205,13 @@ describe('analyzeVault', () => {
       'stale-memory',
       'prose-supersession',
       'compound-memory',
-      'long-memory',
       'sensitive-content',
     ]) {
       expect(types.has(expected as any), `missing ${expected}`).toBe(true);
     }
     const sensitive = result.plan.actions.find((action) => action.action_type === 'sensitive-content');
     expect(sensitive?.after.signals).toMatchObject({ sensitivity: 'restricted', injection_policy: 'never' });
+    expect(types.has('long-memory')).toBe(false);
   });
 
   it('forces all externally supplied LLM suggestions into manual human review', async () => {

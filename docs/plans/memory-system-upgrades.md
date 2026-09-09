@@ -1,10 +1,10 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0 and P1 merged, P2 implemented and validated locally
+Status: active; P0–P2 merged, P3 retrieval quality in progress
 Owner: Nexus maintainers
 Started: 2026-09-08
-Branch: `codex/nexus-memory-p2-migration`
-Base: `main` at `3dbad0d` (P1 PR #20 merged)
+Branch: `codex/nexus-memory-p3-retrieval`
+Base: `main` at `c16f0fa` (P2 PR #21 merged)
 
 This is the living plan for improving how Nexus captures, represents, repairs,
 retrieves, and explains durable memories. Update this document as decisions are
@@ -47,7 +47,8 @@ rebuilding here affects subsequent local hook and MCP processes.
 - Existing records can still need schema materialization, deduplication,
   atomization, scope repair, or structured supersession through a controlled
   reviewed backfill.
-- Long memory bodies exceed the embedding model's useful input window.
+- Older indexes still use one vector per memory until rebuilt; current builds
+  preserve long-body coverage with deterministic chunks.
 - MCP list/get responses omit metadata needed for auditing and bulk review.
 - Runtime CLI and MCP versions are hardcoded as `1.0.0`; builds are currently
   distinguishable only by Git branch and commit.
@@ -74,8 +75,8 @@ implementation units within those phases.
 |---|---|---|---|
 | P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | complete; merged in PRs #18 and #19 |
 | P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | complete; merged in PR #20 |
-| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | implemented and validated locally |
-| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | not started |
+| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | complete; merged in PR #21 |
+| P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | part 1 complete locally |
 
 ### P0: integrity and operational safety
 
@@ -157,10 +158,10 @@ P3 makes the upgraded corpus explainable and deployable:
 | Milestone | Program phase | Scope | Status |
 |---|---|---|---|
 | 0 | P0-B | Extraction reliability gate | complete; merged in PR #19 |
-| 1 | P1 | Versioned memory schema and compatibility | implemented and validated locally |
-| 2 | P1 | Lifecycle-aware extraction and mutation | implemented and validated locally |
-| 3 | P2 | Proposal-first retroactive audit and migration | implemented and validated locally |
-| 4 | P3 | Retrieval, MCP, and observability improvements | not started |
+| 1 | P1 | Versioned memory schema and compatibility | complete; merged in PR #20 |
+| 2 | P1 | Lifecycle-aware extraction and mutation | complete; merged in PR #20 |
+| 3 | P2 | Proposal-first retroactive audit and migration | complete; merged in PR #21 |
+| 4 | P3 | Retrieval, MCP, and observability improvements | retrieval representation complete locally; MCP/observability next |
 | 5 | P3 | Release, migration rehearsal, and rollout | not started |
 
 Milestone 0 was classified as P0 during the audit. It is intentionally the
@@ -388,7 +389,7 @@ time, tool/build version, and a deterministic plan hash.
 
 ### Implementation status (2026-09-09)
 
-P2 is implemented locally on `codex/nexus-memory-p2-migration`, based directly
+P2 was merged in PR #21 from `codex/nexus-memory-p2-migration`, based directly
 on merged P1 commit `3dbad0d`.
 
 - `nexus audit analyze` produces a read-only, schema-versioned JSON plan with a
@@ -399,7 +400,9 @@ on merged P1 commit `3dbad0d`.
 - Deterministic checks cover duplicate IDs/content, empty and malformed files,
   legacy schema upgrades, path/type/tier/project mismatches, tag cleanup,
   prose-only supersession, historical-access staleness, compound memories,
-  missing summaries, long-memory embedding risk, and credential-like content.
+  missing summaries, and credential-like content. Long-memory embedding risk
+  was intentionally retired in P3 part 1 once deterministic chunk coverage was
+  implemented.
   Optional local embeddings add semantic near-duplicates. Optional Claude
   assistance is constrained to manual, human-review-only suggestions and
   rejects invented memory IDs. A local privacy preflight excludes detected
@@ -445,13 +448,29 @@ links for future review without rewriting episodes.
 
 ### Retrieval representation
 
-- Embed the concise summary plus structured identity fields.
-- For long memories, add deterministic chunks or a multi-vector strategy so
-  tail content remains discoverable.
-- Keep chunk vectors rebuildable and mapped to one canonical memory ID.
-- Retrieve active memories only and enforce injection policy before ranking.
-- Prefer active-project memories without allowing unrelated project leakage.
+- [x] Embed the concise summary plus structured identity fields on every chunk.
+- [x] Split long bodies deterministically with bounded overlap so tail content
+  remains discoverable.
+- [x] Keep chunk vectors rebuildable and mapped to one canonical memory ID;
+  collapse chunk hits before applying the requested result limit.
+- [x] Retrieve active, temporally eligible memories and enforce injection policy
+  before ranking when the current index schema is present.
+- [x] Restrict automatic semantic retrieval and extraction deduplication to
+  global plus the active project, without unrelated-project leakage.
+- [x] Preserve compatibility with an older single-vector index and provide
+  `nexus index --force` as the full schema-upgrade path.
+- [x] Keep the visualizer canonical by averaging chunk vectors into one
+  normalized representative per memory.
 - Evaluate keyword, semantic, and high-weight contributions separately.
+
+Part 1 implementation evidence (2026-09-09): 225 automated tests pass across
+20 files, including long-tail retrieval, canonical result collapsing, legacy
+index compatibility, lifecycle/temporal/policy/project prefilters, and chunked
+visualization. Both TypeScript checks and the production build pass. A copied
+159-memory vault rebuilt successfully with the current schema; a synthetic fact
+placed only at the tail of a long project memory ranked first for its semantic
+query, while a stronger exact-match control in an unrelated project was
+excluded.
 
 ### MCP and CLI
 
@@ -604,3 +623,5 @@ The memory-system upgrade is complete when:
 | 2026-09-08 | Organize the program as P0 through P3 | Separate integrity, prospective quality, retroactive repair, and production readiness |
 | 2026-09-08 | Use proposal-first retroactive migration | Existing memories must not be rewritten opaquely |
 | 2026-09-08 | Recommend the `1.1.0` release line | P1 expands schema and runtime behavior |
+| 2026-09-09 | Use deterministic overlapping chunks for P3 retrieval | Preserve tail recall while keeping Markdown canonical and public results memory-shaped |
+| 2026-09-09 | Store routing metadata in the rebuildable vector cache | Filter lifecycle, time, policy, and project before semantic ranking without changing the source of truth |

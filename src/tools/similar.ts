@@ -1,5 +1,4 @@
-import { getVaultPath, parseMemoryFile, touchMemory } from '../vault.js';
-import { readFile } from 'fs/promises';
+import { getMemory, getVaultPath, touchMemory } from '../vault.js';
 import { embed, searchSimilar } from '../embeddings.js';
 import { isMemoryVisible } from '../memory-schema.js';
 import { sameProject } from '../project.js';
@@ -52,6 +51,8 @@ export const similarTool = {
         limit: Math.max(limit * 10, 50),
         type: args.type,
         tier: args.tier,
+        project: args.project,
+        visibility: 'request',
       });
 
       if (hits.length === 0) {
@@ -65,13 +66,13 @@ export const similarTool = {
         };
       }
 
-      // Hydrate each hit directly from its filePath — no full vault scan
+      // Hydrate by canonical ID. getMemory confines any cached file path to
+      // the active vault and falls back to Markdown when the index is stale.
       const scored: any[] = [];
       for (const hit of hits) {
-        if (!hit.filePath) continue;
         try {
-          const raw = await readFile(hit.filePath, 'utf-8');
-          const m = parseMemoryFile(hit.filePath, raw, hit.id);
+          const m = await getMemory(hit.id);
+          if (!m) continue;
           if (
             m.confidence >= 0.5 &&
             isMemoryVisible(m, 'request') &&

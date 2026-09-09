@@ -103,13 +103,40 @@ function memoryTitle(m: Memory): string {
   return (m.title ?? m.content.split('\n')[0].replace(/^#+\s*/, '').trim()).slice(0, 80) || m.id;
 }
 
+/** Collapse chunk vectors into one normalized representative per memory. */
+export function canonicalVectorMap(
+  rows: Array<{ id: string; vector: Float32Array | number[] }>,
+): Map<string, number[]> {
+  const accumulators = new Map<string, { sum: number[]; count: number }>();
+  for (const row of rows) {
+    const vector = Array.from(row.vector);
+    if (vector.length === 0) continue;
+    const current = accumulators.get(row.id);
+    if (!current) {
+      accumulators.set(row.id, { sum: vector, count: 1 });
+      continue;
+    }
+    if (current.sum.length !== vector.length) continue;
+    for (let index = 0; index < vector.length; index++) current.sum[index] += vector[index];
+    current.count++;
+  }
+
+  const result = new Map<string, number[]>();
+  for (const [id, { sum, count }] of accumulators) {
+    const average = sum.map((value) => value / count);
+    const norm = Math.sqrt(average.reduce((total, value) => total + value ** 2, 0));
+    result.set(id, norm > 0 ? average.map((value) => value / norm) : average);
+  }
+  return result;
+}
+
 export async function computeVizData(
   memories: Memory[],
   vaultPath: string,
   threshold = 0.72,
 ): Promise<VizData> {
   // Pull all vectors from LanceDB in one scan
-  const vectorMap = new Map<string, number[]>();
+  let vectorMap = new Map<string, number[]>();
   try {
     const { join } = await import('path');
     const lancedb = await import('@lancedb/lancedb');
@@ -118,9 +145,7 @@ export async function computeVizData(
     if (names.includes('memories')) {
       const tbl = await db.openTable('memories');
       const rows = await tbl.query().toArray();
-      for (const row of rows) {
-        vectorMap.set(row.id as string, Array.from(row.vector as Float32Array));
-      }
+      vectorMap = canonicalVectorMap(rows as Array<{ id: string; vector: Float32Array }>);
     }
   } catch {
     // LanceDB unavailable — PCA and similarity graph will be skipped

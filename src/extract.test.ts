@@ -183,6 +183,23 @@ describe('extract deduplication', () => {
     expect(result).toEqual({ id: 'duplicate', score: 0.92 });
   });
 
+  it('passes active-project scope into semantic duplicate checks', async () => {
+    const { isSimilarToExisting } = await import('./extract.js');
+    const searchMock = vi.fn(async () => []);
+
+    await isSimilarToExisting('/vault', candidate, 0.9, {
+      embed: vi.fn(async () => [1, 0]),
+      searchSimilar: searchMock,
+      log: vi.fn(async () => {}),
+    }, { scopeProject: 'Nexus', visibility: 'automatic' });
+
+    expect(searchMock).toHaveBeenCalledWith('/vault', [1, 0], {
+      limit: 1,
+      scopeProject: 'Nexus',
+      visibility: 'automatic',
+    });
+  });
+
   it('allows candidates below the threshold', async () => {
     const { isSimilarToExisting } = await import('./extract.js');
     const result = await isSimilarToExisting('/vault', candidate, 0.9, {

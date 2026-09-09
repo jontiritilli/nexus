@@ -216,6 +216,11 @@ nexus index                           # build/refresh vector index
 nexus index --force                   # full rebuild from scratch
 ```
 
+The index is a disposable cache. Current builds create one or more deterministic
+chunk vectors per memory so facts near the end of a long body remain searchable.
+Run `nexus index --force` after upgrading to rebuild an older single-vector
+index with lifecycle, temporal, injection-policy, and canonical-project metadata.
+
 ---
 
 ## Provenance
