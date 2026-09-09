@@ -1,10 +1,10 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0 complete, P1 implemented and validated locally
+Status: active; P0 and P1 merged, P2 implemented and validated locally
 Owner: Nexus maintainers
 Started: 2026-09-08
-Branch: `codex/nexus-memory-p1-schema`
-Base: `main` at `ca23cee` (P0-B PR #19 merged)
+Branch: `codex/nexus-memory-p2-migration`
+Base: `main` at `3dbad0d` (P1 PR #20 merged)
 
 This is the living plan for improving how Nexus captures, represents, repairs,
 retrieves, and explains durable memories. Update this document as decisions are
@@ -22,7 +22,8 @@ Make Nexus memory trustworthy over time:
 
 ## Current baseline
 
-P0 memory integrity merged in PRs #18 and #19. It established:
+P0 memory integrity merged in PRs #18 and #19. P1 prospective quality merged
+in PR #20. Together they established:
 
 - side-effect-free inspection and search;
 - access tracking only for memories actually injected into context;
@@ -32,22 +33,20 @@ P0 memory integrity merged in PRs #18 and #19. It established:
 - active-project isolation for context and SessionStart episodes;
 - deterministic episode sorting before limits;
 - test isolation from live hooks, metrics, and vault state.
+- backward-compatible schema-v2 lifecycle, temporal, evidence, sensitivity,
+  and injection-policy metadata;
+- dedicated memory move and two-sided supersession operations;
+- lifecycle-aware retrieval, feedback, reflection, extraction, and staleness;
+- evidence-grounded, idempotent create/update/supersede/ignore extraction.
 
-The merged implementation passed 144 tests and a compiled disposable-vault
-smoke test. `~/.local/bin/nexus` currently points to this repository's `dist`
-directory, so rebuilding here affects subsequent local hook and MCP processes.
+`~/.local/bin/nexus` currently points to this repository's `dist` directory, so
+rebuilding here affects subsequent local hook and MCP processes.
 
 ### Known baseline gaps
 
-- P1 passes automated and compiled MCP smoke tests. The locally installed
-  `dist` was rebuilt from the P1 branch on 2026-09-08.
-- The current schema cannot explicitly represent lifecycle, evidence, temporal
-  validity, sensitivity, or injection policy.
-- Existing duplicates, empty memories, compound memories, type errors, project
-  aliases, and prose-only supersession require a controlled backfill.
-- Pruning is manual and has never produced a recorded prune event. Its current
-  `access_count == 0` rule permanently protects any memory injected even once,
-  so decay can work while stale memories remain forever.
+- Existing records can still need schema materialization, deduplication,
+  atomization, scope repair, or structured supersession through a controlled
+  reviewed backfill.
 - Long memory bodies exceed the embedding model's useful input window.
 - MCP list/get responses omit metadata needed for auditing and bulk review.
 - Runtime CLI and MCP versions are hardcoded as `1.0.0`; builds are currently
@@ -74,8 +73,8 @@ implementation units within those phases.
 | Phase | Outcome | Included work | Status |
 |---|---|---|---|
 | P0 | Integrity and operational safety | Safe mutations, scope isolation, test isolation, episode correctness, extraction reliability | complete; merged in PRs #18 and #19 |
-| P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | implemented and validated locally; awaiting review |
-| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | not started |
+| P1 | Prospective memory quality | Schema v2, lifecycle state, sensitivity policy, create/update/supersede extraction | complete; merged in PR #20 |
+| P2 | Retroactive corpus improvement | Auditing, normalization, deduplication, atomization, supersession, reviewed migration | implemented and validated locally |
 | P3 | Retrieval quality and production readiness | Long-memory retrieval, MCP/metrics improvements, versioning, rehearsal, rollout | not started |
 
 ### P0: integrity and operational safety
@@ -160,7 +159,7 @@ P3 makes the upgraded corpus explainable and deployable:
 | 0 | P0-B | Extraction reliability gate | complete; merged in PR #19 |
 | 1 | P1 | Versioned memory schema and compatibility | implemented and validated locally |
 | 2 | P1 | Lifecycle-aware extraction and mutation | implemented and validated locally |
-| 3 | P2 | Proposal-first retroactive audit and migration | not started |
+| 3 | P2 | Proposal-first retroactive audit and migration | implemented and validated locally |
 | 4 | P3 | Retrieval, MCP, and observability improvements | not started |
 | 5 | P3 | Release, migration rehearsal, and rollout | not started |
 
@@ -386,6 +385,61 @@ time, tool/build version, and a deterministic plan hash.
 - LLM-assisted proposals remain review-only.
 - An induced mid-apply failure can resume or roll back without data loss.
 - A second application is idempotent.
+
+### Implementation status (2026-09-09)
+
+P2 is implemented locally on `codex/nexus-memory-p2-migration`, based directly
+on merged P1 commit `3dbad0d`.
+
+- `nexus audit analyze` produces a read-only, schema-versioned JSON plan with a
+  vault fingerprint, build metadata, stable action IDs, before/after state,
+  confidence, evidence, dependencies, risk, review requirements, and a
+  tamper-detecting plan hash. Memory bodies are represented by hashes and
+  lengths instead of being copied into the artifact.
+- Deterministic checks cover duplicate IDs/content, empty and malformed files,
+  legacy schema upgrades, path/type/tier/project mismatches, tag cleanup,
+  prose-only supersession, historical-access staleness, compound memories,
+  missing summaries, long-memory embedding risk, and credential-like content.
+  Optional local embeddings add semantic near-duplicates. Optional Claude
+  assistance is constrained to manual, human-review-only suggestions and
+  rejects invented memory IDs. A local privacy preflight excludes detected
+  secrets as well as non-automatic or non-normal memories before any content is
+  sent to Claude.
+- `nexus audit review` records per-action approvals and rejections;
+  `--approve-safe` selects only deterministic low-risk actions that do not
+  require human review. Manual, semantic, destructive, and LLM suggestions
+  cannot bypass review.
+- `nexus audit apply` requires an unchanged vault fingerprint and approved
+  mechanical actions. It writes a checksum-verified snapshot of memory and
+  provenance files, journals each dependency-ordered checkpoint, resumes an
+  interrupted run, rebuilds affected embeddings, measures recall of memories
+  linked from historical episodes, emits a hashed apply report, and turns a
+  repeated completed apply into a no-op. `nexus audit verify` exposes the same
+  read-only episode-linked recall check independently.
+- Apply and rollback hold a migration lock and drain active per-memory locks;
+  canonical writes now keep their derived index and provenance work inside the
+  same lock, so other Nexus processes cannot straddle the snapshot window.
+  Rollback validates the report, current memory/provenance guard, snapshot
+  location, and every snapshot checksum before restoring anything.
+- Legacy memories now derive missing type, tier, and project metadata from
+  their canonical directory and safely normalize string-form tags. Indexed
+  file paths are confined to the active vault, preventing a copied LanceDB
+  index from following stale absolute paths back into the source vault.
+- Actions affecting the same legacy record depend on its schema upgrade, so a
+  later repair cannot accidentally undo an archival, sensitivity restriction,
+  move, or supersession.
+
+The automated suite now passes 216 tests plus both TypeScript checks and the
+production build. A copied 158-memory live vault produced a 219-action semantic
+plan (including four near-duplicate findings) without source changes. A dry-run
+validated all 158 low-risk schema upgrades with the copy fingerprint unchanged.
+An intentional real apply first exposed the stale absolute-index-path issue;
+after the fail-closed fix, that same journal resumed, applied one upgrade,
+proved reapplication was a no-op, and rolled back to the exact original vault
+fingerprint. The compiled historical verification evaluated 50 of the latest
+100 episodes that had eligible links: episode hit rate at 10 was 94.0% and
+linked-memory recall at 10 was 94.8%. It also surfaced 35 broken historical
+links for future review without rewriting episodes.
 
 ## Milestone 4 [P3]: retrieval, MCP, and observability
 

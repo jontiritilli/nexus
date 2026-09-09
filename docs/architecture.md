@@ -15,6 +15,7 @@ flowchart LR
         MCP[MCP Server\nmid-conversation tools]
         VAULT[Vault\ntier resolution + aging]
         EMB[Embeddings\nall-MiniLM-L6-v2]
+        AUDIT[Audit migration\nplan + review + rollback]
     end
 
     subgraph Storage
@@ -30,6 +31,8 @@ flowchart LR
     HS --> CLI
     Claude -->|tool call| MCP
     CLI --> VAULT
+    CLI --> AUDIT
+    AUDIT --> VAULT
     MCP --> VAULT
     VAULT --> MD
     VAULT --> EMB
@@ -67,7 +70,9 @@ flowchart LR
 │       └── decisions/
 ├── episodes/
 │   └── YYYY-MM/
-└── _lancedb/            # LanceDB vector index (binary, rebuildable cache)
+├── _lancedb/            # LanceDB vector index (binary, rebuildable cache)
+├── _provenance/         # append-only semantic event logs
+└── _migrations/         # P2 snapshots, journals, and apply reports
 ```
 
 Underscore-prefixed entries (`_lancedb/`, and any future internal store) are skipped by the vault scan: `walkMarkdownFiles` and `listMarkdownFiles` ignore names starting with `_`, so they are never parsed as memories.
@@ -89,6 +94,15 @@ last_decayed: 2026-06-26T14:30:00.000Z
 access_count: 3
 confidence: 1.0
 weight: 0.8
+schema_version: 2
+canonical_project_id: ""
+summary: Prefers concise responses.
+status: active
+supersedes: []
+observed_at: 2026-06-25T00:00:00.000Z
+evidence_refs: [turn-42]
+sensitivity: normal
+injection_policy: automatic
 ---
 
 Prefers concise responses with no trailing summaries.
@@ -120,7 +134,7 @@ The default UserPromptSubmit timeout is 30s with a 10,000 character output cap (
 
 Embeddings are generated locally using `all-MiniLM-L6-v2` via `@xenova/transformers` (ONNX runtime, no Python). Model cached at `~/.nexus/models/` after first use (~23 MB download).
 
-LanceDB stores one record per memory: `{ id, vector, type, tier, project, filePath }`. Content and frontmatter stay in Markdown. The `filePath` enables O(1) lookups from ID without scanning the vault.
+LanceDB stores one record per memory: `{ id, vector, type, tier, project, filePath }`. Content and frontmatter stay in Markdown. The `filePath` enables O(1) lookups from ID without scanning the vault. Indexed paths are accepted only when they resolve to a canonical memory location inside the active vault; stale absolute paths copied from another vault are ignored and disk scanning takes over.
 
 `_distance` from LanceDB is squared L2. For unit vectors (which `all-MiniLM-L6-v2` produces): `cosine_similarity = 1 - (_distance / 2)`.
 
@@ -136,6 +150,27 @@ The portable, durable layer is all plain text:
 | LanceDB | Binary vector store | Rebuildable cache, safe to discard |
 
 To move or back up the system, copy the text and let `nexus index --force` regenerate the vectors on the far side. `nexus export` / `nexus import` wrap this. Nothing about a memory's meaning is ever trapped inside LanceDB.
+
+## Audit migration pipeline
+
+P2 uses four explicit phases: analyze, review, apply, and rollback. Analysis
+fingerprints canonical Markdown before and after scanning and refuses to emit a
+plan if anything changed. Plan and independently verified action hashes make
+review artifacts tamper-evident; body content is represented by a hash and
+length. Schema-upgrade dependencies are explicit whenever another action
+touches the same legacy record.
+
+Apply verifies the current fingerprint and approved action set, takes a
+checksum-protected snapshot, then journals each dependency-ordered mutation.
+The migration lock drains active per-memory locks and blocks new writers until
+apply finishes. A failed journal resumes with the same plan and action set.
+Successful apply awaits affected embedding rebuilds and records a rollback
+guard over both memory and provenance state. It also measures whether active,
+in-scope memories explicitly linked from recent historical episodes remain
+discoverable from those episodes' title and summary; misses are reported, not
+silently rewritten. Rollback verifies the report, guard, snapshot path, and
+every stored checksum before atomically restoring files. Any post-apply change
+causes rollback to fail closed.
 
 ## Visualizer
 

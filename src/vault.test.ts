@@ -56,6 +56,19 @@ describe('memory type validation', () => {
   });
 });
 
+describe('indexed memory path isolation', () => {
+  it('rejects copied-index paths that escape the active vault', async () => {
+    const { resolveIndexedMemoryPath } = await import('./vault.js');
+    const activeVault = join(tmpdir(), 'copied-vault');
+    const sourcePath = join(tmpdir(), 'source-vault', 'global', 'context', 'memory.md');
+    expect(resolveIndexedMemoryPath(activeVault, sourcePath)).toBeNull();
+    expect(resolveIndexedMemoryPath(activeVault, 'global/context/memory.md')).toBe(
+      join(activeVault, 'global', 'context', 'memory.md'),
+    );
+    expect(resolveIndexedMemoryPath(activeVault, 'episodes/2026-09/not-a-memory.md')).toBeNull();
+  });
+});
+
 describe('numeric frontmatter parsing', () => {
   it.each([
     ['weight: .nan', 0.5],
@@ -73,6 +86,22 @@ describe('numeric frontmatter parsing', () => {
     const memory = parseMemoryFile('/tmp/test.md', raw);
     expect(memory.confidence).toBe(1);
     expect(memory.access_count).toBe(0);
+  });
+});
+
+describe('legacy path-derived metadata', () => {
+  it('derives missing type, tier, and project from canonical directories and normalizes string tags', async () => {
+    const { parseMemoryFile } = await import('./vault.js');
+    const path = join(tmpdir(), 'vault', 'projects', 'nexus', 'context', 'legacy.md');
+    const raw = '---\nid: legacy\ntags: architecture, migration\ncreated: 2026-01-01\n---\nLegacy project context.';
+    expect(parseMemoryFile(path, raw)).toMatchObject({
+      id: 'legacy',
+      type: 'context',
+      tier: 'project',
+      project: 'nexus',
+      canonical_project_id: 'nexus',
+      tags: ['architecture', 'migration'],
+    });
   });
 });
 
