@@ -8,10 +8,25 @@ import { readMetrics, summarize } from '../metrics.js';
 import { listEpisodes } from '../episodes.js';
 import { readEvents } from '../provenance.js';
 
-interface State {
+export interface State {
   data: VizData;
   vaultPath: string;
   threshold: number;
+}
+
+/**
+ * Recompute the graph from disk and cache it on `state`.
+ *
+ * The vault is mutated by processes the dashboard knows nothing about — the MCP
+ * server, `nexus prune`, Obsidian — so every read path reloads rather than
+ * serving the snapshot taken at startup. Without this, a dashboard reload after
+ * an external prune still lists the pruned memories, and deleting one of those
+ * ghosts from the UI fails with a 404.
+ */
+export async function loadVizData(state: State): Promise<VizData> {
+  const memories = await readAllMemories(state.vaultPath, { bypassCache: true });
+  state.data = await computeVizData(memories, state.vaultPath, state.threshold);
+  return state.data;
 }
 
 function readBody(req: import('http').IncomingMessage): Promise<string> {
@@ -57,15 +72,20 @@ export async function startVizServer(port: number, threshold: number): Promise<v
 
     // ── Dashboard HTML ──────────────────────────────────────────────────────
     if (method === 'GET' && url === '/') {
-      return send(res, 200, buildDashboardHtml(state.data), 'text/html; charset=utf-8');
+      let data = state.data;
+      try {
+        data = await loadVizData(state);
+      } catch {
+        // A transient vault read failure should not blank the dashboard; serve
+        // the last good graph instead. Refresh will pick up the real state.
+      }
+      return send(res, 200, buildDashboardHtml(data), 'text/html; charset=utf-8');
     }
 
     // ── Fresh data (re-scans vault + LanceDB) ───────────────────────────────
     if (method === 'GET' && url === '/api/data') {
       try {
-        const mems = await readAllMemories(vaultPath);
-        state.data = await computeVizData(mems, vaultPath, state.threshold);
-        return send(res, 200, JSON.stringify(state.data));
+        return send(res, 200, JSON.stringify(await loadVizData(state)));
       } catch (e: any) {
         return send(res, 500, JSON.stringify({ error: e.message }));
       }
@@ -97,12 +117,11 @@ export async function startVizServer(port: number, threshold: number): Promise<v
     if (method === 'DELETE' && url.startsWith('/api/memories/')) {
       const id = decodeURIComponent(url.slice('/api/memories/'.length));
       try {
+        // No hand-patching of `state.data` here. Partially updating the cached
+        // graph left `metrics.topAccessed`/`lowestRanked` pointing at deleted
+        // memories, so the sidebar rendered ghost rows whose delete then 404'd.
+        // Both read paths reload from disk, which cannot drift.
         const ok = await deleteMemory(id);
-        if (ok) {
-          state.data.nodes = state.data.nodes.filter(n => n.id !== id);
-          state.data.edges = state.data.edges.filter(e => e.source !== id && e.target !== id);
-          state.data.metrics.total = state.data.nodes.length;
-        }
         return send(res, ok ? 200 : 404, JSON.stringify({ ok }));
       } catch (e: any) {
         return send(res, 500, JSON.stringify({ error: e.message }));

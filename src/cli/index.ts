@@ -645,7 +645,18 @@ export function runCli() {
         lines.push(`\n${label}:`);
         for (const item of items) lines.push(`- ${item}`);
       }
-      process.stdout.write(lines.join('\n') + '\n');
+      // Hook mode emits the hookSpecificOutput envelope: Codex rejects plain
+      // text that starts with '[' as invalid JSON; Claude Code accepts both.
+      process.stdout.write(
+        opts.hook
+          ? JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: 'UserPromptSubmit',
+                additionalContext: lines.join('\n'),
+              },
+            }) + '\n'
+          : lines.join('\n') + '\n',
+      );
 
       recordInjection({
         ts: new Date().toISOString(),
@@ -1213,7 +1224,7 @@ export function runCli() {
     .option('-v, --verbose', 'Show full summaries')
     .option(
       '--hook',
-      'Output JSON {"additional_context":"..."} for SessionStart hooks',
+      'Output hookSpecificOutput JSON for SessionStart hooks',
     )
     .action(async (opts) => {
       const hookInput = opts.hook ? await readStdin() : '';
@@ -1234,10 +1245,7 @@ export function runCli() {
       });
 
       if (opts.hook) {
-        if (episodes.length === 0) {
-          process.stdout.write('{"additional_context":""}\n');
-          return;
-        }
+        if (episodes.length === 0) return;
         const lines: string[] = ['Recent work episodes:'];
         for (const e of episodes) {
           lines.push(`\n## ${e.title}`);
@@ -1248,7 +1256,12 @@ export function runCli() {
           lines.push(e.summary);
         }
         process.stdout.write(
-          JSON.stringify({ additional_context: lines.join('\n') }) + '\n',
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: 'SessionStart',
+              additionalContext: lines.join('\n'),
+            },
+          }) + '\n',
         );
         return;
       }

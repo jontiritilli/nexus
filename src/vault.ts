@@ -676,7 +676,11 @@ async function findMemoryByIdUncached(
     try {
       if (!indexedPath) throw new Error('Indexed memory path is outside the active vault.');
       const raw = await readFile(indexedPath, 'utf-8');
-      const memory = parseMemoryFile(indexedPath, raw, id);
+      // No fallback ID here: the index is only a hint, so identity must come
+      // from the file's own frontmatter. Backfilling the looked-up ID would
+      // make a stale row pointing at an ID-less file match unconditionally,
+      // and callers such as delete and prune would then unlink the wrong file.
+      const memory = parseMemoryFile(indexedPath, raw);
       if (memory.id === id) return memory;
     } catch {
       // file missing or corrupted — fall through to scan
@@ -1234,8 +1238,22 @@ export async function listCanonicalMemoryFiles(vaultPath: string): Promise<strin
   return files;
 }
 
-export async function readAllMemories(vaultPath: string): Promise<Memory[]> {
+export interface ReadAllMemoriesOptions {
+  /**
+   * Skip the TTL cache and rescan the vault. `invalidateCache` only clears the
+   * cache of the process that mutated a memory, so a long-lived reader (the
+   * visualizer) can otherwise serve a memory another Nexus process already
+   * removed. The rescan still refreshes the cache for subsequent readers.
+   */
+  bypassCache?: boolean;
+}
+
+export async function readAllMemories(
+  vaultPath: string,
+  opts: ReadAllMemoriesOptions = {},
+): Promise<Memory[]> {
   if (
+    !opts.bypassCache &&
     _memoryCache &&
     _memoryCache.vaultPath === vaultPath &&
     Date.now() - _memoryCache.ts < CACHE_TTL_MS
