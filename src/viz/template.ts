@@ -596,6 +596,11 @@ function renderMetrics() {
   renderMemList('low-list', m.lowestRanked, function(x) {
     return 'weight ' + x.weight.toFixed(2);
   });
+
+  // renderMemList emits every mark button unmarked, so repaint queue state onto
+  // the freshly built rows. Otherwise any standalone renderMetrics call (a save,
+  // for instance) visually clears marks that are still queued.
+  updateMarkedRings();
 }
 
 function renderMemList(elId, items, metaFn) {
@@ -1836,7 +1841,11 @@ async function reloadData(keepId) {
 // ─── Deletion queue ───────────────────────────────────────────────────────────
 function toggleQueue(id) {
   if (deletionQueue.has(id)) deletionQueue.delete(id);
-  else deletionQueue.add(id);
+  // Never queue an id the current graph does not contain: it could only be a
+  // memory that has already left the vault, and it would sit in the queue
+  // failing forever.
+  else if (state.nodes.find(function(n) { return n.id === id; })) deletionQueue.add(id);
+  else return;
   renderQueue();
   if (selectedId === id && !editMode) {
     var node = state.nodes.find(function(n) { return n.id === id; });
@@ -1883,8 +1892,10 @@ function updateMarkedRings() {
     el.textContent = queued ? '\\u2715' : '+';
     el.title = queued ? 'Remove from deletion queue' : 'Mark for deletion';
   });
-  // KPI table mark buttons
-  document.querySelectorAll('#kpi-panel .krow-mark[data-id]').forEach(function(btn) {
+  // Memory-table mark buttons. Selected without a panel prefix: buildKpiTable
+  // renders into #memories-panel, so scoping to #kpi-panel matched nothing and
+  // the table's +/x never tracked the queue.
+  document.querySelectorAll('.krow-mark[data-id]').forEach(function(btn) {
     var queued = deletionQueue.has(btn.getAttribute('data-id'));
     btn.className = 'krow-mark' + (queued ? ' queued' : '');
     btn.textContent = queued ? '\\u2715' : '+';
@@ -1908,6 +1919,9 @@ function renderQueue() {
   var n = deletionQueue.size;
   countEl.textContent = n;
   btn.disabled = n === 0;
+  // Owned here so the transient "Deleting…" label from executeDelete can never
+  // stick and make a working button look permanently hung.
+  btn.textContent = 'Delete Marked Memories';
   if (unmarkBtn) {
     unmarkBtn.disabled = n === 0;
     unmarkBtn.style.display = n > 0 ? '' : 'none';
@@ -1939,11 +1953,16 @@ async function executeDelete() {
   btn.textContent = 'Deleting…';
 
   var failed = [];
+  var alreadyGone = [];
   for (var i = 0; i < ids.length; i++) {
     var id = ids[i];
     try {
       var res = await fetch('/api/memories/' + encodeURIComponent(id), { method: 'DELETE' });
-      if (res.ok) {
+      // A 404 means the vault no longer holds it — another process removed it
+      // first. Drop it like a success so it cannot wedge the queue, but say so
+      // rather than letting it vanish unexplained.
+      if (res.ok || res.status === 404) {
+        if (res.status === 404) alreadyGone.push(id);
         deletionQueue.delete(id);
         state.nodes = state.nodes.filter(function(n) { return n.id !== id; });
         state.edges = state.edges.filter(function(e) { return e.source !== id && e.target !== id; });
@@ -1962,20 +1981,32 @@ async function executeDelete() {
   renderQueue();
   renderView();
 
-  if (failed.length) alert('Failed to delete ' + failed.length + ' memor' + (failed.length === 1 ? 'y' : 'ies') + '.');
+  var notes = [];
+  if (failed.length) {
+    notes.push('Failed to delete ' + failed.length + ' memor' + (failed.length === 1 ? 'y' : 'ies') + '.');
+  }
+  if (alreadyGone.length) {
+    notes.push(alreadyGone.length + ' memor' + (alreadyGone.length === 1 ? 'y was' : 'ies were') +
+      ' already removed from the vault by another process.');
+  }
+  if (notes.length) alert(notes.join('\\n'));
 }
 
 function recomputeMetrics() {
-  var byType = {}, byTier = {};
+  var byType = {}, byTier = {}, byStatus = {};
   state.nodes.forEach(function(n) {
     byType[n.type] = (byType[n.type] || 0) + 1;
     byTier[n.tier] = (byTier[n.tier] || 0) + 1;
+    // byStatus was omitted here, so the status breakdown collapsed to "None"
+    // after the first deletion until the next refresh.
+    byStatus[n.status] = (byStatus[n.status] || 0) + 1;
   });
   var sorted = state.nodes.slice().sort(function(a,b) { return b.access_count - a.access_count; });
   state.metrics = {
     total: state.nodes.length,
     byType: byType,
     byTier: byTier,
+    byStatus: byStatus,
     topAccessed: sorted.slice(0, 8).map(function(n) {
       return { id: n.id, title: n.title, access_count: n.access_count, type: n.type };
     }),
