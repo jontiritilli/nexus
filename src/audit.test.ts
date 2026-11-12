@@ -59,6 +59,25 @@ async function writeMemory(
 }
 
 describe('analyzeVault', () => {
+  it('does not re-report duplicate pairs already linked by supersession or a split', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'linked-keeper', 'Sync env files on config changes.', { supersedes: ['linked-loser'] });
+    await writeMemory(root, 'linked-loser', 'Sync env files on config changes.', { status: 'superseded' });
+    await writeMemory(root, 'split-original', 'Filter root cause notes.', {
+      status: 'archived',
+      evidence_refs: ['split into split-successor (root cause)'],
+    });
+    await writeMemory(root, 'split-successor', 'Filter root cause notes.');
+
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+      build: 'test-build',
+    });
+
+    expect(analysis.plan.actions.filter((action) => action.action_type === 'exact-duplicate')).toEqual([]);
+  });
+
   it('finds exact duplicates, empty records, and malformed metadata without changing the vault', async () => {
     const root = await makeRoot();
     await writeMemory(root, 'duplicate-a', 'The database is Postgres.');

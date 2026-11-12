@@ -483,6 +483,14 @@ function addDuplicateIdActions(actions: AuditAction[], records: ScannedMemory[])
   }
 }
 
+// A pair already linked by supersession or a recorded split is a resolved
+// duplicate; re-reporting it only produces manual findings with nothing to do.
+function hasLineage(left: Memory, right: Memory): boolean {
+  if (left.supersedes.includes(right.id) || right.supersedes.includes(left.id)) return true;
+  return left.evidence_refs.some((ref) => ref.includes(right.id))
+    || right.evidence_refs.some((ref) => ref.includes(left.id));
+}
+
 function duplicateAction(
   type: 'exact-duplicate' | 'semantic-duplicate',
   loser: ScannedMemory,
@@ -561,6 +569,7 @@ function addExactDuplicateActions(
     if (group.length < 2) continue;
     const [keeper, ...duplicates] = [...group].sort((a, b) => compareKeeper(a.memory, b.memory));
     for (const loser of duplicates) {
+      if (hasLineage(loser.memory, keeper.memory)) continue;
       const pair = [loser.memory.id, keeper.memory.id].sort().join('\0');
       exactPairs.add(pair);
       exactLosers.add(loser.memory.id);
@@ -1023,6 +1032,7 @@ async function addSemanticActions(
       const scoreKey = `${Math.min(keeperIndex, loserIndex)}\0${Math.max(keeperIndex, loserIndex)}`;
       const similarity = scores.get(scoreKey);
       const loser = eligible[loserIndex];
+      if (hasLineage(loser.memory, keeper.memory)) continue;
       if (similarity !== undefined) {
         actions.push(duplicateAction(
           'semantic-duplicate',
