@@ -809,7 +809,11 @@ function titleTokens(memory: Memory): Set<string> {
   return meaningfulTokens(`${memory.title ?? ''} ${memory.id}`);
 }
 
-const SUPERSESSION_TRIGGER = /\b(replaces?|supersedes?|no longer|used to|previously)\b/i;
+// "used to" only signals lineage in its habitual-past sense ("we used to deploy
+// with Jenkins"); after a comma, bracket, or form of "be" it means "in order to"
+// ("COUNT, used to illustrate", "is used to compute").
+const SUPERSESSION_TRIGGER =
+  /\b(replaces?|supersedes?|no longer|previously)\b|(?<!(?:[,(]|\b(?:is|are|was|were|be|been|being|gets?|got))\s*)\bused to\b/i;
 
 /**
  * Temporal-change prose is only actionable if the sentence carrying the trigger

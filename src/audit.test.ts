@@ -411,6 +411,32 @@ describe('analyzeVault', () => {
     expect(compoundStructure(`${'x'.repeat(250)}\n\n${'y'.repeat(250)}`).paragraphCount).toBe(2);
   });
 
+  it('treats "used to" as lineage only in its habitual-past sense', async () => {
+    const root = await makeRoot();
+    const scopeMate = {
+      tags: ['metrics', 'count'],
+      created: '2019-01-01T00:00:00.000Z',
+      observed_at: '2019-01-01T00:00:00.000Z',
+    };
+    await writeMemory(root, 'order-count-metric', 'The order count metric is governed.', scopeMate);
+    await writeMemory(
+      root,
+      'order-count-example',
+      'Metrics: order count metric (COUNT, used to illustrate Metric vs Card). The order count metric is used to compute totals.',
+      { tags: ['metrics', 'count'] },
+    );
+
+    const purposeOnly = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    expect(purposeOnly.plan.actions.some((action) => action.action_type === 'prose-supersession')).toBe(false);
+
+    await writeMemory(root, 'order-count-example', 'We used to compute the order count metric in mako.', {
+      tags: ['metrics', 'count'],
+    });
+    const habitual = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    expect(habitual.plan.actions.find((action) => action.action_type === 'prose-supersession')?.evidence)
+      .toContain('candidate_predecessor=order-count-metric');
+  });
+
   it('ignores mechanical uses of the trigger word even when a scope-mate exists', async () => {
     const root = await makeRoot();
     // Real corpus false positives: the word describes behaviour, not lineage.
