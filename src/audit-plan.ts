@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
+import matter from 'gray-matter';
 import {
   listCanonicalMemoryFiles,
   type Memory,
@@ -44,6 +45,18 @@ export const AUDIT_ACTION_TYPES = [
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
+
+// Access and decay bookkeeping that retrieval hooks and maintenance rewrite on
+// ordinary use. Change detection ignores these so a plan survives normal
+// sessions between review and apply; snapshots still checksum raw bytes.
+export const VOLATILE_MEMORY_FIELDS = [
+  'last_accessed',
+  'access_count',
+  'last_decayed',
+  'weight',
+] as const;
+
+export type VolatileMemoryField = (typeof VOLATILE_MEMORY_FIELDS)[number];
 export type AuditRisk = 'low' | 'medium' | 'high';
 export type AuditDecision = 'pending' | 'approved' | 'rejected';
 export type AuditActionSource = 'deterministic' | 'semantic' | 'llm';
@@ -217,6 +230,7 @@ export async function fingerprintVault(vaultPath: string): Promise<VaultFingerpr
   const root = resolve(vaultPath);
   const files = (await listCanonicalMemoryFiles(root)).sort();
   const records: VaultFingerprint['files'] = [];
+  const stableRecords: VaultFingerprint['files'] = [];
   for (const file of files) {
     const path = relative(root, file).split(sep).join('/');
     if (!path || path.startsWith('../') || path === '..') {
@@ -224,8 +238,33 @@ export async function fingerprintVault(vaultPath: string): Promise<VaultFingerpr
     }
     const raw = await readFile(file);
     records.push({ path, sha256: sha256(raw) });
+    stableRecords.push({ path, sha256: stableMemoryFileHash(raw) });
   }
-  return { fingerprint: sha256(stableJson(records)), files: records };
+  return { fingerprint: sha256(stableJson(stableRecords)), files: records };
+}
+
+export function stableAuditState(
+  state: AuditMemoryState,
+): Omit<AuditMemoryState, VolatileMemoryField> {
+  const stable: Partial<AuditMemoryState> = { ...state };
+  for (const field of VOLATILE_MEMORY_FIELDS) delete stable[field];
+  return stable as Omit<AuditMemoryState, VolatileMemoryField>;
+}
+
+function stableMemoryFileHash(raw: Buffer): string {
+  let parsed: matter.GrayMatterFile<string>;
+  try {
+    // Passing options bypasses gray-matter's input-keyed cache, whose shared
+    // data objects other vault code mutates in place.
+    parsed = matter(raw.toString('utf-8'), {});
+  } catch {
+    // Unparseable files have no frontmatter to normalize; any byte change counts.
+    return sha256(raw);
+  }
+  // Round-trip through JSON so YAML dates hash by value.
+  const data = JSON.parse(JSON.stringify(parsed.data)) as Record<string, unknown>;
+  for (const field of VOLATILE_MEMORY_FIELDS) delete data[field];
+  return sha256(stableJson({ data, content: parsed.content }));
 }
 
 function assertObject(value: unknown, label: string): asserts value is Record<string, unknown> {

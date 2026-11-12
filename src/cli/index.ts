@@ -50,7 +50,8 @@ import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
 import { requestLlmAuditSuggestions } from '../audit-llm.js';
 import { verifyHistoricalRetrieval } from '../audit-verify.js';
-import { readAuditPlan, writeAuditPlan } from '../audit-plan.js';
+import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
+import { runAudit } from '../audit-run.js';
 import {
   applyAuditPlan,
   auditArtifactPaths,
@@ -879,6 +880,60 @@ export function runCli() {
       const report = await rollbackAuditApply(resolve(applyReportPath), vaultPath);
       console.log(report.no_op ? 'Migration was already rolled back.' : 'Migration rolled back successfully.');
       console.log(`Restored vault: ${report.original_vault_fingerprint}`);
+    });
+
+  audit
+    .command('run')
+    .description('Bring the whole vault up to date: repeat analyze, approve safe actions, and apply until none remain')
+    .option('--apply', 'Write changes (default previews the first pass only)')
+    .option('--rehearse', 'Run against a temporary copy of the vault; the live vault is not changed')
+    .option('--keep-rehearsal', 'Keep the rehearsal copy for inspection')
+    .option('--types <types>', `Only auto-approve these comma-separated action types (${AUDIT_ACTION_TYPES.join(', ')})`)
+    .option('--max-passes <n>', 'Maximum analyze/apply passes', parsePositiveInt, 5)
+    .option('--no-semantic', 'Skip semantic near-duplicate analysis')
+    .option('--threshold <n>', 'Semantic duplicate threshold (0–1)', parseUnitFloat, 0.88)
+    .action(async (opts) => {
+      const types = typeof opts.types === 'string'
+        ? opts.types.split(',').map((type: string) => type.trim()).filter(Boolean)
+        : undefined;
+      const unknown = (types ?? []).filter((type: string) => !(AUDIT_ACTION_TYPES as readonly string[]).includes(type));
+      if (unknown.length) throw new Error(`Unknown audit action types: ${unknown.join(', ')}`);
+      const report = await runAudit(await getVaultPath(), {
+        apply: opts.apply,
+        rehearse: opts.rehearse,
+        keepRehearsal: opts.keepRehearsal,
+        types,
+        maxPasses: opts.maxPasses,
+        analyze: { semantic: opts.semantic, semanticThreshold: opts.threshold },
+      });
+      const prefix = report.rehearsal ? '[rehearsal] ' : '';
+      for (const pass of report.passes) {
+        const outcome = pass.report_path
+          ? `${pass.approved_total} applied`
+          : pass.approved_total ? `${pass.approved_total} would apply` : 'nothing safe to apply';
+        console.log(`${prefix}Pass ${pass.pass}: ${pass.proposed} proposed, ${outcome}`);
+        for (const [type, count] of Object.entries(pass.approved).sort()) {
+          console.log(`    ${type}: ${count}`);
+        }
+        if (pass.report_path) console.log(`    report: ${pass.report_path}`);
+      }
+      console.log(`${prefix}Left for review: ${report.pending_total}`);
+      for (const [type, count] of Object.entries(report.pending).sort()) {
+        console.log(`    ${type}: ${count}`);
+      }
+      if (report.final_plan_path && report.pending_total && (!report.rehearsal || report.rehearsal_path)) {
+        console.log(`Review with: nexus audit plan ${report.final_plan_path} --pending`);
+      }
+      if (report.stopped === 'preview') {
+        console.log('Preview only: later passes may find more. Re-run with --apply (or --rehearse --apply first).');
+      } else if (report.stopped === 'max-passes') {
+        console.log('Stopped at --max-passes; re-run to continue.');
+      }
+      if (report.rehearsal_path) console.log(`Rehearsal vault kept at ${report.rehearsal_path}`);
+      const applied = report.passes.filter((pass) => pass.report_path);
+      if (applied.length > 1 && !report.rehearsal) {
+        console.log('To undo, roll back the reports above in reverse order.');
+      }
     });
 
   program

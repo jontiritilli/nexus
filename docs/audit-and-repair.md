@@ -151,37 +151,53 @@ matches, and at least one approved mechanical action exists. It snapshots first,
 journals every action, and can resume after interruption by re-running the same
 command with the same plan.
 
-### The vault fingerprint changes under an agent session
+### What counts as a vault change
 
-`fingerprintVault` hashes the raw bytes of every memory file, which includes
-volatile frontmatter — `last_accessed`, `access_count`, `weight`,
-`last_decayed`. Anything that touches a memory changes the fingerprint and
-invalidates the plan with:
+The vault fingerprint and the per-memory "changed since the plan" check ignore
+access and decay bookkeeping: `last_accessed`, `access_count`, `last_decayed`,
+and `weight`. The `UserPromptSubmit` retrieval hook and Stop-hook decay rewrite
+those on ordinary use, so a reviewed plan survives agent turns between
+`analyze` and `apply`. Any other change to a memory (body, tags, status, scope,
+summary, and so on) still invalidates the plan with:
 
 ```
 Vault changed after audit; generate a new plan before applying.
 ```
 
-**This mostly bites agent sessions, not humans at a terminal.** If Nexus is
-wired into Claude Code, the `UserPromptSubmit` retrieval hook stamps
-`last_accessed` and `access_count` onto every memory it injects — so each user
-turn between `analyze` and `apply` invalidates the plan. A dry-run can pass and
-the real apply seconds later still fail.
+Snapshots still checksum raw bytes, so restore integrity is unaffected. Plans
+generated before this rule (1.1.0-rc.2 and earlier) used raw-byte fingerprints
+and must be regenerated.
 
-The workaround is to leave no turn boundary inside the workflow — chain the
-whole thing in a single shell invocation:
+Rollback is stricter: its guard still compares raw memory bytes and the
+provenance logs, so access events recorded after an apply block a rollback.
+Roll back promptly, or from a terminal without hooks firing.
+
+### Bulk updates: `audit run`
+
+`nexus audit run` brings the whole vault up to date in one command. It repeats
+analyze → approve safe → apply until no low-risk, review-free actions remain,
+then reports what is left for human review. Each pass is an ordinary plan with
+its own snapshot, journal, and apply report.
 
 ```sh
-P=./audit.json
-nexus audit analyze --no-semantic --out $P \
-  && nexus audit review $P --approve-safe \
-  && nexus audit review $P --approve <action-id> \
-  && nexus audit apply $P
+nexus audit run                        # preview: what pass 1 would approve, no memory writes
+nexus audit run --rehearse --apply     # run every pass on a temporary copy of the vault
+nexus audit run --apply                # run every pass on the live vault
+nexus audit run --apply --types schema-upgrade,missing-summary   # restrict auto-approval
 ```
 
-Action IDs are content-derived and therefore stable across regenerations of an
-unchanged vault, so a specific `--approve <action-id>` can be hardcoded into the
-chain.
+- Only actions that are `risk: low` and not `review_required` are approved
+  automatically, the same set as `audit review --approve-safe`. Everything else
+  stays pending in the final pass's plan; review it with
+  `nexus audit plan <final plan> --pending`.
+- Plans are written to `{vault}/_migrations/runs/<timestamp>/pass-N.json`.
+- `--rehearse` copies the vault (including the index) to a temporary
+  directory, runs there, and deletes it unless `--keep-rehearsal` is given. Run
+  it before every live bulk apply.
+- The loop stops when a pass has nothing safe to apply, or at `--max-passes`
+  (default 5).
+- To undo a multi-pass run, roll back each pass's apply report in reverse
+  order.
 
 ### Verifying afterwards
 
@@ -304,7 +320,7 @@ nine atomic successors.
 
 | Symptom | Cause |
 |---|---|
-| `Vault changed after audit` | Volatile frontmatter moved — see [the fingerprint section](#the-vault-fingerprint-changes-under-an-agent-session) |
+| `Vault changed after audit` | A durable memory field changed after the plan, or the plan predates 1.1.0-rc.3 fingerprints — regenerate it; see [what counts as a vault change](#what-counts-as-a-vault-change) |
 | `Action … requires manual resolution and cannot be applied automatically` | A `manual` action was approved; reject it instead |
 | `The plan has no approved actions to apply` | Only `manual` or `pending` actions remain |
 | `Action … is missing approved dependencies` | Approve the `schema-upgrade` the action `depends_on`, or omit `--actions` so dependencies resolve |
