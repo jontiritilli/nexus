@@ -52,7 +52,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 
 | ID | Enhancement | Inspired by | Priority | Depends on | Status | Backfill | Backfill status | PR | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| E0 | Stable audit fingerprint (prerequisite) | — | H | — | in review | none | n/a | — | Exclude volatile access/decay fields from `fingerprintVault` so backfill plans survive hook turns |
+| E0 | Stable audit fingerprint (prerequisite) | — | H | — | done | none | n/a | — | Exclude volatile access/decay fields from `fingerprintVault` so backfill plans survive hook turns |
 | E1 | Validated-use feedback from extraction | Copilot votes; Honcho evidence | H | — | proposed | optional | proposed | — | Extractor emits helpful/wrong/stale verdicts for memories injected that turn |
 | E2 | Code citations with read-time validation | Copilot citations | H | — | proposed | required | proposed | — | `citations[]` field; cheap file/symbol check before injection |
 | E3 | Expiry and prune keyed to validated use | Copilot 90-day upvote-reset | H | E1 | proposed | required | proposed | — | Replace access-based horizon with `last_validated`; grace period (D4) |
@@ -85,8 +85,10 @@ capability, not just apply to memories created after it ships.
    (`src/audit-plan.ts:216`) hashes volatile access/decay frontmatter, so any
    hook-injected turn between `plan` and `apply` invalidates the plan. Fix this
    (exclude `last_accessed`, `access_count`, `weight`, `last_decayed` from the
-   fingerprint) before the first backfill ships; until then, chain the steps in
-   one shell invocation.
+   fingerprint) before the first backfill ships (done in E0).
+   Backfills are run in bulk with `nexus audit run`, which repeats
+   analyze → approve safe → apply until nothing safe remains and leaves the
+   rest pending for review. Rehearse first with `--rehearse --apply`.
 4. **Enhance before retiring.** When a legacy memory fails a new check, the
    first proposal is a repair (add a citation, rewrite, rescope, split). Archive
    is the fallback; hard delete is never proposed by a backfill.
@@ -116,7 +118,7 @@ Record each rehearsal and live apply here.
 
 | Date | Item | Vault | Plan hash | Proposed | Applied | Rolled back | Notes |
 |---|---|---|---|---|---|---|---|
-| — | — | — | — | — | — | — | — |
+| 2026-11-12 | baseline (pre-E1) | rehearsal copy | `6bc72df0…` | 23 | 12 (11 schema-upgrade, 1 tag-normalization) | — | First `audit run --rehearse --apply`; converged in 2 passes; 11 left for review (4 semantic-duplicate, 3 stale, 2 compound, 1 empty, 1 prose-supersession) |
 
 ## Items
 
@@ -265,3 +267,4 @@ provenance.
 |---|---|
 | 2026-11-12 | Initial backlog from Copilot Memory / Dreaming / Honcho review |
 | 2026-11-12 | Added existing-memory backfill rules, per-item backfill, backfill log, and D4 |
+| 2026-11-12 | E0 done; added `nexus audit run` as the bulk backfill runner; first rehearsal logged |
