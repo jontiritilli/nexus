@@ -24,6 +24,7 @@ import {
   readAuditPlan,
   rewriteAuditPlan,
   sha256,
+  stableAuditState,
   stableJson,
   topologicallySortActions,
   type AuditAction,
@@ -379,7 +380,7 @@ function validateInitialStates(
       continue;
     }
     if (actual.length !== 1) throw new Error(`Expected exactly one current memory for ${id}, found ${actual.length}.`);
-    if (stableJson(actual[0]) !== stableJson(expected)) {
+    if (stableJson(stableAuditState(actual[0])) !== stableJson(stableAuditState(expected))) {
       throw new Error(`Memory ${id} changed after audit; generate a new plan.`);
     }
   }

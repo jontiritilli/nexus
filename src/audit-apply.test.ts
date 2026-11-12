@@ -128,6 +128,43 @@ describe.sequential('audit plan apply', () => {
     expect(rebuildAffected).toHaveBeenCalledTimes(1);
   });
 
+  it('applies a reviewed plan after hooks touch access and decay metadata', async () => {
+    const root = await makeRoot();
+    const { path } = await missingSummaryPlan(root, ['touched-one']);
+    const rebuildAffected = vi.fn(async () => {});
+    const touchedPath = join(root, 'global', 'context', 'touched-one.md');
+    const touched = matter(await readFile(touchedPath, 'utf-8'));
+    await writeFile(touchedPath, matter.stringify(touched.content, {
+      ...touched.data,
+      last_accessed: '2026-09-10T00:00:00.000Z',
+      access_count: 7,
+      last_decayed: '2026-09-10T00:00:00.000Z',
+      weight: 0.42,
+    }), 'utf-8');
+    invalidateCache();
+
+    const applied = await applyAuditPlan(path, root, { rebuildAffected });
+    expect(applied).toMatchObject({ status: 'complete', no_op: false });
+    const document = matter(await readFile(touchedPath, 'utf-8'));
+    expect(document.data.summary).toBe('Durable fact for touched-one.');
+    expect(document.data.access_count).toBe(7);
+  });
+
+  it('still rejects a reviewed plan when durable memory fields change', async () => {
+    const root = await makeRoot();
+    const { path } = await missingSummaryPlan(root, ['retagged-one']);
+    const memoryPath = join(root, 'global', 'context', 'retagged-one.md');
+    const document = matter(await readFile(memoryPath, 'utf-8'));
+    await writeFile(memoryPath, matter.stringify(document.content, {
+      ...document.data,
+      tags: ['audit', 'changed'],
+    }), 'utf-8');
+    invalidateCache();
+
+    await expect(applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) }))
+      .rejects.toThrow('Vault changed after audit');
+  });
+
   it('resumes from the durable checkpoint after an induced mid-apply failure', async () => {
     const root = await makeRoot();
     const ids = ['resume-one', 'resume-two'];

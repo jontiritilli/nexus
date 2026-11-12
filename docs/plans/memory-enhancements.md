@@ -52,7 +52,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 
 | ID | Enhancement | Inspired by | Priority | Depends on | Status | Backfill | Backfill status | PR | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| E0 | Stable audit fingerprint (prerequisite) | — | H | — | proposed | none | n/a | — | Exclude volatile access/decay fields from `fingerprintVault` so backfill plans survive hook turns |
+| E0 | Stable audit fingerprint (prerequisite) | — | H | — | in review | none | n/a | — | Exclude volatile access/decay fields from `fingerprintVault` so backfill plans survive hook turns |
 | E1 | Validated-use feedback from extraction | Copilot votes; Honcho evidence | H | — | proposed | optional | proposed | — | Extractor emits helpful/wrong/stale verdicts for memories injected that turn |
 | E2 | Code citations with read-time validation | Copilot citations | H | — | proposed | required | proposed | — | `citations[]` field; cheap file/symbol check before injection |
 | E3 | Expiry and prune keyed to validated use | Copilot 90-day upvote-reset | H | E1 | proposed | required | proposed | — | Replace access-based horizon with `last_validated`; grace period (D4) |
