@@ -397,6 +397,8 @@ export async function saveMemory(params: {
     expires_at: params.expires_at,
     evidence_refs: params.evidence_refs,
     citations: params.citations,
+    // A memory is confirmed by the conversation that created it.
+    last_validated: ts,
     sensitivity: params.sensitivity,
     injection_policy: params.injection_policy,
   }, {

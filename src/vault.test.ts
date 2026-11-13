@@ -559,13 +559,16 @@ describe('sanitized memory writes', () => {
     try {
       const { applyFeedback, getMemory, saveMemory, touchMemory, updateMemory } = await import('./vault.js');
       const memory = await saveMemory({ id: 'validated-memory', content: 'A confirmed fact', type: 'context' });
+      // The conversation that created a memory confirmed it.
+      expect(memory.last_validated).toBe(memory.created);
 
+      await new Promise((resolve) => setTimeout(resolve, 5));
       await touchMemory(memory);
-      expect((await getMemory('validated-memory'))?.last_validated).toBeUndefined();
+      expect((await getMemory('validated-memory'))?.last_validated).toBe(memory.created);
 
       await touchMemory(memory, { validated: true });
       const touched = (await getMemory('validated-memory'))?.last_validated;
-      expect(Number.isFinite(Date.parse(touched ?? ''))).toBe(true);
+      expect(Date.parse(touched ?? '')).toBeGreaterThan(Date.parse(memory.created));
 
       await updateMemory('validated-memory', { last_validated: '2020-01-01T00:00:00.000Z' });
       expect((await getMemory('validated-memory'))?.last_validated).toBe(touched);
