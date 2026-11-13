@@ -57,7 +57,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | E2 | Code citations with read-time validation | Copilot citations | H | — | done | required | done | — | `citations[]` field; cheap file/symbol check before injection |
 | E3 | Expiry and prune keyed to validated use | Copilot 90-day upvote-reset | H | E1 | done | required | done | — | Replace access-based horizon with `last_validated`; grace period (D4) |
 | E4 | Token-budgeted, full-content injection | Honcho `context(tokens)` | M | — | done | optional | n/a | — | Budgeted assembly; full body or summary instead of 100-char first line |
-| E5 | Core card (always-injected, capped) | Honcho peer card | M | E4 | proposed | required | proposed | — | ≤ 40 short prefixed lines per scope |
+| E5 | Core card (always-injected, capped) | Honcho peer card | M | E4 | done | required | in review | — | ≤ 40 short prefixed lines per scope |
 | E6 | Background dream pass with run log | Copilot Dreaming; Honcho dreams | M | E1, E3 | proposed | required | proposed | — | Gated on threshold + cooldown + idle; see open decision D1 |
 | E7 | Write-time guards | Copilot secret/control-token filters | M | — | proposed | required | proposed | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
 | E8 | Derivation levels and source links | Honcho explicit/deductive/inductive | L | E6 | proposed | optional | proposed | — | `level` + `derived_from[]`; induction needs ≥ 2 sources |
@@ -275,3 +275,4 @@ provenance.
 | 2026-11-13 | E1 done; E2 done with D2 decided and citation backfill applied |
 | 2026-11-13 | E3 done with D4 decided; reinforcement now requires validated use |
 | 2026-11-13 | E4 done with D3 decided; backfill n/a because summaries are already materialized for every memory |
+| 2026-11-13 | E5 done; global draft card seeded and awaiting the user's review and `nexus card approve` |

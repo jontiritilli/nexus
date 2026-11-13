@@ -18,7 +18,8 @@ export interface InjectionRecord {
   citationBlocked?: string[];
   budgetTokens?: number;
   /** Tokens spent per retrieval source (keyword, semantic, always-on). */
-  sectionTokens?: Partial<Record<'keyword' | 'semantic' | 'always-on', number>>;
+  sectionTokens?: Partial<Record<'card' | 'keyword' | 'semantic' | 'always-on', number>>;
+  cardLines?: number;
   /** Injected as their summary because the full body did not fit the budget. */
   summarized?: string[];
   /** Ranked but left out because even the summary did not fit. */

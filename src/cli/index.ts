@@ -53,6 +53,7 @@ import {
   type ContextSection,
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
+import { activeCards, cardPath, readCard, seedCard, writeCard } from '../cards.js';
 import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
 import { requestLlmAuditSuggestions } from '../audit-llm.js';
@@ -581,6 +582,11 @@ export function runCli() {
         }
       }
 
+      // An approved core card replaces the high-weight heuristic for its scope.
+      const cards = await activeCards(await getVaultPath(), activeProject);
+      const hasGlobalCard = cards.some((card) => !card.scope);
+      const hasProjectCard = cards.some((card) => Boolean(card.scope));
+
       // Always include top N high-weight memories not surfaced by search
       // listMemories() returns sorted by weight DESC, so first N >= threshold = highest weight
       const topMems = await listMemories({
@@ -589,7 +595,7 @@ export function runCli() {
       });
       const globalTopMems = topMems.filter((memory) => memory.tier === 'global');
       let hwCount = 0;
-      for (const m of globalTopMems) {
+      for (const m of hasGlobalCard ? [] : globalTopMems) {
         if (hwCount >= highWeightCap) break;
         if (m.weight >= 0.7 && !seen.has(m.id)) {
           allMemories.push(m);
@@ -597,7 +603,7 @@ export function runCli() {
           hwCount++;
         }
       }
-      if (activeProject) {
+      if (activeProject && !hasProjectCard) {
         const projectTopMems = topMems.filter(
           (memory) => memory.tier === 'project',
         );
@@ -619,14 +625,15 @@ export function runCli() {
       } = filterByCitations(allMemories as Memory[], createCitationChecker());
       allMemories.splice(0, allMemories.length, ...kept);
 
-      if (allMemories.length === 0) return;
+      if (allMemories.length === 0 && !cards.length) return;
 
       const block = buildContextBlock(allMemories as Memory[], {
         budgetTokens: budgetTokens,
         sources,
+        card: cards.flatMap((card) => card.lines),
         annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
       });
-      if (!block.included.length) return;
+      if (!block.included.length && !block.cardLines) return;
       const included = new Set(block.included);
 
       // Inspection commands are read-only; only memories actually injected
@@ -661,6 +668,7 @@ export function runCli() {
         memoryIds: block.included,
         budgetTokens,
         sectionTokens: block.sectionTokens,
+        ...(block.cardLines ? { cardLines: block.cardLines } : {}),
         ...(block.summarized.length ? { summarized: block.summarized } : {}),
         ...(block.omitted.length ? { omitted: block.omitted } : {}),
         ...(sessionId ? { sessionId } : {}),
@@ -934,6 +942,69 @@ export function runCli() {
       if (applied.length > 1 && !report.rehearsal) {
         console.log('To undo, roll back the reports above in reverse order.');
       }
+    });
+
+  const card = program
+    .command('card')
+    .description('Show, seed, or approve the always-injected core card for a scope');
+
+  const cardScope = (opts: { project?: string }) => (opts.project ? normalizeProjectId(opts.project) : '');
+  const printCard = (loaded: Awaited<ReturnType<typeof readCard>>, path: string) => {
+    if (!loaded) {
+      console.log(`No card at ${path}. Draft one with: nexus card seed${path.includes('/projects/') ? ' --project <id>' : ''} --write`);
+      return;
+    }
+    console.log(`${loaded.scope || 'global'} card (${loaded.status}, ${loaded.lines.length} lines, updated ${loaded.updated})`);
+    console.log(path);
+    for (const line of loaded.lines) console.log(`  - ${line.prefix}: ${line.text}`);
+  };
+
+  card
+    .command('show')
+    .description('Print a card and its status')
+    .option('--project <id>', 'Project card instead of the global card')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const scope = cardScope(opts);
+      printCard(await readCard(vaultPath, scope), cardPath(vaultPath, scope));
+    });
+
+  card
+    .command('seed')
+    .description('Draft a card from the strongest preference, pattern, and style memories (never injected until approved)')
+    .option('--project <id>', 'Project card instead of the global card')
+    .option('--write', 'Save the draft (refuses to replace an active card)')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const scope = cardScope(opts);
+      const draft = seedCard(await listMemories({ visibility: 'automatic' }), scope);
+      const path = cardPath(vaultPath, scope);
+      if (!opts.write) {
+        printCard(draft, path);
+        console.log('Preview only. Save with --write, edit the file, then run nexus card approve.');
+        return;
+      }
+      const existing = await readCard(vaultPath, scope);
+      if (existing?.status === 'active') {
+        throw new Error(`An active card already exists at ${path}; edit it directly instead of re-seeding.`);
+      }
+      await writeCard(vaultPath, draft);
+      printCard(draft, path);
+      console.log('Draft saved. Review and edit it, then run nexus card approve.');
+    });
+
+  card
+    .command('approve')
+    .description('Activate a reviewed draft card so it is injected first on every prompt')
+    .option('--project <id>', 'Project card instead of the global card')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const scope = cardScope(opts);
+      const existing = await readCard(vaultPath, scope);
+      if (!existing) throw new Error(`No card at ${cardPath(vaultPath, scope)}.`);
+      if (!existing.lines.length) throw new Error('The card has no INSTRUCTION/PREFERENCE/TRAIT lines.');
+      await writeCard(vaultPath, { ...existing, status: 'active', updated: new Date().toISOString() });
+      console.log(`Activated the ${existing.scope || 'global'} card (${existing.lines.length} lines).`);
     });
 
   program

@@ -209,6 +209,39 @@ Injection flow:
    into the block count as accessed. Metrics record the budget, tokens spent per source
    (`keyword`, `semantic`, `always-on`), and which memories were summarized or omitted.
 
+### Core card
+
+A core card is a short list of standing directives injected first on every prompt, ahead of all
+retrieved memories. There is one card per scope: `{vault}/_cards/global.md` and
+`{vault}/_cards/projects/<project>.md`. Cards live outside the memory tree, so they are never
+retrieved, decayed, or pruned as memories.
+
+```markdown
+---
+scope: global
+status: active        # draft cards are never injected
+updated: 2026-11-13T00:00:00.000Z
+---
+- PREFERENCE: Never commit without explicit user approval.
+- INSTRUCTION: When editing .xlsx files, never save in place.
+- TRAIT: Writing voice: direct, short sentences.
+```
+
+Only lines prefixed `INSTRUCTION:`, `PREFERENCE:`, or `TRAIT:` count, up to 40, each at most 200
+characters. The card uses at most 40% of the injection budget. When a scope has an active card,
+it replaces the "top high-weight memories" always-on pool for that scope.
+
+```sh
+nexus card seed [--project <id>]          # preview a draft from the strongest directive memories
+nexus card seed [--project <id>] --write  # save it as a draft (never replaces an active card)
+nexus card approve [--project <id>]       # activate after reviewing and editing the file
+nexus card show [--project <id>]
+```
+
+Seeding takes active, automatically injectable preferences, style notes, and directive-shaped
+patterns (starting with "Always", "Never", "When", "Use", ...) for the scope, by weight, skips
+near-duplicates, and stops at 20 lines.
+
 ### Code citations
 
 A memory can cite the code it describes:

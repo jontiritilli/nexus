@@ -82,7 +82,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-export type ContextSection = 'keyword' | 'semantic' | 'always-on';
+export type ContextSection = 'card' | 'keyword' | 'semantic' | 'always-on';
 
 export interface ContextBlockOptions {
   budgetTokens?: number;
@@ -91,6 +91,10 @@ export interface ContextBlockOptions {
   sources?: Map<string, ContextSection>;
   /** Suffix appended to an entry, e.g. a citation drift marker. */
   annotate?: (memory: Memory) => string;
+  /** Core card directives, injected first and ahead of every memory. */
+  card?: Array<{ prefix: string; text: string }>;
+  /** The card may use at most this share of the budget. */
+  cardShare?: number;
 }
 
 export interface ContextBlock {
@@ -98,6 +102,8 @@ export interface ContextBlock {
   tokens: number;
   /** Injected memory IDs, in rank order. */
   included: string[];
+  /** Core card lines injected. */
+  cardLines: number;
   /** Included as their summary because the full body did not fit. */
   summarized: string[];
   /** Ranked memories left out because even the summary did not fit. */
@@ -142,6 +148,18 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
   const summarized: string[] = [];
   const omitted: string[] = [];
   const sectionTokens: Partial<Record<ContextSection, number>> = {};
+  const cardEntries: string[] = [];
+  if (opts.card?.length) remaining -= estimateTokens('\nCore:');
+  let cardRemaining = Math.floor(budget * (opts.cardShare ?? 0.4));
+  for (const line of opts.card ?? []) {
+    const entry = `- ${line.prefix}: ${line.text}`;
+    const cost = estimateTokens(entry) + 1;
+    if (cost > remaining || cost > cardRemaining) break;
+    cardRemaining -= cost;
+    remaining -= cost;
+    cardEntries.push(entry);
+    sectionTokens.card = (sectionTokens.card ?? 0) + cost;
+  }
 
   for (const memory of memories) {
     const suffix = opts.annotate?.(memory) ?? '';
@@ -173,6 +191,7 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
   }
 
   const lines = [HEADER];
+  if (cardEntries.length) lines.push('\nCore:', ...cardEntries);
   const types = [...TYPE_ORDER, ...[...entries.keys()].filter((type) => !TYPE_ORDER.includes(type))];
   for (const type of types) {
     const group = entries.get(type);
@@ -181,5 +200,13 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
     lines.push(...group);
   }
   const text = lines.join('\n');
-  return { text, tokens: estimateTokens(text), included, summarized, omitted, sectionTokens };
+  return {
+    text,
+    tokens: estimateTokens(text),
+    included,
+    cardLines: cardEntries.length,
+    summarized,
+    omitted,
+    sectionTokens,
+  };
 }
