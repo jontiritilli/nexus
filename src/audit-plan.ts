@@ -47,6 +47,7 @@ export const AUDIT_ACTION_TYPES = [
   'citation-backfill',
   'citation-invalid',
   'validation-backfill',
+  'derivation-orphan',
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];

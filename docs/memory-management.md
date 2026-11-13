@@ -327,6 +327,26 @@ Pass `allow_duplicate: true` to save anyway. Without a vector index the check is
 
 ---
 
+## Derivation levels
+
+A memory can record how it was derived, alongside `derived_from` (the IDs it came from):
+
+| `level` | Meaning | Sources |
+|---|---|---|
+| `explicit` | stated directly by the user or the conversation | optional |
+| `deductive` | follows from specific premises | the premises |
+| `inductive` | a generalization (a tendency or preference seen repeatedly) | at least 2 |
+
+Absent means unknown, which is how all memories from before levels existed stay. An inductive
+memory's confidence is capped by its support: 0.7 with two sources, +0.1 per additional source,
+at most 0.9. Saves and updates that would leave an inductive memory with fewer than two sources
+are rejected. Extraction may propose a level and `derived_from` using candidate IDs only; unknown
+IDs are dropped, and a generalization left with one source is recorded as deductive.
+
+When a source of a `deductive` or `inductive` memory is deleted, superseded, or archived, the
+`derivation-orphan` audit finding asks for review. Nothing cascades. Lineage-only links (no level
+or `explicit`, such as successors of a split) are not dependencies and are not flagged.
+
 ## Confidence
 
 `confidence` (0.0–1.0) signals how certain a memory is. Below 0.5, the memory is excluded from search results entirely.

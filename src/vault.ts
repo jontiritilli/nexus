@@ -27,9 +27,19 @@ import {
 } from './provenance.js';
 import { normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
+
+function assertDerivation(level: MemoryLevel | undefined, sources: string[] | undefined): void {
+  if (level !== undefined && !isMemoryLevel(level)) throw new Error('Invalid memory level.');
+  if (level === 'inductive' && new Set(sources ?? []).size < MIN_INDUCTIVE_SOURCES) {
+    throw new Error(`An inductive memory needs at least ${MIN_INDUCTIVE_SOURCES} derived_from sources.`);
+  }
+}
 import {
   MEMORY_SCHEMA_VERSION,
+  MIN_INDUCTIVE_SOURCES,
   cleanCitations,
+  inductiveConfidenceCap,
+  isMemoryLevel,
   deriveMemorySummary,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
@@ -38,6 +48,7 @@ import {
   resolveMemorySchema,
   type MemoryCitation,
   type MemoryInjectionPolicy,
+  type MemoryLevel,
   type MemorySensitivity,
   type MemoryStatus,
   type MemoryVisibility,
@@ -331,6 +342,7 @@ export async function saveMemory(params: {
   expires_at?: string;
   evidence_refs?: string[];
   citations?: MemoryCitation[];
+  level?: MemoryLevel;
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
   // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
@@ -338,11 +350,14 @@ export async function saveMemory(params: {
 }): Promise<Memory> {
   if (!TYPE_DIRS.includes(params.type)) throw new Error('Invalid memory type.');
   assertStorableContent(params.content);
+  assertDerivation(params.level, params.derived_from);
   if (params.tier !== undefined && !['global', 'project'].includes(params.tier)) {
     throw new Error('Invalid memory tier.');
   }
   const weight = finiteNumber(params.weight, 0.5);
-  const confidence = finiteNumber(params.confidence, 1);
+  const confidence = params.level === 'inductive'
+    ? Math.min(finiteNumber(params.confidence, 1), inductiveConfidenceCap(params.derived_from?.length ?? 0))
+    : finiteNumber(params.confidence, 1);
   const vaultPath = await getVaultPath();
   const tier = params.tier ?? 'global';
   const project = tier === 'project'
@@ -401,6 +416,7 @@ export async function saveMemory(params: {
     citations: params.citations,
     // A memory is confirmed by the conversation that created it.
     last_validated: ts,
+    level: params.level,
     sensitivity: params.sensitivity,
     injection_policy: params.injection_policy,
   }, {
@@ -757,6 +773,7 @@ export interface MemoryUpdatePatch {
   citations?: MemoryCitation[];
   /** Only ever moves forward; an older value than the stored one is ignored. */
   last_validated?: string;
+  level?: MemoryLevel;
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
 }
@@ -912,6 +929,19 @@ export async function updateMemory(
     if (patch.tags !== undefined) parsed.data.tags = normalizeMemoryTags(patch.tags);
     if (patch.weight !== undefined) parsed.data.weight = patch.weight;
     if (patch.confidence !== undefined) parsed.data.confidence = patch.confidence;
+    if (patch.level !== undefined || patch.derived_from !== undefined || patch.confidence !== undefined) {
+      const level = patch.level ?? (isMemoryLevel(parsed.data.level) ? parsed.data.level : undefined);
+      const sources = patch.derived_from
+        ?? (Array.isArray(parsed.data.derived_from) ? parsed.data.derived_from as string[] : []);
+      assertDerivation(level, sources);
+      if (patch.level !== undefined) parsed.data.level = patch.level;
+      if (level === 'inductive') {
+        parsed.data.confidence = Math.min(
+          finiteNumber(patch.confidence ?? parsed.data.confidence, 1),
+          inductiveConfidenceCap(sources.length),
+        );
+      }
+    }
     if (patch.derived_from !== undefined) {
       parsed.data.derived_from = patch.derived_from;
     }
@@ -963,6 +993,7 @@ export async function updateMemory(
       patch.evidence_refs !== undefined ||
       patch.citations !== undefined ||
       patch.last_validated !== undefined ||
+      patch.level !== undefined ||
       patch.sensitivity !== undefined ||
       patch.injection_policy !== undefined
     ) {
@@ -1012,6 +1043,7 @@ export async function updateMemory(
         'evidence_refs',
         'citations',
         'last_validated',
+        'level',
         'sensitivity',
         'injection_policy',
       ] as const

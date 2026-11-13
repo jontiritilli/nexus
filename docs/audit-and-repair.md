@@ -50,6 +50,7 @@ whether it is `manual` — a proposal for a human, which apply will never execut
 | `citation-backfill` | an active, uncited memory names stable code paths (`path`, `path:line`) that exist today | `update` | low | no |
 | `citation-invalid` | some (drift) or all (withheld) of a memory's cited files, lines, or symbols no longer resolve | `manual` | medium | always |
 | `validation-backfill` | an active or contested memory has no `last_validated`; seeds it from helpful feedback, last access, or creation | `update` | low | no |
+| `derivation-orphan` | an active `deductive` or `inductive` memory has a `derived_from` source that is deleted, superseded, or archived | `manual` | medium | always |
 
 ¹ Low when the upgrade is unambiguous, medium when it had to guess at a field
 and therefore requires review. Most other actions on the same memory

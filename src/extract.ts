@@ -209,6 +209,12 @@ FEEDBACK ON INJECTED MEMORIES:
 - Use only injected memory IDs exactly as supplied; at most one verdict per memory
 - When a memory needs new content, use update or supersede on a candidate instead of feedback
 
+DERIVATION LEVEL (optional on create and supersede):
+- "level": "explicit" when the user or conversation states the fact directly
+- "level": "deductive" when it follows from specific facts; list the supporting candidate IDs in "derived_from"
+- "level": "inductive" for a generalization across at least two candidate memories, listed in "derived_from";
+  only generalize when several candidates genuinely show the same tendency
+
 CODE CITATIONS:
 - When a memory describes this repository's code (a convention, command, file, or behavior), add
   "citations": [{"file": "path/relative/to/repo/root", "line_start": 1, "symbol": "name"}]
@@ -228,6 +234,8 @@ Respond ONLY with valid JSON matching this schema exactly:
       "observed_at": "ISO-8601 timestamp",
       "evidence_refs": ["exact-turn-uuid"],
       "citations": [{"file": "src/example.ts", "line_start": 10, "symbol": "exampleFn"}],
+      "level": "explicit|deductive|inductive",
+      "derived_from": ["candidate-id"],
       "sensitivity": "normal|personal|confidential|restricted",
       "injection_policy": "automatic|on_request|never"
     } },

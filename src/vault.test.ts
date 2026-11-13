@@ -608,6 +608,37 @@ describe('sanitized memory writes', () => {
     }
   });
 
+  it('enforces inductive sources and caps inductive confidence by source count', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-derivation-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, updateMemory, getMemory } = await import('./vault.js');
+      const { inductiveConfidenceCap } = await import('./memory-schema.js');
+      expect([2, 3, 4, 9].map(inductiveConfidenceCap)).toEqual([0.7, 0.8, 0.9, 0.9]);
+
+      await expect(saveMemory({ content: 'Prefers small PRs', type: 'pattern', level: 'inductive', derived_from: ['a'] }))
+        .rejects.toThrow('at least 2 derived_from sources');
+      const general = await saveMemory({
+        id: 'general', content: 'Prefers small PRs', type: 'pattern', level: 'inductive', derived_from: ['a', 'b', 'c'], confidence: 1,
+      });
+      expect(general).toMatchObject({ level: 'inductive', confidence: 0.8 });
+
+      await updateMemory('general', { confidence: 1 });
+      expect((await getMemory('general'))?.confidence).toBe(0.8);
+      await expect(updateMemory('general', { derived_from: ['a'] })).rejects.toThrow('at least 2');
+
+      await saveMemory({ id: 'plain', content: 'Uses pnpm', type: 'preference' });
+      await expect(updateMemory('plain', { level: 'inductive' })).rejects.toThrow('at least 2');
+      await updateMemory('plain', { level: 'deductive', derived_from: ['a'] });
+      expect(await getMemory('plain')).toMatchObject({ level: 'deductive', derived_from: ['a'] });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
   it('persists, replaces, and clears citations', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-citation-write-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;

@@ -196,6 +196,30 @@ describe('lifecycle-aware extraction validation', () => {
   });
 });
 
+describe('derivation levels (E8)', () => {
+  it('keeps known sources and downgrades under-supported generalizations', () => {
+    const derivationContext = { ...context, candidates: [memory('existing'), memory('other')] };
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'create', memory: { ...draft, content: 'Generalization A.', level: 'inductive', derived_from: ['existing', 'other', 'invented'] } },
+        { action: 'create', memory: { ...draft, content: 'Generalization B.', level: 'inductive', derived_from: ['existing', 'invented'] } },
+        { action: 'create', memory: { ...draft, content: 'Stated fact.', level: 'explicit' } },
+        { action: 'create', memory: { ...draft, content: 'Unsupported.', level: 'inductive', derived_from: ['invented'] } },
+      ],
+      episode: null,
+    }, derivationContext);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const drafts = result.actions.map((action) => (action.action === 'create' ? action.memory : null));
+    expect(drafts.map((item) => [item?.level, item?.derived_from])).toEqual([
+      ['inductive', ['existing', 'other']],
+      ['deductive', ['existing']],
+      ['explicit', undefined],
+      [undefined, undefined],
+    ]);
+  });
+});
+
 describe('validated-use feedback (E1)', () => {
   const feedbackContext = { ...context, injectedIds: ['injected-a', 'injected-b', 'existing'] };
 

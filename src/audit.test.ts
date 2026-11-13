@@ -59,6 +59,24 @@ async function writeMemory(
 }
 
 describe('analyzeVault', () => {
+  it('flags derived memories whose sources are inactive or gone, but not lineage-only links', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'source-archived', 'An old premise.', { status: 'archived', last_validated: '2026-01-01T00:00:00.000Z' });
+    await writeMemory(root, 'source-active', 'A live premise.', { last_validated: '2026-01-01T00:00:00.000Z' });
+    await writeMemory(root, 'deduced', 'A conclusion.', {
+      level: 'deductive', derived_from: ['source-archived', 'source-active', 'source-deleted'], last_validated: '2026-01-01T00:00:00.000Z',
+    });
+    await writeMemory(root, 'split-successor', 'A split piece.', {
+      derived_from: ['source-archived'], last_validated: '2026-01-01T00:00:00.000Z',
+    });
+
+    const analysis = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    const orphans = analysis.plan.actions.filter((action) => action.action_type === 'derivation-orphan');
+    expect(orphans).toHaveLength(1);
+    expect(orphans[0]).toMatchObject({ memory_ids: ['deduced'], review_required: true, mutation: { kind: 'manual' } });
+    expect(orphans[0].evidence).toEqual(expect.arrayContaining(['source-archived: archived', 'source-deleted: deleted']));
+  });
+
   it('seeds last_validated from the latest of helpful feedback, last access, and creation', async () => {
     const root = await makeRoot();
     await writeMemory(root, 'accessed', 'Accessed memory.', { last_accessed: '2026-06-01T00:00:00.000Z' });

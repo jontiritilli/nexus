@@ -5,6 +5,7 @@ import {
   isMemoryInjectionPolicy,
   isMemorySensitivity,
   cleanCitations,
+  isMemoryLevel,
 } from '../memory-schema.js';
 
 export const updateTool = {
@@ -65,6 +66,16 @@ export const updateTool = {
             required: ['file'],
           },
         },
+        level: {
+          type: 'string',
+          enum: ['explicit', 'deductive', 'inductive'],
+          description: 'How the memory was derived: explicit (stated), deductive (follows from derived_from premises), or inductive (a generalization over at least 2 derived_from memories; confidence is capped by source count).',
+        },
+        derived_from: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Replacement list of source memory IDs.',
+        },
         sensitivity: { type: 'string', enum: MEMORY_SENSITIVITIES },
         injection_policy: { type: 'string', enum: MEMORY_INJECTION_POLICIES },
       },
@@ -95,6 +106,17 @@ export const updateTool = {
           : [];
       }
       if (args.citations !== undefined) patch.citations = cleanCitations(args.citations);
+      if (args.level !== undefined) {
+        if (!isMemoryLevel(args.level)) {
+          return { content: [{ type: 'text', text: 'Invalid level.' }], isError: true };
+        }
+        patch.level = args.level;
+      }
+      if (args.derived_from !== undefined) {
+        patch.derived_from = Array.isArray(args.derived_from)
+          ? args.derived_from.filter((value: unknown): value is string => typeof value === 'string')
+          : [];
+      }
       if (args.sensitivity !== undefined) {
         if (!isMemorySensitivity(args.sensitivity)) {
           return { content: [{ type: 'text', text: 'Invalid sensitivity.' }], isError: true };

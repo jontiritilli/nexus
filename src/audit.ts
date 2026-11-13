@@ -849,6 +849,39 @@ function addValidationBackfillActions(
   }
 }
 
+/**
+ * A deductive or inductive memory stands on its sources. When one is deleted,
+ * superseded, or archived, flag the dependent for review; never cascade.
+ * Lineage-only links (no level, or explicit, e.g. split successors) are not
+ * dependencies and are not flagged.
+ */
+function addDerivationActions(actions: AuditAction[], records: ScannedMemory[]): void {
+  const byId = new Map(records.map((record) => [record.memory.id, record.memory]));
+  for (const record of records) {
+    const memory = record.memory;
+    if (memory.status !== 'active' || (memory.level !== 'deductive' && memory.level !== 'inductive')) continue;
+    const broken = (memory.derived_from ?? []).flatMap((id) => {
+      const source = byId.get(id);
+      if (!source) return [`${id}: deleted`];
+      return source.status === 'superseded' || source.status === 'archived' ? [`${id}: ${source.status}`] : [];
+    });
+    if (!broken.length) continue;
+    actions.push(makeAction({
+      action_type: 'derivation-orphan',
+      memory_ids: [memory.id],
+      before: { [memory.id]: record.state },
+      after: { [memory.id]: record.state },
+      confidence: 1,
+      evidence: [record.state.file_path, `level=${memory.level}`, ...broken],
+      explanation: `This ${memory.level} memory depends on sources that are no longer active; confirm it still holds, re-derive it, or archive it.`,
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'manual', instructions: 'Re-check the conclusion against the current sources; update derived_from and content, supersede it, or archive it.' },
+    }));
+  }
+}
+
 function addStaleActions(
   actions: AuditAction[],
   records: ScannedMemory[],
@@ -1239,6 +1272,7 @@ export async function analyzeVault(
     if (!previous || Date.parse(event.ts) > Date.parse(previous)) lastHelpful.set(event.memory_id, event.ts);
   }
   addValidationBackfillActions(actions, records, lastHelpful);
+  addDerivationActions(actions, records);
   if (options.semantic ?? true) {
     await addSemanticActions(
       actions,

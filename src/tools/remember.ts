@@ -6,6 +6,7 @@ import {
   isMemoryInjectionPolicy,
   isMemorySensitivity,
   cleanCitations,
+  isMemoryLevel,
 } from '../memory-schema.js';
 
 export const rememberTool = {
@@ -93,6 +94,16 @@ export const rememberTool = {
             required: ['file'],
           },
         },
+        level: {
+          type: 'string',
+          enum: ['explicit', 'deductive', 'inductive'],
+          description: 'How the memory was derived: explicit (stated), deductive (follows from derived_from premises), or inductive (a generalization over at least 2 derived_from memories; confidence is capped by source count).',
+        },
+        derived_from: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'IDs of the memories this one was derived from.',
+        },
         allow_duplicate: {
           type: 'boolean',
           description: `Save even when an existing memory in the same scope is at least ${NEAR_DUPLICATE_THRESHOLD} similar. Prefer update_memory or supersede_memory on the match instead.`,
@@ -148,6 +159,9 @@ export const rememberTool = {
           isError: true,
         };
       }
+      if (args.level !== undefined && !isMemoryLevel(args.level)) {
+        return { content: [{ type: 'text', text: 'Invalid level.' }], isError: true };
+      }
       if (args.injection_policy !== undefined && !isMemoryInjectionPolicy(args.injection_policy)) {
         return {
           content: [{ type: 'text', text: 'Invalid injection_policy.' }],
@@ -191,6 +205,10 @@ export const rememberTool = {
           ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
           : undefined,
         citations: cleanCitations(args.citations),
+        ...(isMemoryLevel(args.level) ? { level: args.level } : {}),
+        ...(Array.isArray(args.derived_from)
+          ? { derived_from: args.derived_from.filter((value: unknown): value is string => typeof value === 'string') }
+          : {}),
       });
       return {
         content: [

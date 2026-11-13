@@ -45,6 +45,7 @@ export function formatMemoryMetadata(
       citation.symbol ? ` (${citation.symbol})` : '',
     ].join('')))}`,
     `Supersedes: ${list(memory.supersedes)}`,
+    `Level: ${value(memory.level)}`,
     `Derived from: ${list(memory.derived_from)}`,
     `Source: ${value(memory.source)}`,
     `Session: ${value(memory.session_id)}`,

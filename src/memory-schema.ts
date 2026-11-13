@@ -28,6 +28,27 @@ export type MemoryInjectionPolicy = (typeof MEMORY_INJECTION_POLICIES)[number];
 export type MemoryVisibility = 'automatic' | 'request' | 'human' | 'audit';
 
 /**
+ * How a memory was derived. `explicit`: stated directly. `deductive`: follows
+ * from specific premises (`derived_from`). `inductive`: a generalization over
+ * at least two source memories. Absent means unknown (legacy).
+ */
+export const MEMORY_LEVELS = ['explicit', 'deductive', 'inductive'] as const;
+export type MemoryLevel = (typeof MEMORY_LEVELS)[number];
+export const MIN_INDUCTIVE_SOURCES = 2;
+
+export function isMemoryLevel(value: unknown): value is MemoryLevel {
+  return typeof value === 'string' && (MEMORY_LEVELS as readonly string[]).includes(value);
+}
+
+/**
+ * Confidence ceiling for a generalization: two sources support 0.7, each
+ * further source adds 0.1, up to 0.9. A pattern seen twice is not a certainty.
+ */
+export function inductiveConfidenceCap(sourceCount: number): number {
+  return Math.min(0.9, 0.5 + 0.1 * Math.max(MIN_INDUCTIVE_SOURCES, sourceCount));
+}
+
+/**
  * A pointer from a memory to the code it describes. `file` is relative to the
  * memory's project repository root, or absolute (`~/` allowed) for memories
  * without a project.
@@ -95,6 +116,7 @@ export interface ResolvedMemorySchema {
    * citations). Absent on legacy memories, which age from their last access.
    */
   last_validated?: string;
+  level?: MemoryLevel;
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -187,6 +209,7 @@ export function resolveMemorySchema(
     evidence_refs: stringArray(data.evidence_refs),
     ...(citations.length ? { citations } : {}),
     ...(lastValidated && Number.isFinite(Date.parse(lastValidated)) ? { last_validated: lastValidated } : {}),
+    ...(isMemoryLevel(data.level) ? { level: data.level } : {}),
     sensitivity,
     injection_policy: enumValue(
       data.injection_policy,

@@ -1,7 +1,9 @@
 import { createHash } from 'crypto';
 import {
+  MIN_INDUCTIVE_SOURCES,
   cleanCitations,
   defaultInjectionPolicy,
+  isMemoryLevel,
   deriveMemorySummary,
   isInjectionPolicyRelaxation,
   isMemoryInjectionPolicy,
@@ -9,6 +11,7 @@ import {
   isSensitivityRelaxation,
   type MemoryCitation,
   type MemoryInjectionPolicy,
+  type MemoryLevel,
   type MemorySensitivity,
 } from './memory-schema.js';
 import { sameProject } from './project.js';
@@ -34,6 +37,8 @@ export interface ExtractedMemoryDraft {
   expires_at?: string;
   evidence_refs: string[];
   citations?: MemoryCitation[];
+  level?: MemoryLevel;
+  derived_from?: string[];
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -107,10 +112,31 @@ function candidateInScope(memory: Memory, project: string): boolean {
   );
 }
 
+/**
+ * Derivation is an annotation, so a weak one is normalized rather than failing
+ * the plan: unknown source IDs are dropped and an under-supported inductive
+ * claim is downgraded (one source: deductive; none: no level).
+ */
+function normalizeDerivation(
+  value: Record<string, unknown>,
+  candidateIds: Set<string>,
+): { level?: MemoryLevel; derived_from?: string[] } {
+  const sources = cleanStrings(value.derived_from).filter((id) => candidateIds.has(id));
+  let level = isMemoryLevel(value.level) ? value.level : undefined;
+  if (level === 'inductive' && sources.length < MIN_INDUCTIVE_SOURCES) {
+    level = sources.length ? 'deductive' : undefined;
+  }
+  return {
+    ...(level ? { level } : {}),
+    ...(sources.length ? { derived_from: sources } : {}),
+  };
+}
+
 function validateDraft(
   raw: unknown,
   allowedEvidence: Set<string>,
   nowIso: string,
+  candidateIds: Set<string> = new Set(),
 ): ExtractedMemoryDraft | string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'memory must be an object';
   const value = raw as Record<string, unknown>;
@@ -154,6 +180,7 @@ function validateDraft(
   }
 
   const citations = cleanCitations(value.citations);
+  const derivation = normalizeDerivation(value, candidateIds);
   return {
     content,
     type: value.type as MemoryType,
@@ -166,6 +193,7 @@ function validateDraft(
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     evidence_refs: evidence,
     ...(citations.length ? { citations } : {}),
+    ...derivation,
     sensitivity,
     injection_policy: injectionPolicy,
   };
@@ -326,7 +354,7 @@ export function validateExtractionPlan(
             evidence_refs: context.turnIds.slice(-1),
           }
         : value.memory;
-      const memory = validateDraft(rawMemory, allowedEvidence, context.nowIso);
+      const memory = validateDraft(rawMemory, allowedEvidence, context.nowIso, new Set(byId.keys()));
       if (typeof memory === 'string') return { ok: false, error: `action ${index}: ${memory}` };
       const fingerprint = normalizedContent(memory.content);
       if (existingContent.has(fingerprint) || createdContent.has(fingerprint)) {
@@ -354,7 +382,7 @@ export function validateExtractionPlan(
       continue;
     }
 
-    const replacement = validateDraft(value.replacement, allowedEvidence, context.nowIso);
+    const replacement = validateDraft(value.replacement, allowedEvidence, context.nowIso, new Set(byId.keys()));
     if (typeof replacement === 'string') return { ok: false, error: `action ${index}: ${replacement}` };
     if (replacement.type !== target.type) {
       return { ok: false, error: `action ${index} changes type during supersession` };
