@@ -3,6 +3,7 @@ import { join, basename, relative, resolve } from 'path';
 import { existsSync } from 'fs';
 import { getVaultPath, ensureVaultStructure, listMemories } from './vault.js';
 import { listEpisodes } from './episodes.js';
+import { controlTokenFindings, secretFindings } from './content-guards.js';
 
 interface ExportManifest {
   version: string;
@@ -94,6 +95,15 @@ export async function importVault(
 
     if (existsSync(dest) && !opts?.merge) {
       skipped++;
+      continue;
+    }
+
+    // Imports copy files verbatim, bypassing saveMemory, so apply the same
+    // write-time guards here (dry runs report rejections too).
+    const text = await readFile(src, 'utf-8');
+    const rejected = [...secretFindings(text), ...controlTokenFindings(text)];
+    if (rejected.length) {
+      errors.push(`Rejected ${rel}: contains ${rejected.join(', ')}`);
       continue;
     }
 

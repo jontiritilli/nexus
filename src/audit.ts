@@ -12,6 +12,7 @@ import {
 import { embed, memoryEmbedText } from './embeddings.js';
 import { createCitationChecker, verifiedCitations, type CitationCheck } from './citations.js';
 import { readEvents } from './provenance.js';
+import { controlTokenFindings, secretFindings } from './content-guards.js';
 import { normalizeProjectId } from './project.js';
 import {
   isPruneCandidate,
@@ -1041,11 +1042,10 @@ function addHeuristicReviewActions(actions: AuditAction[], records: ScannedMemor
 }
 
 export function sensitiveEvidence(content: string): string[] {
-  const findings: string[] = [];
-  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(content)) findings.push('private-key block');
-  if (/\b(?:api[_ -]?key|password|secret|access[_ -]?token)\s*[:=]\s*[^\s]{6,}/i.test(content)) findings.push('credential-like assignment');
+  // Same patterns the write path rejects, so content stored before the guards
+  // existed is found and restricted; identity-like values are audit-only.
+  const findings = [...secretFindings(content), ...controlTokenFindings(content)];
   if (/\b\d{3}-\d{2}-\d{4}\b/.test(content)) findings.push('SSN-like value');
-  if (/\b(?:sk|ghp|github_pat)_[A-Za-z0-9_-]{16,}\b/.test(content)) findings.push('token-like value');
   return findings;
 }
 

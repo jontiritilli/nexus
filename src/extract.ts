@@ -15,6 +15,7 @@ import type { MemoryCitation } from './memory-schema.js';
 import { readEvents } from './provenance.js';
 import { readSessionInjections } from './metrics.js';
 import { createCitationChecker, verifiedCitations } from './citations.js';
+import { MemoryContentRejectedError } from './content-guards.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson, resolveModel } from './llm.js';
@@ -1084,6 +1085,13 @@ export async function extract(opts: {
           skipped++;
         }
       } catch (error) {
+        // Guarded content (credentials, control tokens) will never become
+        // storable on retry; drop the action instead of blocking the cursor.
+        if (error instanceof MemoryContentRejectedError) {
+          await log(`Skipped ${action.action} action: ${error.reasons.join(', ')}.`, paths.logPath);
+          skipped++;
+          continue;
+        }
         const message = `Memory action failed (${errorCode(error)}); cursor retained for retry.`;
         await log(message, paths.logPath);
         await recordFailureSafely(key, opts.sessionId, 'memory-write', message, paths, deps);

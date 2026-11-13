@@ -26,6 +26,7 @@ import {
   type MaintenanceEvent,
 } from './provenance.js';
 import { normalizeProjectId, sameProject } from './project.js';
+import { assertStorableContent } from './content-guards.js';
 import {
   MEMORY_SCHEMA_VERSION,
   cleanCitations,
@@ -336,6 +337,7 @@ export async function saveMemory(params: {
   provenance?: 'created' | 'suppress';
 }): Promise<Memory> {
   if (!TYPE_DIRS.includes(params.type)) throw new Error('Invalid memory type.');
+  assertStorableContent(params.content);
   if (params.tier !== undefined && !['global', 'project'].includes(params.tier)) {
     throw new Error('Invalid memory tier.');
   }
@@ -874,6 +876,7 @@ export async function updateMemory(
   patch: MemoryUpdatePatch,
   opts: { source?: 'manual' | 'extract'; sessionId?: string; evidenceRefs?: string[] } = {},
 ): Promise<Memory | null> {
+  if (patch.content !== undefined) assertStorableContent(patch.content);
   if (patch.status === 'superseded') {
     throw new Error('Use supersedeMemory() to update both sides of a supersession.');
   }

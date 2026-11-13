@@ -1,4 +1,5 @@
 import { saveMemory, type MemoryType, type Tier } from '../vault.js';
+import { findNearDuplicates, NEAR_DUPLICATE_THRESHOLD } from '../near-duplicates.js';
 import {
   MEMORY_INJECTION_POLICIES,
   MEMORY_SENSITIVITIES,
@@ -92,6 +93,10 @@ export const rememberTool = {
             required: ['file'],
           },
         },
+        allow_duplicate: {
+          type: 'boolean',
+          description: `Save even when an existing memory in the same scope is at least ${NEAR_DUPLICATE_THRESHOLD} similar. Prefer update_memory or supersede_memory on the match instead.`,
+        },
       },
       required: ['content', 'type'],
     },
@@ -149,10 +154,28 @@ export const rememberTool = {
           isError: true,
         };
       }
+      const tier = (args.tier as Tier) ?? 'global';
+      if (args.allow_duplicate !== true) {
+        const matches = await findNearDuplicates({ content, tags }, tier === 'project' ? args.project ?? '' : '');
+        if (matches.length) {
+          const lines = matches.map(({ memory, score }) =>
+            `- ${memory.id} (${memory.type}, similarity ${score.toFixed(3)}, ${memory.status}): ${memory.summary}`);
+          return {
+            content: [{
+              type: 'text',
+              text: [
+                `Not saved: ${matches.length} existing memor${matches.length === 1 ? 'y is' : 'ies are'} nearly identical in this scope.`,
+                ...lines,
+                'Merge with update_memory, replace with supersede_memory, or call save_memory again with allow_duplicate: true if this is genuinely distinct.',
+              ].join('\n'),
+            }],
+          };
+        }
+      }
       const memory = await saveMemory({
         content,
         type: args.type as MemoryType,
-        tier: (args.tier as Tier) ?? 'global',
+        tier,
         project: args.project ?? '',
         tags,
         title: args.title,

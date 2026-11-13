@@ -301,6 +301,30 @@ One Claude call runs per batch. The resulting plans are concatenated into a sing
 
 The CLI (`--weight`, `--confidence`) rejects non-numeric or out-of-range values at parse time with a clear error — nothing is written. The MCP `save_memory` tool returns a tool error on bad input. As a last line of defense, `saveMemory` in the vault coerces any non-finite value (NaN, Infinity, undefined) to its default (weight: 0.5, confidence: 1.0) before writing to disk.
 
+### Write-time guards
+
+Memories are injected into model context, so content that must never reach a prompt is
+rejected before it is written. `saveMemory`, content updates (`update_memory`, `nexus edit`,
+reflection, audit repairs), and `nexus import` all apply the same checks:
+
+| Rejected | Examples |
+|---|---|
+| Credentials | private-key blocks, `password = …` style assignments, Anthropic/API secret keys, GitHub, AWS, and Slack tokens, JSON Web Tokens, `Bearer …` values |
+| Model-control tokens | `<\|im_start\|>`-style special tokens, `[INST]`/`<<SYS>>`, `Human:`/`Assistant:` turn markers at line start, harness tags such as `<system-reminder>` |
+
+A rejected save writes nothing and returns `Memory content rejected: contains …`. Describe the
+value instead of including it ("the PAT is in the keychain item X"); markers can be named without
+their delimiters. Extraction skips a rejected memory and continues; import reports it as an error
+and copies the rest. The audit's `sensitive-content` detector uses the same patterns to find
+anything stored before the guards existed.
+
+### Near-duplicate check on `save_memory`
+
+Before saving, `save_memory` looks for existing memories in the same scope with similarity
+≥ 0.9 (the threshold extraction uses). If any exist, it saves nothing and lists them with their
+IDs, similarity, and summary, so the caller can `update_memory` or `supersede_memory` instead.
+Pass `allow_duplicate: true` to save anyway. Without a vector index the check is skipped.
+
 ---
 
 ## Confidence

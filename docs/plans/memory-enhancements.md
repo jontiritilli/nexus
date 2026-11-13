@@ -59,7 +59,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | E4 | Token-budgeted, full-content injection | Honcho `context(tokens)` | M | — | done | optional | n/a | — | Budgeted assembly; full body or summary instead of 100-char first line |
 | E5 | Core card (always-injected, capped) | Honcho peer card | M | E4 | done | required | done | — | ≤ 40 short prefixed lines per scope |
 | E6 | Background dream pass with run log | Copilot Dreaming; Honcho dreams | M | E1, E3 | done | required | done | — | Gated on threshold + cooldown + idle; see open decision D1 |
-| E7 | Write-time guards | Copilot secret/control-token filters | M | — | proposed | required | proposed | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
+| E7 | Write-time guards | Copilot secret/control-token filters | M | — | done | required | done | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
 | E8 | Derivation levels and source links | Honcho explicit/deductive/inductive | L | E6 | proposed | optional | proposed | — | `level` + `derived_from[]`; induction needs ≥ 2 sources |
 | E9 | Writer identity and Codex extraction | Copilot root-agent writes; Honcho observers | L | — | proposed | optional | proposed | — | `observer` field (claude / codex / subagent); Codex transcript parser |
 | E10 | Git-remote project scoping | Copilot repo scope | L | — | proposed | required | proposed | — | Derive `canonical_project_id` from remote, fall back to directory |
@@ -122,6 +122,7 @@ Record each rehearsal and live apply here.
 | 2026-11-12 | baseline (pre-E1) | live | `a1d3317e…`, `19dc6dfa…` | 23 | 12 safe + 4 reviewed (3 archive, 1 delete) | — | Remaining 7 resolved by hand: 4 duplicate pairs were already linked (detector now skips lineage), 1 supersession link, 3 compound splits (02c93760 → 6, c5a7c183 → 6, 13e09053 → 2) with inbound wikilinks repointed. Final `audit run`: 0 proposed |
 | 2026-11-13 | E2 | rehearsal, then live | `2a96b7fa…` | 38 | 38 citation-backfill | — | Rehearsal first proposed 42; build output, logs, archives, and `.env` paths excluded before live. All 38 cited memories validate |
 | 2026-11-13 | E3 | rehearsal, then live | — | 237 | 235 validation-backfill + 2 citation-backfill | — | Prune candidates 0 before and 0 after, confirming the seed preserves eligibility |
+| 2026-11-13 | E7 | live (read-only scan) | — | 0 | — | — | `sensitive-content` with the shared guard patterns flagged nothing across the vault |
 
 ## Items
 
@@ -277,3 +278,4 @@ provenance.
 | 2026-11-13 | E4 done with D3 decided; backfill n/a because summaries are already materialized for every memory |
 | 2026-11-13 | E5 done; global card approved by the user |
 | 2026-11-13 | E6 done with D1 decided; first live run gated on idle time |
+| 2026-11-13 | E7 done; corpus scan with the new patterns found no stored credentials or control tokens |

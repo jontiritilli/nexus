@@ -592,6 +592,30 @@ describe('extract reliability (P0-B)', () => {
     });
   });
 
+  it('skips a guarded memory without failing the extraction', async () => {
+    const { extract } = await import('./extract.js');
+    const { MemoryContentRejectedError } = await import('./content-guards.js');
+    const deps = runtime({
+      callClaude: vi.fn(async () => response({
+        actions: [
+          { action: 'create', memory: { ...memoryPayload, content: 'Leaked credential', evidence_refs: ['uuid-2'] } },
+          { action: 'create', memory: { ...memoryPayload, content: 'A second durable fact', title: 'second', evidence_refs: ['uuid-2'] } },
+        ],
+        episode: null,
+      })),
+      saveMemory: vi.fn()
+        .mockRejectedValueOnce(new MemoryContentRejectedError(['GitHub token']))
+        .mockResolvedValueOnce({ id: 'saved-second' } as any),
+    });
+
+    await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+      status: 'success',
+      saved: 1,
+      skipped: 1,
+    });
+    expect(await readFile(paths.logPath, 'utf-8')).toContain('Skipped create action: GitHub token');
+  });
+
   it('stores only proposed citations that resolve in the working tree', async () => {
     const { extract } = await import('./extract.js');
     const devRoot = join(tempDir, 'dev');
