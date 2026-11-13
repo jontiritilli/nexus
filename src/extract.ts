@@ -7,9 +7,12 @@ import {
   listMemories,
   updateMemory,
   supersedeMemory,
+  applyFeedback,
   type Memory,
   type MemoryUpdatePatch,
 } from './vault.js';
+import { readEvents } from './provenance.js';
+import { readSessionInjections } from './metrics.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
@@ -32,6 +35,7 @@ import {
 } from './extract-state.js';
 import {
   deterministicExtractionEpisodeId,
+  deterministicExtractionFeedbackId,
   deterministicExtractionMemoryId,
   validateExtractionPlan,
   type ExtractedMemoryDraft,
@@ -43,6 +47,11 @@ export const SIMILARITY_THRESHOLD = 0.9;
 const EXTRACT_METRICS_CAP = 1000;
 
 const DEFAULT_EXTRACT_MODEL = 'claude-haiku-4-5';
+const MAX_FEEDBACK_TARGETS = 30;
+// The context hook records an injection just before the prompt it answers is
+// written to the transcript, so the window opens slightly before the first turn.
+const INJECTION_LEAD_MS = 2 * 60 * 1000;
+const INJECTION_TRAIL_MS = 60 * 1000;
 
 function resolveExtractModel(): string {
   return (
@@ -65,12 +74,14 @@ interface TranscriptMessage {
     content: string | Array<{ type: string; text?: string }>;
   };
   uuid?: string;
+  timestamp?: string;
 }
 
 export interface TranscriptTurn {
   role: 'user' | 'assistant';
   text: string;
   uuid?: string;
+  timestamp?: string;
 }
 
 async function log(msg: string, logPath = resolveExtractPaths().logPath): Promise<void> {
@@ -146,6 +157,7 @@ export function readTranscriptTurns(
       role: r.type as 'user' | 'assistant',
       text: text.slice(0, 2000),
       ...(r.uuid ? { uuid: r.uuid } : {}),
+      ...(typeof r.timestamp === 'string' ? { timestamp: r.timestamp } : {}),
     };
   }).filter((t) => t.text.length > 0);
 
@@ -184,6 +196,17 @@ RULES:
 - An episode should only be saved if meaningful work landed (code committed, design finalized, non-obvious insight established)
 - If nothing worth saving was discussed, return an ignore action and null episode
 
+FEEDBACK ON INJECTED MEMORIES:
+- INJECTED MEMORIES were shown to the assistant as context during these turns
+- Return a feedback action only when the conversation shows how a memory fared:
+  helpful = the assistant visibly relied on it and it held up, or the user confirmed it
+  wrong = the user corrected it or the conversation contradicted it
+  stale = it was true once but the conversation shows it is now outdated
+- Silence is not a verdict: give no feedback for memories the conversation did not touch
+- Feedback must cite evidence_refs from the transcript turn UUIDs
+- Use only injected memory IDs exactly as supplied; at most one verdict per memory
+- When a memory needs new content, use update or supersede on a candidate instead of feedback
+
 Respond ONLY with valid JSON matching this schema exactly:
 {
   "actions": [
@@ -216,6 +239,8 @@ Respond ONLY with valid JSON matching this schema exactly:
       "sensitivity": "normal|personal|confidential|restricted",
       "injection_policy": "automatic|on_request|never"
     } },
+    { "action": "feedback", "id": "injected-memory-id", "outcome": "helpful|wrong|stale",
+      "evidence_refs": ["exact-turn-uuid"], "reason": "what in the conversation shows this" },
     { "action": "ignore", "reason": "why no durable change is appropriate" }
   ],
   "episode": {
@@ -230,6 +255,7 @@ If no episode should be saved, set "episode" to null.`;
 export function buildExtractionUserMessage(
   turns: TranscriptTurn[],
   existingMemories: Memory[],
+  injectedMemories: Memory[] = [],
 ): string {
   const existing = existingMemories
     .slice(0, 40)
@@ -252,13 +278,28 @@ export function buildExtractionUserMessage(
     }))
     .join('\n');
 
+  const injected = injectedMemories
+    .slice(0, MAX_FEEDBACK_TARGETS)
+    .map((memory) => JSON.stringify({
+      id: memory.id,
+      type: memory.type,
+      title: memory.title,
+      summary: memory.summary,
+      content: memory.content.slice(0, 600),
+    }))
+    .join('\n');
+
   const convo = turns
     .map((turn) => `${turn.role.toUpperCase()} [turn:${turn.uuid ?? 'unavailable'}]: ${turn.text}`)
     .join('\n\n');
 
+  const injectedSection = injected
+    ? `\nINJECTED MEMORIES (use only these IDs for feedback):\n${injected}\n`
+    : '';
+
   return `MEMORY CANDIDATES (use only these IDs for update or supersede):
 ${existing || '(none yet)'}
-
+${injectedSection}
 CONVERSATION:
 ${convo}`;
 }
@@ -435,6 +476,8 @@ export interface ExtractOutcome {
     | ExtractionFailureKind;
   saved: number;
   skipped: number;
+  /** Validated-use verdicts applied to injected memories. */
+  feedback?: number;
   transcriptKey: string;
 }
 
@@ -448,6 +491,9 @@ export interface ExtractDependencies {
   updateMemory: typeof updateMemory;
   supersedeMemory: typeof supersedeMemory;
   saveEpisode: typeof saveEpisode;
+  applyFeedback: typeof applyFeedback;
+  readEvents: typeof readEvents;
+  readSessionInjections: typeof readSessionInjections;
   findBatchDuplicates: typeof findBatchDuplicates;
   findIntraBatchDuplicates: typeof findIntraBatchDuplicates;
   embed: typeof embed;
@@ -466,6 +512,9 @@ const DEFAULT_EXTRACT_DEPENDENCIES: ExtractDependencies = {
   updateMemory,
   supersedeMemory,
   saveEpisode,
+  applyFeedback,
+  readEvents,
+  readSessionInjections,
   findBatchDuplicates,
   findIntraBatchDuplicates,
   embed,
@@ -476,6 +525,25 @@ const DEFAULT_EXTRACT_DEPENDENCIES: ExtractDependencies = {
 
 function errorCode(error: unknown): string {
   return (error as NodeJS.ErrnoException).code ?? 'I/O error';
+}
+
+async function injectedDuringTurns(
+  sessionId: string | undefined,
+  turns: TranscriptTurn[],
+  deps: Pick<ExtractDependencies, 'readSessionInjections' | 'getMemory'>,
+): Promise<Memory[]> {
+  if (!sessionId) return [];
+  const times = turns
+    .map((turn) => Date.parse(turn.timestamp ?? ''))
+    .filter((ms) => Number.isFinite(ms));
+  if (!times.length) return [];
+  const ids = await deps.readSessionInjections(
+    sessionId,
+    Math.min(...times) - INJECTION_LEAD_MS,
+    Math.max(...times) + INJECTION_TRAIL_MS,
+  );
+  const memories = await Promise.all(ids.slice(0, MAX_FEEDBACK_TARGETS).map((id) => deps.getMemory(id)));
+  return memories.filter((memory): memory is Memory => Boolean(memory));
 }
 
 function sameStringValues(left: string[], right: string[]): boolean {
@@ -565,7 +633,15 @@ export async function extract(opts: {
     reason?: ExtractOutcome['reason'],
     saved = 0,
     skipped = 0,
-  ): ExtractOutcome => ({ status, reason, saved, skipped, transcriptKey: key });
+    feedback = 0,
+  ): ExtractOutcome => ({
+    status,
+    reason,
+    saved,
+    skipped,
+    ...(feedback ? { feedback } : {}),
+    transcriptKey: key,
+  });
 
   let lease;
   try {
@@ -691,6 +767,7 @@ export async function extract(opts: {
     }
 
     let candidates: Memory[];
+    let injectedIds: string[];
     let result: ExtractionModelResult;
     let planCursor = transcript.lastUuid;
     if (pendingPlan) {
@@ -716,6 +793,7 @@ export async function extract(opts: {
         return outcome('failed', 'state-io');
       }
       result = pendingPlan.result as ExtractionModelResult;
+      injectedIds = pendingPlan.injected_ids ?? [];
       await log(`Resuming validated extraction plan at cursor ${planCursor}.`, paths.logPath);
     } else {
       candidates = await selectExtractionCandidates(
@@ -724,10 +802,19 @@ export async function extract(opts: {
         existing,
         { embed: deps.embed, searchSimilar: deps.searchSimilar },
       );
+      let injected: Memory[];
+      try {
+        injected = await injectedDuringTurns(opts.sessionId, transcript.turns, deps);
+      } catch (error) {
+        // Feedback is optional; a metrics read failure must not block extraction.
+        await log(`Injected memories unavailable for feedback (${errorCode(error)}).`, paths.logPath);
+        injected = [];
+      }
+      injectedIds = injected.map((memory) => memory.id);
       const model = resolveExtractModel();
-      const userMessage = buildExtractionUserMessage(transcript.turns, candidates);
+      const userMessage = buildExtractionUserMessage(transcript.turns, candidates, injected);
       await log(
-        `Extracting ${transcript.turns.length} new turns with ${candidates.length} candidates (session: ${opts.sessionId ?? 'unknown'}, transcript: ${key}, model: ${model}).`,
+        `Extracting ${transcript.turns.length} new turns with ${candidates.length} candidates and ${injectedIds.length} injected (session: ${opts.sessionId ?? 'unknown'}, transcript: ${key}, model: ${model}).`,
         paths.logPath,
       );
 
@@ -776,6 +863,7 @@ export async function extract(opts: {
       project,
       turnIds,
       nowIso: planNow.toISOString(),
+      injectedIds,
     });
     if (!plan.ok) {
       const message = `Claude returned an invalid extraction plan: ${plan.error}`;
@@ -789,6 +877,7 @@ export async function extract(opts: {
         await recordPendingExtractionPlan(key, opts.sessionId, {
           cursor: planCursor,
           candidate_ids: candidates.map((memory) => memory.id),
+          injected_ids: injectedIds,
           result,
         }, paths, planNow);
       } catch (error) {
@@ -801,6 +890,10 @@ export async function extract(opts: {
 
     let saved = 0;
     let skipped = plan.collapsed;
+    let feedbackApplied = 0;
+    if (plan.droppedFeedback) {
+      await log(`Dropped ${plan.droppedFeedback} uncited or invalid feedback verdict(s).`, paths.logPath);
+    }
     const savedMemoryIds: string[] = [];
     const createActions = plan.actions.filter(
       (action): action is Extract<ExtractionAction, { action: 'create' }> => action.action === 'create',
@@ -838,6 +931,29 @@ export async function extract(opts: {
       }
 
       try {
+        if (action.action === 'feedback') {
+          const feedbackId = deterministicExtractionFeedbackId(key, planCursor, action.id, action.outcome);
+          const prior = await deps.readEvents(vaultPath, { memoryId: action.id });
+          if (prior.some((event) => event.feedback_id === feedbackId)) {
+            skipped++;
+            continue;
+          }
+          const judged = await deps.applyFeedback(action.id, action.outcome, {
+            source: 'extract',
+            sessionId: opts.sessionId,
+            evidenceRefs: action.evidence_refs,
+            feedbackId,
+          });
+          if (!judged) {
+            await log(`Feedback target ${action.id} no longer exists; verdict skipped.`, paths.logPath);
+            skipped++;
+            continue;
+          }
+          await log(`Feedback ${action.outcome} on ${action.id}.`, paths.logPath);
+          feedbackApplied++;
+          continue;
+        }
+
         if (action.action === 'create') {
           const id = deterministicExtractionMemoryId(
             key,
@@ -952,7 +1068,7 @@ export async function extract(opts: {
         const message = `Memory action failed (${errorCode(error)}); cursor retained for retry.`;
         await log(message, paths.logPath);
         await recordFailureSafely(key, opts.sessionId, 'memory-write', message, paths, deps);
-        return outcome('failed', 'memory-write', saved, skipped);
+        return outcome('failed', 'memory-write', saved, skipped, feedbackApplied);
       }
     }
 
@@ -988,8 +1104,8 @@ export async function extract(opts: {
       return outcome('failed', 'state-io', saved, skipped);
     }
 
-    await log(`Done: ${saved} saved, ${skipped} skipped.`, paths.logPath);
-    return outcome('success', undefined, saved, skipped);
+    await log(`Done: ${saved} saved, ${skipped} skipped, ${feedbackApplied} feedback.`, paths.logPath);
+    return outcome('success', undefined, saved, skipped, feedbackApplied);
   } catch (error) {
     // A Stop hook must never fail the host application. Keep unexpected errors
     // observable and retain the cursor so a later, bounded retry can recover.

@@ -499,6 +499,7 @@ export function runCli() {
     .action(async (query: string | undefined, opts) => {
       const startMs = Date.now();
       let resolvedQuery = query?.trim() || '';
+      let sessionId: string | undefined;
       let activeProject = opts.project
         ? normalizeProjectId(opts.project)
         : deriveProjectFromCwd(process.cwd()).project;
@@ -509,6 +510,7 @@ export function runCli() {
         try {
           const parsed = JSON.parse(raw);
           resolvedQuery = (parsed.prompt || parsed.message || '').slice(0, 400);
+          if (typeof parsed.session_id === 'string') sessionId = parsed.session_id;
         } catch {
           resolvedQuery = raw.trim().slice(0, 400);
         }
@@ -665,6 +667,7 @@ export function runCli() {
         memoryCount: allMemories.length,
         estimatedTokens: Math.round(lines.join('\n').length / 4),
         memoryIds: allMemories.map((m: any) => m.id),
+        ...(sessionId ? { sessionId } : {}),
         ...(embedMs !== undefined ? { embedMs } : {}),
         ...(searchMs !== undefined ? { searchMs } : {}),
         semantic: semanticRan,

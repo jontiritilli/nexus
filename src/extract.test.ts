@@ -307,6 +307,9 @@ describe('extract reliability (P0-B)', () => {
       updateMemory: vi.fn(async () => ({ id: 'updated-memory' } as any)),
       supersedeMemory: vi.fn(async () => ({ changed: true } as any)),
       saveEpisode: vi.fn(async () => ({ id: 'saved-episode' } as any)),
+      applyFeedback: vi.fn(async (id: string) => ({ id } as any)),
+      readEvents: vi.fn(async () => []),
+      readSessionInjections: vi.fn(async () => []),
       embed: vi.fn(async () => [1, 0]),
       searchSimilar: vi.fn(async () => []),
       now: () => new Date('2026-09-08T12:00:00.000Z'),
@@ -512,6 +515,81 @@ describe('extract reliability (P0-B)', () => {
     expect(deps.saveMemory).not.toHaveBeenCalled();
     expect(deps.updateMemory).not.toHaveBeenCalled();
     expect(deps.supersedeMemory).not.toHaveBeenCalled();
+  });
+
+  describe('validated-use feedback (E1)', () => {
+    const timedTranscript = [
+      { type: 'user', uuid: 'uuid-1', timestamp: '2026-09-08T11:58:00.000Z', message: { content: 'use the env sync rule' } },
+      { type: 'assistant', uuid: 'uuid-2', timestamp: '2026-09-08T11:59:00.000Z', message: { content: 'updated .env and .env.example' } },
+    ];
+
+    it('shows injected memories to the model and applies cited verdicts with provenance', async () => {
+      const { extract } = await import('./extract.js');
+      const { deterministicExtractionFeedbackId } = await import('./extraction-actions.js');
+      const { transcriptKey } = await import('./extract-state.js');
+      await writeTranscript(timedTranscript);
+      const injected = memoryRecord('injected-env-sync');
+      const deps = runtime({
+        readSessionInjections: vi.fn(async () => [injected.id]),
+        getMemory: vi.fn(async (id: string) => id === injected.id ? injected : null),
+        callClaude: vi.fn(async () => response({
+          actions: [{ action: 'feedback', id: injected.id, outcome: 'helpful', evidence_refs: ['uuid-2'] }],
+          episode: null,
+        })),
+      });
+
+      await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+        status: 'success',
+        feedback: 1,
+      });
+      expect(deps.readSessionInjections).toHaveBeenCalledWith(
+        'session',
+        Date.parse('2026-09-08T11:56:00.000Z'),
+        Date.parse('2026-09-08T12:00:00.000Z'),
+      );
+      expect(deps.callClaude.mock.calls[0][0].prompt).toContain('INJECTED MEMORIES');
+      expect(deps.callClaude.mock.calls[0][0].prompt).toContain(injected.id);
+      expect(deps.applyFeedback).toHaveBeenCalledWith(injected.id, 'helpful', {
+        source: 'extract',
+        sessionId: 'session',
+        evidenceRefs: ['uuid-2'],
+        feedbackId: deterministicExtractionFeedbackId(transcriptKey(transcriptPath), 'uuid-2', injected.id, 'helpful'),
+      });
+    });
+
+    it('does not reapply a verdict already recorded in provenance', async () => {
+      const { extract } = await import('./extract.js');
+      const { deterministicExtractionFeedbackId } = await import('./extraction-actions.js');
+      const { transcriptKey } = await import('./extract-state.js');
+      await writeTranscript(timedTranscript);
+      const injected = memoryRecord('injected-env-sync');
+      const feedbackId = deterministicExtractionFeedbackId(transcriptKey(transcriptPath), 'uuid-2', injected.id, 'wrong');
+      const deps = runtime({
+        readSessionInjections: vi.fn(async () => [injected.id]),
+        getMemory: vi.fn(async (id: string) => id === injected.id ? injected : null),
+        readEvents: vi.fn(async () => [{ memory_id: injected.id, event: 'feedback', feedback_id: feedbackId }]),
+        callClaude: vi.fn(async () => response({
+          actions: [{ action: 'feedback', id: injected.id, outcome: 'wrong', evidence_refs: ['uuid-1'] }],
+          episode: null,
+        })),
+      });
+
+      await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+        status: 'success',
+        skipped: 1,
+      });
+      expect(deps.applyFeedback).not.toHaveBeenCalled();
+    });
+
+    it('skips the injection lookup without a session and still extracts', async () => {
+      const { extract } = await import('./extract.js');
+      await writeTranscript(timedTranscript);
+      const deps = runtime();
+
+      await expect(extract({ transcriptPath, paths, deps })).resolves.toMatchObject({ status: 'success' });
+      expect(deps.readSessionInjections).not.toHaveBeenCalled();
+      expect(deps.callClaude.mock.calls[0][0].prompt).not.toContain('INJECTED MEMORIES');
+    });
   });
 
   it('applies grounded update actions in place with extraction provenance', async () => {

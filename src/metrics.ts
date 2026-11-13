@@ -12,6 +12,8 @@ export interface InjectionRecord {
   memoryCount: number;
   estimatedTokens: number;
   memoryIds: string[];
+  /** Host session that received the injection, so extraction can judge it later. */
+  sessionId?: string;
   embedMs?: number;
   searchMs?: number;
   semantic?: boolean;
@@ -80,6 +82,27 @@ export async function readMetrics(
   } catch {
     return [];
   }
+}
+
+/**
+ * Memory IDs injected into one session between `fromMs` and `toMs`, in first
+ * injection order. Records without a session ID cannot be attributed and are
+ * skipped.
+ */
+export async function readSessionInjections(
+  sessionId: string,
+  fromMs: number,
+  toMs: number,
+  opts?: MetricsStorageOptions,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const record of await readMetrics(opts)) {
+    if (record.sessionId !== sessionId) continue;
+    const ts = Date.parse(record.ts);
+    if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) continue;
+    for (const id of record.memoryIds) ids.add(id);
+  }
+  return [...ids];
 }
 
 export function summarize(records: InjectionRecord[]): MetricsSummary {

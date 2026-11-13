@@ -58,6 +58,8 @@ export interface TranscriptExtractState {
 export interface PendingExtractionPlan {
   cursor: string;
   candidate_ids: string[];
+  /** Memories injected during the planned turns; absent on pre-E1 plans. */
+  injected_ids?: string[];
   result: unknown;
   created_at: string;
 }
@@ -143,6 +145,9 @@ function normalizeTranscriptState(
       typeof plan.cursor !== 'string' ||
       !Array.isArray(plan.candidate_ids) ||
       plan.candidate_ids.some((id) => typeof id !== 'string') ||
+      (plan.injected_ids !== undefined && (
+        !Array.isArray(plan.injected_ids) || plan.injected_ids.some((id) => typeof id !== 'string')
+      )) ||
       typeof plan.created_at !== 'string' ||
       !Number.isFinite(Date.parse(plan.created_at)) ||
       plan.result === undefined
@@ -152,6 +157,7 @@ function normalizeTranscriptState(
     pendingPlan = {
       cursor: plan.cursor,
       candidate_ids: [...new Set(plan.candidate_ids as string[])],
+      ...(plan.injected_ids ? { injected_ids: [...new Set(plan.injected_ids as string[])] } : {}),
       result: plan.result,
       created_at: plan.created_at,
     };

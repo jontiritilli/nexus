@@ -49,6 +49,27 @@ Wrong and stale feedback no longer deletes the record. Contested and archived
 memories remain available for human audit but are excluded from ordinary model
 retrieval.
 
+#### Feedback from extraction (validated use)
+
+Being injected is not evidence that a memory helped. After each turn, extraction
+also judges the memories that were injected during the turns it processes:
+
+- The context hook records the host `session_id` with each injection in
+  `~/.nexus/metrics.jsonl`. Extraction selects that session's injections from
+  two minutes before the first new turn to one minute after the last, and shows
+  up to 30 of them to the model as `INJECTED MEMORIES`.
+- The model may return `feedback` actions (`helpful`, `wrong`, `stale`) for
+  those IDs only, each citing transcript turn UUIDs. Uncited verdicts, unknown
+  IDs, repeated verdicts, and verdicts on a memory the same plan also updates or
+  supersedes are dropped without failing the plan.
+- Silence is not a downvote: injected memories the conversation never touched
+  get no verdict.
+- Verdicts apply through the same path as manual feedback and are recorded in
+  provenance with `source: extract`, the session, the evidence, and a
+  deterministic `feedback_id`, so a resumed plan never applies a verdict twice.
+
+Injections recorded before this change carry no session ID and are never judged.
+
 ### 5. Retroactive audit and migration
 
 P2 adds a proposal-first workflow for cleaning memories already in the vault.

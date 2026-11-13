@@ -1656,9 +1656,17 @@ export async function pruneMemories(opts?: {
 
 export type FeedbackOutcome = 'helpful' | 'wrong' | 'stale';
 
+export interface FeedbackOptions {
+  source?: 'manual' | 'extract';
+  sessionId?: string;
+  evidenceRefs?: string[];
+  feedbackId?: string;
+}
+
 export async function applyFeedback(
   id: string,
   outcome: FeedbackOutcome,
+  opts: FeedbackOptions = {},
 ): Promise<Memory | null> {
   const vaultPath = await getVaultPath();
   const updated = await withMemoryLock(vaultPath, id, async () => {
@@ -1711,6 +1719,10 @@ export async function applyFeedback(
       memory_id: id,
       event: 'feedback',
       outcome,
+      ...(opts.source ? { source: opts.source } : {}),
+      ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+      ...(opts.evidenceRefs?.length ? { evidence_refs: opts.evidenceRefs } : {}),
+      ...(opts.feedbackId ? { feedback_id: opts.feedbackId } : {}),
       fields: [
         ...(outcome === 'helpful' || outcome === 'wrong' ? ['weight'] : []),
         ...(outcome === 'wrong' || outcome === 'stale' ? ['confidence'] : []),

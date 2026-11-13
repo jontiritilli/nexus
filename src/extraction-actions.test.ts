@@ -196,6 +196,62 @@ describe('lifecycle-aware extraction validation', () => {
   });
 });
 
+describe('validated-use feedback (E1)', () => {
+  const feedbackContext = { ...context, injectedIds: ['injected-a', 'injected-b', 'existing'] };
+
+  it('accepts cited verdicts on injected memories and appends them after other actions', () => {
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'feedback', id: 'injected-a', outcome: 'helpful', evidence_refs: ['turn-2'], reason: 'applied it' },
+        { action: 'create', memory: draft },
+        { action: 'feedback', id: 'injected-b', outcome: 'wrong', evidence_refs: ['turn:turn-1'] },
+      ],
+      episode: null,
+    }, feedbackContext);
+
+    expect(result).toMatchObject({
+      ok: true,
+      droppedFeedback: 0,
+      actions: [
+        { action: 'create' },
+        { action: 'feedback', id: 'injected-a', outcome: 'helpful', evidence_refs: ['turn-2'], reason: 'applied it' },
+        { action: 'feedback', id: 'injected-b', outcome: 'wrong', evidence_refs: ['turn-1'] },
+      ],
+    });
+  });
+
+  it('drops uncited, unknown, repeated, invalid, and conflicting verdicts without failing the plan', () => {
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'feedback', id: 'injected-a', outcome: 'helpful', evidence_refs: [] },
+        { action: 'feedback', id: 'injected-a', outcome: 'helpful', evidence_refs: ['not-a-turn'] },
+        { action: 'feedback', id: 'never-injected', outcome: 'helpful', evidence_refs: ['turn-1'] },
+        { action: 'feedback', id: 'injected-b', outcome: 'useful', evidence_refs: ['turn-1'] },
+        { action: 'feedback', id: 'injected-b', outcome: 'stale', evidence_refs: ['turn-1'] },
+        { action: 'feedback', id: 'injected-b', outcome: 'wrong', evidence_refs: ['turn-2'] },
+        { action: 'update', id: 'existing', patch: { content: 'Clearer existing content.', evidence_refs: ['turn-1'] } },
+        { action: 'feedback', id: 'existing', outcome: 'wrong', evidence_refs: ['turn-1'] },
+      ],
+      episode: null,
+    }, feedbackContext);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.droppedFeedback).toBe(6);
+    expect(result.actions.filter((action) => action.action === 'feedback')).toEqual([
+      { action: 'feedback', id: 'injected-b', outcome: 'stale', evidence_refs: ['turn-1'] },
+    ]);
+  });
+
+  it('accepts no feedback when nothing was injected', () => {
+    const result = validateExtractionPlan({
+      actions: [{ action: 'feedback', id: 'injected-a', outcome: 'helpful', evidence_refs: ['turn-1'] }],
+      episode: null,
+    }, context);
+    expect(result).toMatchObject({ ok: true, actions: [], droppedFeedback: 1 });
+  });
+});
+
 describe('deterministic extraction identity', () => {
   it('is stable for retries and differs across actions and cursors', () => {
     const first = deterministicExtractionMemoryId('transcript', 'cursor', 0, 'Content');

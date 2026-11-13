@@ -53,7 +53,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | ID | Enhancement | Inspired by | Priority | Depends on | Status | Backfill | Backfill status | PR | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | E0 | Stable audit fingerprint (prerequisite) | — | H | — | done | none | n/a | — | Exclude volatile access/decay fields from `fingerprintVault` so backfill plans survive hook turns |
-| E1 | Validated-use feedback from extraction | Copilot votes; Honcho evidence | H | — | proposed | optional | proposed | — | Extractor emits helpful/wrong/stale verdicts for memories injected that turn |
+| E1 | Validated-use feedback from extraction | Copilot votes; Honcho evidence | H | — | in review | optional | n/a | — | Extractor emits helpful/wrong/stale verdicts for memories injected that turn |
 | E2 | Code citations with read-time validation | Copilot citations | H | — | proposed | required | proposed | — | `citations[]` field; cheap file/symbol check before injection |
 | E3 | Expiry and prune keyed to validated use | Copilot 90-day upvote-reset | H | E1 | proposed | required | proposed | — | Replace access-based horizon with `last_validated`; grace period (D4) |
 | E4 | Token-budgeted, full-content injection | Honcho `context(tokens)` | M | — | proposed | optional | proposed | — | Budgeted assembly; full body or summary instead of 100-char first line |
@@ -269,3 +269,4 @@ provenance.
 | 2026-11-12 | Initial backlog from Copilot Memory / Dreaming / Honcho review |
 | 2026-11-12 | Added existing-memory backfill rules, per-item backfill, backfill log, and D4 |
 | 2026-11-12 | E0 done; added `nexus audit run` as the bulk backfill runner; first rehearsal logged |
+| 2026-11-12 | E1 implemented (in review); backfill marked n/a: legacy injections carry no session ID, so there is nothing to replay |

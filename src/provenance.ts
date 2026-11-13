@@ -9,6 +9,8 @@ export interface ProvenanceEvent {
   session_id?: string;
   fields?: string[];
   outcome?: 'helpful' | 'wrong' | 'stale';
+  /** Stable identity of an extraction verdict, so a replayed plan applies it once. */
+  feedback_id?: string;
   from?: number;
   to?: number;
   derived_from?: string[];

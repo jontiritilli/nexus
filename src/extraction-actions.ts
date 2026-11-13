@@ -45,7 +45,12 @@ export type ExtractionAction =
   | { action: 'create'; memory: ExtractedMemoryDraft }
   | { action: 'update'; id: string; patch: MemoryUpdatePatch & { evidence_refs: string[] } }
   | { action: 'supersede'; id: string; replacement: ExtractedMemoryDraft }
-  | { action: 'ignore'; reason: string };
+  | { action: 'ignore'; reason: string }
+  | { action: 'feedback'; id: string; outcome: ExtractionFeedbackOutcome; evidence_refs: string[]; reason?: string };
+
+export type ExtractionFeedbackOutcome = 'helpful' | 'wrong' | 'stale';
+
+const FEEDBACK_OUTCOMES: ExtractionFeedbackOutcome[] = ['helpful', 'wrong', 'stale'];
 
 export interface ExtractionModelResult {
   actions?: unknown[];
@@ -55,7 +60,14 @@ export interface ExtractionModelResult {
 }
 
 export type ValidatedExtractionPlan =
-  | { ok: true; actions: ExtractionAction[]; episode: ExtractedEpisode | null; collapsed: number }
+  | {
+    ok: true;
+    actions: ExtractionAction[];
+    episode: ExtractedEpisode | null;
+    collapsed: number;
+    /** Feedback verdicts rejected as uncited, unknown, or conflicting. */
+    droppedFeedback: number;
+  }
   | { ok: false; error: string };
 
 function cleanStrings(value: unknown): string[] {
@@ -254,6 +266,8 @@ export function validateExtractionPlan(
     project: string;
     turnIds: string[];
     nowIso: string;
+    /** Memories injected during these turns; the only valid feedback targets. */
+    injectedIds?: string[];
   },
 ): ValidatedExtractionPlan {
   const allowedEvidence = new Set(context.turnIds);
@@ -277,6 +291,7 @@ export function validateExtractionPlan(
   const actions: ExtractionAction[] = [];
   const targetedIds = new Set<string>();
   const createdContent = new Set<string>();
+  const rawFeedback: Record<string, unknown>[] = [];
   let collapsed = 0;
 
   for (const [index, raw] of rawActions.entries()) {
@@ -284,6 +299,10 @@ export function validateExtractionPlan(
       return { ok: false, error: `action ${index} must be an object` };
     }
     const value = raw as Record<string, unknown>;
+    if (value.action === 'feedback') {
+      rawFeedback.push(value);
+      continue;
+    }
     if (value.action === 'ignore') {
       actions.push({ action: 'ignore', reason: optionalText(value.reason) ?? 'no durable memory' });
       continue;
@@ -346,7 +365,29 @@ export function validateExtractionPlan(
     actions.push({ action: 'supersede', id, replacement });
   }
 
-  return { ok: true, actions, episode, collapsed };
+  // Feedback is advisory: a bad verdict is dropped rather than failing the
+  // plan. Valid verdicts go last so create/supersede action indices, which
+  // seed deterministic memory IDs, are unaffected by feedback.
+  const injected = new Set(context.injectedIds ?? []);
+  const judged = new Set<string>();
+  let droppedFeedback = 0;
+  for (const value of rawFeedback) {
+    const id = optionalText(value.id);
+    const outcome = value.outcome as ExtractionFeedbackOutcome;
+    const evidence = cleanEvidence(value.evidence_refs, allowedEvidence);
+    if (
+      !id || !injected.has(id) || judged.has(id) || targetedIds.has(id)
+      || !FEEDBACK_OUTCOMES.includes(outcome) || !evidence
+    ) {
+      droppedFeedback++;
+      continue;
+    }
+    judged.add(id);
+    const reason = optionalText(value.reason);
+    actions.push({ action: 'feedback', id, outcome, evidence_refs: evidence, ...(reason ? { reason } : {}) });
+  }
+
+  return { ok: true, actions, episode, collapsed, droppedFeedback };
 }
 
 function uuidFromHex(hex: string): string {
@@ -367,6 +408,18 @@ export function deterministicExtractionMemoryId(
     .update(`${transcriptKey}\0${cursor}\0${actionIndex}\0${normalizedContent(content)}`)
     .digest('hex');
   return uuidFromHex(hash);
+}
+
+export function deterministicExtractionFeedbackId(
+  transcriptKey: string,
+  cursor: string,
+  memoryId: string,
+  outcome: ExtractionFeedbackOutcome,
+): string {
+  const hash = createHash('sha256')
+    .update(`${transcriptKey}\0${cursor}\0feedback\0${memoryId}\0${outcome}`)
+    .digest('hex');
+  return `fb-extract-${hash.slice(0, 24)}`;
 }
 
 export function deterministicExtractionEpisodeId(

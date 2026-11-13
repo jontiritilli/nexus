@@ -522,6 +522,37 @@ describe('sanitized memory writes', () => {
     }
   });
 
+  it('records extraction source, evidence, and verdict identity on feedback events', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-feedback-provenance-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { applyFeedback, saveMemory } = await import('./vault.js');
+      const { readEvents } = await import('./provenance.js');
+      await saveMemory({ id: 'judged-memory', content: 'A judged fact', type: 'context' });
+
+      await applyFeedback('judged-memory', 'helpful', {
+        source: 'extract',
+        sessionId: 'session-1',
+        evidenceRefs: ['turn-9'],
+        feedbackId: 'fb-extract-abc',
+      });
+
+      const events = await readEvents(root, { memoryId: 'judged-memory' });
+      expect(events.find((event) => event.event === 'feedback')).toMatchObject({
+        outcome: 'helpful',
+        source: 'extract',
+        session_id: 'session-1',
+        evidence_refs: ['turn-9'],
+        feedback_id: 'fb-extract-abc',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
   it.each(['touch', 'feedback'])('heals NaN weight through %s writes', async (operation) => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-write-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;
