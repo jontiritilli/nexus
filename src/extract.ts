@@ -15,7 +15,7 @@ import { readEvents } from './provenance.js';
 import { readSessionInjections } from './metrics.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
-import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
+import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson, resolveModel } from './llm.js';
 import { deriveProjectFromCwd, sameProject } from './project.js';
 import { resolveAuth, redactTokens } from './auth.js';
 import {
@@ -55,8 +55,7 @@ const INJECTION_TRAIL_MS = 60 * 1000;
 
 function resolveExtractModel(): string {
   return (
-    process.env.NEXUS_EXTRACT_MODEL ||
-    DEFAULT_EXTRACT_MODEL
+    resolveModel(process.env.NEXUS_EXTRACT_MODEL, 'haiku', DEFAULT_EXTRACT_MODEL)
   );
 }
 

@@ -22,6 +22,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
 vi.mock('./auth.js', () => ({
   resolveAuth: mockResolveAuth,
   authHint: () => 'run `nexus auth login`',
+  claudeCodeEnv: (name: string) => process.env[name]?.trim() || undefined,
 }));
 
 const API_KEY_AUTH = {
@@ -206,5 +207,44 @@ describe('parseLLMJson', () => {
   it('returns a parsed object without validating its shape', async () => {
     const { parseLLMJson } = await import('./llm.js');
     expect(parseLLMJson<{ merges: unknown }>('{"unrelated":true}')).toEqual({ unrelated: true });
+  });
+});
+
+describe('resolveModel', () => {
+  it('prefers an override, then the Claude Code tier model, then the fallback', async () => {
+    const { resolveModel } = await import('./llm.js');
+    expect(resolveModel(undefined, 'haiku', 'fallback-haiku')).toBe('fallback-haiku');
+    process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'gateway-haiku';
+    try {
+      expect(resolveModel(undefined, 'haiku', 'fallback-haiku')).toBe('gateway-haiku');
+      expect(resolveModel(' override-model ', 'haiku', 'fallback-haiku')).toBe('override-model');
+      expect(resolveModel(undefined, 'sonnet', 'fallback-sonnet')).toBe('fallback-sonnet');
+    } finally {
+      process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = '';
+    }
+  });
+});
+
+describe('callClaude gateway routing', () => {
+  it('sends a helper credential as a bearer token to the resolved base URL', async () => {
+    mockResolveAuth.mockResolvedValueOnce({
+      kind: 'authToken',
+      value: 'pat-from-helper',
+      source: 'Claude Code apiKeyHelper',
+      baseURL: 'https://gateway.example.com/api/v2/cortex',
+    });
+    mockCreate.mockResolvedValueOnce({
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+      stop_reason: 'end_turn',
+    });
+    const { callClaude } = await import('./llm.js');
+
+    await expect(callClaude({ model: 'm', prompt: 'p' })).resolves.toMatchObject({ text: 'ok' });
+    expect(ctorOptions.at(-1)).toEqual({
+      authToken: 'pat-from-helper',
+      apiKey: null,
+      baseURL: 'https://gateway.example.com/api/v2/cortex',
+    });
   });
 });

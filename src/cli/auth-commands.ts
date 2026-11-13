@@ -301,6 +301,7 @@ export function registerAuthCommands(program: Command): void {
       }
       console.log(`Active source: ${resolved.source}`);
       console.log(`Credential:    ${maskToken(resolved.value!)}`);
+      if (resolved.baseURL) console.log(`Endpoint:      ${new URL(resolved.baseURL).origin}`);
       console.log(
         `Sent as:       ${resolved.kind === 'apiKey' ? 'x-api-key' : 'Authorization: Bearer'}`,
       );
@@ -318,10 +319,10 @@ export function registerAuthCommands(program: Command): void {
         return;
       }
 
-      const { callClaude, lastLLMFailure, describeLLMFailure } = await import('../llm.js');
+      const { callClaude, lastLLMFailure, describeLLMFailure, resolveModel } = await import('../llm.js');
       process.stdout.write('\nVerifying against the API... ');
       const response = await callClaude({
-        model: 'claude-haiku-4-5',
+        model: resolveModel(process.env.NEXUS_EXTRACT_MODEL, 'haiku', 'claude-haiku-4-5'),
         prompt: 'Reply with the single word: ok',
         maxTokens: 8,
       });

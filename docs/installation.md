@@ -83,7 +83,9 @@ consolidating them (`nexus reflect`). Both need credentials. **Without this step
 silently does nothing** — the Stop hook still runs, but every extraction fails and logs to
 `~/.nexus/extract.log`.
 
-Pick one of two options.
+If Claude Code already reaches Claude through a gateway with an `apiKeyHelper` (for example
+Snowflake Cortex), there is nothing to configure: Nexus reuses that helper. See
+[Option C](#option-c--claude-code-gateway-apikeyhelper). Otherwise pick one of the options below.
 
 ### Option A — Claude subscription (recommended)
 
@@ -141,6 +143,17 @@ export ANTHROPIC_API_KEY=sk-ant-api03-...   # add to ~/.zshrc or ~/.bashrc
 
 Nothing else to configure — Nexus picks the key up from the environment.
 
+### Option C — Claude Code gateway (`apiKeyHelper`)
+
+When `~/.claude/settings.json` defines an `apiKeyHelper`, Nexus runs it (10 s timeout) and sends
+the printed credential as `Authorization: Bearer` to Claude Code's `ANTHROPIC_BASE_URL`. Both the
+base URL and the per-tier models (`ANTHROPIC_DEFAULT_HAIKU_MODEL` for extraction,
+`ANTHROPIC_DEFAULT_SONNET_MODEL` for reflect and audit) come from the process environment, which
+hooks inherit from Claude Code, or else from the settings file's `env` block, so terminal runs
+resolve the same gateway. `NEXUS_EXTRACT_MODEL` and `NEXUS_REFLECT_MODEL` still override the model.
+
+`nexus auth status` prints the endpoint origin, never the credential.
+
 ### Verify
 
 ```sh
@@ -193,7 +206,8 @@ Nexus takes the first credential it finds:
 |---|---|---|
 | 1 | `ANTHROPIC_API_KEY` | `x-api-key` |
 | 2 | `ANTHROPIC_AUTH_TOKEN` | `Authorization: Bearer` |
-| 3 | `~/.nexus/auth.json` (from `nexus auth login`) | `Authorization: Bearer` |
+| 3 | Claude Code `apiKeyHelper` (to Claude Code's `ANTHROPIC_BASE_URL`) | `Authorization: Bearer` |
+| 4 | `~/.nexus/auth.json` (from `nexus auth login`) | `Authorization: Bearer` |
 
 An explicitly exported API key always wins, so a stored subscription token can't silently
 redirect billing away from a key you deliberately configured.
@@ -208,7 +222,10 @@ redirect billing away from a key you deliberately configured.
 | `Token appears to have been pasted twice` | The paste fallback received the token twice. Paste once — Nexus rejects it rather than storing a credential the API will refuse. |
 | `Token contains unexpected characters` | The token was copied with surrounding text or a line break. Copy only the `sk-ant-…` value. |
 | `status` looks fine but extraction fails | `status` does not call the API by default — run `nexus auth status --verify`. If that reports rejected, the token is revoked or expired; re-run `nexus auth login`. `~/.nexus/extract.log` names the cause (401 vs 429 vs network). |
-| Extraction logs `No Anthropic credentials found` | Nothing is configured. Run `nexus auth login` or export `ANTHROPIC_API_KEY`. |
+| Extraction logs `No Anthropic credentials found` | Nothing is configured. Run `nexus auth login`, export `ANTHROPIC_API_KEY`, or configure a Claude Code `apiKeyHelper`. |
+| `Claude Code apiKeyHelper failed` | The helper exited non-zero or timed out. Run it by hand (for a Cortex PAT, check the keychain item it reads). |
+| Gateway returns 401 with `x-api-key` | Gateways such as Cortex accept the helper credential only as a bearer token; Nexus already sends it that way. Check the PAT has not expired. |
+| Gateway returns 403 for a model | The gateway does not provision that model ID. Set `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL` in Claude Code settings, or `NEXUS_EXTRACT_MODEL`. |
 
 ---
 

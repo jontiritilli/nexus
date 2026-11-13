@@ -1,13 +1,20 @@
+import { execFile } from 'child_process';
+import { readFileSync } from 'fs';
 import { readFile, writeFile, mkdir, unlink, rename } from 'fs/promises';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
+import { promisify } from 'util';
 
 export const AUTH_PATH = join(homedir(), '.nexus', 'auth.json');
+export const CLAUDE_SETTINGS_PATH = join(homedir(), '.claude', 'settings.json');
+const KEY_HELPER_TIMEOUT_MS = 10_000;
+const execFileAsync = promisify(execFile);
 
 export type AuthKind = 'apiKey' | 'authToken' | 'none';
 export type AuthSource =
   | 'ANTHROPIC_API_KEY'
   | 'ANTHROPIC_AUTH_TOKEN'
+  | 'Claude Code apiKeyHelper'
   | 'stored token'
   | 'none';
 
@@ -16,6 +23,11 @@ export interface ResolvedAuth {
   /** Absent when kind is 'none'. Never log this — use maskToken(). */
   value?: string;
   source: AuthSource;
+  /**
+   * API endpoint to call instead of the SDK default. Set when the credential
+   * belongs to a gateway Claude Code is configured for (for example Cortex).
+   */
+  baseURL?: string;
   /**
    * Set when a credential source exists but could not be read (bad permissions,
    * corrupt file). Without this, an unreadable token file is indistinguishable
@@ -28,13 +40,60 @@ export interface ResolvedAuth {
 export interface AuthOptions {
   /** Override the token file location. Used by tests. */
   authPath?: string;
+  /** Override the Claude Code settings location. Used by tests. */
+  claudeSettingsPath?: string;
+}
+
+interface ClaudeCodeSettings {
+  apiKeyHelper?: string;
+  env?: Record<string, unknown>;
+}
+
+function readClaudeSettings(
+  path = process.env.NEXUS_CLAUDE_SETTINGS_PATH || CLAUDE_SETTINGS_PATH,
+): ClaudeCodeSettings {
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed as ClaudeCodeSettings : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * An environment value as Claude Code would see it: the process environment
+ * (hooks inherit Claude Code's), falling back to the `env` block of its user
+ * settings so plain terminal runs resolve the same gateway and models.
+ */
+export function claudeCodeEnv(name: string, opts: AuthOptions = {}): string | undefined {
+  const fromProcess = process.env[name]?.trim();
+  if (fromProcess) return fromProcess;
+  const value = readClaudeSettings(opts.claudeSettingsPath).env?.[name];
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+async function runKeyHelper(command: string): Promise<{ token?: string; warning?: string }> {
+  try {
+    // Claude Code runs apiKeyHelper through a shell, so it may carry arguments.
+    const { stdout } = await execFileAsync('/bin/sh', ['-c', command], {
+      timeout: KEY_HELPER_TIMEOUT_MS,
+      encoding: 'utf-8',
+    });
+    const token = stdout.trim();
+    return token ? { token } : { warning: 'Claude Code apiKeyHelper printed no credential.' };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? 'error';
+    return { warning: `Claude Code apiKeyHelper failed (${code}).` };
+  }
 }
 
 /**
  * Resolve credentials, first match wins:
  *   1. ANTHROPIC_API_KEY    → apiKey    (x-api-key)
  *   2. ANTHROPIC_AUTH_TOKEN → authToken (Authorization: Bearer)
- *   3. stored token         → authToken
+ *   3. Claude Code apiKeyHelper → authToken, sent to Claude Code's
+ *      ANTHROPIC_BASE_URL when one is configured (e.g. a Cortex gateway)
+ *   4. stored token         → authToken
  *
  * An explicitly exported API key wins so that the account the user chose to
  * configure is the one billed, even when a subscription token is also stored.
@@ -50,12 +109,31 @@ export async function resolveAuth(opts: AuthOptions = {}): Promise<ResolvedAuth>
     return { kind: 'authToken', value: envToken, source: 'ANTHROPIC_AUTH_TOKEN' };
   }
 
+  // Hooks run unattended, so reuse the credential Claude Code itself uses
+  // rather than requiring a separate key. Gateways such as Snowflake Cortex
+  // accept the helper's token only as a bearer token.
+  const helper = readClaudeSettings(opts.claudeSettingsPath).apiKeyHelper?.trim();
+  let helperWarning: string | undefined;
+  if (helper) {
+    const result = await runKeyHelper(helper);
+    if (result.token) {
+      const baseURL = claudeCodeEnv('ANTHROPIC_BASE_URL', opts);
+      return {
+        kind: 'authToken',
+        value: result.token,
+        source: 'Claude Code apiKeyHelper',
+        ...(baseURL ? { baseURL } : {}),
+      };
+    }
+    helperWarning = result.warning;
+  }
+
   const stored = await readStoredToken(opts.authPath ?? AUTH_PATH);
   if (stored.token) {
     return { kind: 'authToken', value: stored.token, source: 'stored token' };
   }
 
-  return { kind: 'none', source: 'none', warning: stored.warning };
+  return { kind: 'none', source: 'none', warning: stored.warning ?? helperWarning };
 }
 
 async function readStoredToken(

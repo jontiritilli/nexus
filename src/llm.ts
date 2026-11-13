@@ -1,5 +1,20 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { resolveAuth, type AuthSource } from './auth.js';
+import { claudeCodeEnv, resolveAuth, type AuthSource } from './auth.js';
+
+/**
+ * Pick a model: an explicit override, else the model Claude Code is configured
+ * to use for this tier (gateways only provision some model IDs), else the
+ * built-in default.
+ */
+export function resolveModel(
+  override: string | undefined,
+  tier: 'haiku' | 'sonnet',
+  fallback: string,
+): string {
+  return override?.trim()
+    || claudeCodeEnv(tier === 'haiku' ? 'ANTHROPIC_DEFAULT_HAIKU_MODEL' : 'ANTHROPIC_DEFAULT_SONNET_MODEL')
+    || fallback;
+}
 
 export interface LLMUsage {
   inputTokens: number;
@@ -77,13 +92,13 @@ export function describeLLMFailure(failure: LLMFailure | null): string {
     case 'no-credentials':
       return failure.message;
     case 'auth':
-      return `Credentials from ${failure.source} were rejected (HTTP 401). Re-run \`nexus auth login\`, or check your ANTHROPIC_API_KEY.`;
+      return `Credentials from ${failure.source} were rejected (HTTP ${failure.status ?? 401}). Re-run \`nexus auth login\`, check your ANTHROPIC_API_KEY, or check the Claude Code apiKeyHelper and ANTHROPIC_BASE_URL.`;
     case 'rate-limit':
       return `Rate limited (HTTP 429). Credentials from ${failure.source} are fine — retry later.`;
     case 'network':
       return `Could not reach the Anthropic API: ${failure.message}`;
     case 'empty-response':
-      return 'Claude returned no text content.';
+      return `Claude returned no text content: ${failure.message}.`;
     default:
       return `Claude API error${failure.status ? ` (HTTP ${failure.status})` : ''}: ${failure.message}`;
   }
@@ -104,7 +119,7 @@ export async function callClaude(opts: {
       kind: 'no-credentials',
       message: auth.warning
         ? `${auth.warning} Run \`nexus auth login\` to store a new token.`
-        : 'No Anthropic credentials found. Run `nexus auth login` to use your Claude subscription, or set ANTHROPIC_API_KEY to use an API key.',
+        : 'No Anthropic credentials found. Configure a Claude Code apiKeyHelper, run `nexus auth login` to use your Claude subscription, or set ANTHROPIC_API_KEY to use an API key.',
     };
     return null;
   }
@@ -115,11 +130,12 @@ export async function callClaude(opts: {
     // must be set explicitly — the SDK falls back to ANTHROPIC_API_KEY /
     // ANTHROPIC_AUTH_TOKEN for whichever is omitted, which would send *both*
     // headers and silently defeat the resolution order in resolveAuth().
-    const client = new Anthropic(
-      auth.kind === 'apiKey'
+    const client = new Anthropic({
+      ...(auth.kind === 'apiKey'
         ? { apiKey: auth.value, authToken: null }
-        : { authToken: auth.value, apiKey: null },
-    );
+        : { authToken: auth.value, apiKey: null }),
+      ...(auth.baseURL ? { baseURL: auth.baseURL } : {}),
+    });
 
     const reqParams: Anthropic.MessageCreateParams = {
       model: opts.model,
@@ -138,14 +154,24 @@ export async function callClaude(opts: {
     }
 
     const response = await client.messages.create(reqParams);
-    const block = response.content[0];
-    if (!block || block.type !== 'text') {
-      lastFailure = { kind: 'empty-response', message: 'no text block in response' };
+    // Gateways and newer models may lead with non-text blocks (for example
+    // thinking), so collect every text block rather than trusting content[0].
+    const text = response.content
+      .filter((block): block is Anthropic.TextBlock => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
+    if (!text) {
+      const types = response.content.map((block) => block.type).join(', ') || 'none';
+      lastFailure = {
+        kind: 'empty-response',
+        message: `no text block in response (stop_reason: ${response.stop_reason ?? 'unknown'}; blocks: ${types})`,
+      };
       return null;
     }
 
     return {
-      text: block.text.trim(),
+      text,
       usage: {
         inputTokens: response.usage.input_tokens,
         outputTokens: response.usage.output_tokens,

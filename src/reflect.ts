@@ -6,7 +6,7 @@ import {
   updateMemory,
   type Memory,
 } from './vault.js';
-import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson } from './llm.js';
+import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson, resolveModel } from './llm.js';
 import { logEvent } from './provenance.js';
 import { normalizeProjectId } from './project.js';
 
@@ -14,7 +14,7 @@ const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
 const BATCH_BUDGET_TOKENS = 30_000;
 
 function resolveReflectModel(): string {
-  return process.env.NEXUS_REFLECT_MODEL || DEFAULT_REFLECT_MODEL;
+  return resolveModel(process.env.NEXUS_REFLECT_MODEL, 'sonnet', DEFAULT_REFLECT_MODEL);
 }
 
 export interface ConsolidationResult {

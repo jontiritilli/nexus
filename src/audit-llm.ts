@@ -1,6 +1,6 @@
 import { fingerprintVault, stableJson } from './audit-plan.js';
 import { sensitiveEvidence, type LlmAuditSuggestion } from './audit.js';
-import { callClaude, describeLLMFailure, lastLLMFailure, parseLLMJson, type LLMResponse } from './llm.js';
+import { callClaude, describeLLMFailure, lastLLMFailure, parseLLMJson, resolveModel, type LLMResponse } from './llm.js';
 import { readAllMemories, type Memory } from './vault.js';
 
 const DEFAULT_AUDIT_MODEL = 'claude-sonnet-4-6';
@@ -105,7 +105,7 @@ export async function requestLlmAuditSuggestions(
   const suggestions: LlmAuditSuggestion[] = [];
   for (const batch of packMemories(memories)) {
     const response: LLMResponse | null = await (options.call ?? callClaude)({
-      model: options.model ?? DEFAULT_AUDIT_MODEL,
+      model: resolveModel(options.model, 'sonnet', DEFAULT_AUDIT_MODEL),
       system: 'You are a conservative memory auditor. Findings are proposals, not mutations. Return valid JSON only.',
       prompt: promptFor(batch),
       maxTokens: 4_096,

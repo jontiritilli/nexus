@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile, stat, chmod } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  claudeCodeEnv,
   resolveAuth,
   saveToken,
   clearToken,
@@ -31,6 +32,62 @@ afterEach(async () => {
   else process.env.ANTHROPIC_API_KEY = originalEnv.key;
   if (originalEnv.token === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
   else process.env.ANTHROPIC_AUTH_TOKEN = originalEnv.token;
+});
+
+describe('Claude Code apiKeyHelper credentials (Cortex)', () => {
+  async function writeSettings(settings: Record<string, unknown>): Promise<string> {
+    const path = join(tempDir, 'claude-settings.json');
+    await writeFile(path, JSON.stringify(settings), 'utf-8');
+    return path;
+  }
+
+  it('uses the helper credential as a bearer token against the configured gateway', async () => {
+    const claudeSettingsPath = await writeSettings({
+      apiKeyHelper: "printf ' pat-from-helper\\n'",
+      env: { ANTHROPIC_BASE_URL: 'https://gateway.example.com/api/v2/cortex' },
+    });
+    await saveToken('sk-ant-oat01-fromfile', { authPath });
+
+    await expect(resolveAuth({ authPath, claudeSettingsPath })).resolves.toEqual({
+      kind: 'authToken',
+      value: 'pat-from-helper',
+      source: 'Claude Code apiKeyHelper',
+      baseURL: 'https://gateway.example.com/api/v2/cortex',
+    });
+  });
+
+  it('keeps explicit environment credentials ahead of the helper', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-fromenv';
+    const claudeSettingsPath = await writeSettings({ apiKeyHelper: 'printf pat-from-helper' });
+
+    await expect(resolveAuth({ authPath, claudeSettingsPath })).resolves.toMatchObject({
+      source: 'ANTHROPIC_API_KEY',
+    });
+  });
+
+  it('falls back to the stored token, and reports a failing helper when nothing else exists', async () => {
+    const claudeSettingsPath = await writeSettings({ apiKeyHelper: 'exit 3' });
+
+    await expect(resolveAuth({ authPath, claudeSettingsPath })).resolves.toMatchObject({
+      kind: 'none',
+      warning: expect.stringContaining('apiKeyHelper failed'),
+    });
+    await saveToken('sk-ant-oat01-fromfile', { authPath });
+    await expect(resolveAuth({ authPath, claudeSettingsPath })).resolves.toMatchObject({
+      source: 'stored token',
+    });
+  });
+
+  it('reads Claude Code env from the process first, then from settings', async () => {
+    const claudeSettingsPath = await writeSettings({ env: { NEXUS_TEST_SETTING: 'from-settings' } });
+    expect(claudeCodeEnv('NEXUS_TEST_SETTING', { claudeSettingsPath })).toBe('from-settings');
+    process.env.NEXUS_TEST_SETTING = 'from-process';
+    try {
+      expect(claudeCodeEnv('NEXUS_TEST_SETTING', { claudeSettingsPath })).toBe('from-process');
+    } finally {
+      delete process.env.NEXUS_TEST_SETTING;
+    }
+  });
 });
 
 // T3.1: resolution precedence — API key beats auth token beats stored file
