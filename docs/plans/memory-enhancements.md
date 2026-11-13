@@ -120,6 +120,7 @@ Record each rehearsal and live apply here.
 |---|---|---|---|---|---|---|---|
 | 2026-11-12 | baseline (pre-E1) | rehearsal copy | `6bc72df0…` | 23 | 12 (11 schema-upgrade, 1 tag-normalization) | — | First `audit run --rehearse --apply`; converged in 2 passes; 11 left for review (4 semantic-duplicate, 3 stale, 2 compound, 1 empty, 1 prose-supersession) |
 | 2026-11-12 | baseline (pre-E1) | live | `a1d3317e…`, `19dc6dfa…` | 23 | 12 safe + 4 reviewed (3 archive, 1 delete) | — | Remaining 7 resolved by hand: 4 duplicate pairs were already linked (detector now skips lineage), 1 supersession link, 3 compound splits (02c93760 → 6, c5a7c183 → 6, 13e09053 → 2) with inbound wikilinks repointed. Final `audit run`: 0 proposed |
+| 2026-11-13 | E2 | rehearsal, then live | `2a96b7fa…` | 38 | 38 citation-backfill | — | Rehearsal first proposed 42; build output, logs, archives, and `.env` paths excluded before live. All 38 cited memories validate |
 
 ## Items
 
