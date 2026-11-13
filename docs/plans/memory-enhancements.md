@@ -57,8 +57,8 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | E2 | Code citations with read-time validation | Copilot citations | H | — | done | required | done | — | `citations[]` field; cheap file/symbol check before injection |
 | E3 | Expiry and prune keyed to validated use | Copilot 90-day upvote-reset | H | E1 | done | required | done | — | Replace access-based horizon with `last_validated`; grace period (D4) |
 | E4 | Token-budgeted, full-content injection | Honcho `context(tokens)` | M | — | done | optional | n/a | — | Budgeted assembly; full body or summary instead of 100-char first line |
-| E5 | Core card (always-injected, capped) | Honcho peer card | M | E4 | done | required | in review | — | ≤ 40 short prefixed lines per scope |
-| E6 | Background dream pass with run log | Copilot Dreaming; Honcho dreams | M | E1, E3 | proposed | required | proposed | — | Gated on threshold + cooldown + idle; see open decision D1 |
+| E5 | Core card (always-injected, capped) | Honcho peer card | M | E4 | done | required | done | — | ≤ 40 short prefixed lines per scope |
+| E6 | Background dream pass with run log | Copilot Dreaming; Honcho dreams | M | E1, E3 | done | required | done | — | Gated on threshold + cooldown + idle; see open decision D1 |
 | E7 | Write-time guards | Copilot secret/control-token filters | M | — | proposed | required | proposed | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
 | E8 | Derivation levels and source links | Honcho explicit/deductive/inductive | L | E6 | proposed | optional | proposed | — | `level` + `derived_from[]`; induction needs ≥ 2 sources |
 | E9 | Writer identity and Codex extraction | Copilot root-agent writes; Honcho observers | L | — | proposed | optional | proposed | — | `observer` field (claude / codex / subagent); Codex transcript parser |
@@ -251,7 +251,7 @@ them. Both reference systems run curation in the background.
 
 | ID | Question | Options | Affects | Status |
 |---|---|---|---|---|
-| D1 | May the dream pass apply changes without review? Principle 4 of the upgrade plan requires retroactive changes to be proposed first. | (a) Proposal-only, queued for `audit review`; (b) auto-apply low-risk classes (exact duplicates, failed citations, expired) with snapshot + rollback, propose the rest; (c) auto-apply everything with run log | E6 | open |
+| D1 | May the dream pass apply changes without review? Principle 4 of the upgrade plan requires retroactive changes to be proposed first. | (a) Proposal-only, queued for `audit review`; (b) auto-apply low-risk classes (exact duplicates, failed citations, expired) with snapshot + rollback, propose the rest; (c) auto-apply everything with run log | E6 | decided 2026-11-13: (b), limited to the audit's low-risk, review-free actions; instruction-file diffs and LLM merge proposals are deferred |
 | D2 | Should failed citation checks block injection or only annotate it? | Block / annotate with a warning / block only after N consecutive failures | E2 | decided 2026-11-13: block only when every resolvable citation fails; annotate partial drift; never archive or delete |
 | D3 | Default token budget for injection | Fixed default vs. derived from hook cap | E4 | decided 2026-11-13: fixed 1,500 tokens (~6,000 chars, under the 10,000-char hook cap); override with `--budget` or `NEXUS_CONTEXT_BUDGET`. Sections share the budget in rank order rather than fixed splits |
 | D4 | Grace period before validation-based pruning applies to legacy memories | e.g. 90 days after E3 backfill; until reviewed; never (legacy pruned only by the old rule) | E2, E3 | decided 2026-11-13: no separate window; the backfill seeds `last_validated` from last access, so each memory keeps its full current horizon |
@@ -275,4 +275,5 @@ provenance.
 | 2026-11-13 | E1 done; E2 done with D2 decided and citation backfill applied |
 | 2026-11-13 | E3 done with D4 decided; reinforcement now requires validated use |
 | 2026-11-13 | E4 done with D3 decided; backfill n/a because summaries are already materialized for every memory |
-| 2026-11-13 | E5 done; global draft card seeded and awaiting the user's review and `nexus card approve` |
+| 2026-11-13 | E5 done; global card approved by the user |
+| 2026-11-13 | E6 done with D1 decided; first live run gated on idle time |

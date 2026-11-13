@@ -175,6 +175,34 @@ Rollback is stricter: its guard still compares raw memory bytes and the
 provenance logs, so access events recorded after an apply block a rollback.
 Roll back promptly, or from a terminal without hooks firing.
 
+### Background curation: `dream`
+
+`nexus dream` runs the same loop as `audit run --apply` in the background. Low-risk,
+review-free repairs are applied, each pass with its own snapshot, journal, and rollback report.
+Everything that needs judgment stays pending in the run's final plan. No change is ever made
+to instruction files (`CLAUDE.md`, `AGENTS.md`).
+
+The SessionStart hook runs `nexus dream --if-due --background`. It is silent and starts a
+detached run only when every gate passes:
+
+| Gate | Default | Config key (`~/.nexus/config.json` → `dream`) |
+|---|---|---|
+| enabled | on (`NEXUS_DREAM=off` disables) | `enabled` |
+| distinct memories changed since the last run | ≥ 20 | `threshold` |
+| time since the last run finished | ≥ 8 hours | `cooldownHours` |
+| time since the last injected prompt | ≥ 60 minutes | `idleMinutes` |
+
+Runs never overlap (`_migrations/dream.lock`; a lock older than an hour is treated as stale).
+Each run, including failed and no-op runs, is appended to `_provenance/dream-runs.jsonl` with
+every applied change labeled `Added`, `Updated`, or `Removed` and its changed fields' before
+and after values. Rolling back an apply report restores memories but keeps the run log.
+
+```sh
+nexus dream            # run now (gates bypassed, lock still applies)
+nexus dream status     # why a scheduled run is or is not due
+nexus dream log -n 5   # recent runs with per-memory before/after changes
+```
+
 ### Bulk updates: `audit run`
 
 `nexus audit run` brings the whole vault up to date in one command. It repeats

@@ -134,6 +134,11 @@ export async function injectClaudeHooks(opts?: {
       command: `${nexusBin} episode list -n 3 --verbose --hook`,
       label: 'SessionStart → recent episodes injection',
     },
+    {
+      event: 'SessionStart',
+      command: `${nexusBin} dream --if-due --background`,
+      label: 'SessionStart → background dream pass when idle and due',
+    },
   ];
 
   for (const def of hookDefs) {

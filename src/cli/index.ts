@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { resolve } from 'node:path';
 import { resolveAuth } from '../auth.js';
 import { registerAuthCommands } from './auth-commands.js';
@@ -54,6 +54,7 @@ import {
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
 import { activeCards, cardPath, readCard, seedCard, writeCard } from '../cards.js';
+import { checkDreamGate, readDreamRuns, resolveDreamConfig, runDream, type DreamRun } from '../dream.js';
 import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
 import { requestLlmAuditSuggestions } from '../audit-llm.js';
@@ -942,6 +943,71 @@ export function runCli() {
       if (applied.length > 1 && !report.rehearsal) {
         console.log('To undo, roll back the reports above in reverse order.');
       }
+    });
+
+  const dream = program
+    .command('dream')
+    .description('Background curation: apply low-risk audit repairs when idle, queue the rest for review')
+    .option('--if-due', 'Run only when the idle, cooldown, and change-threshold gates all pass (for hooks)')
+    .option('--background', 'With --if-due, start the run detached and return immediately')
+    .option('--trigger <trigger>', 'Recorded trigger: manual or schedule', 'manual')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      if (opts.ifDue) {
+        const gate = await checkDreamGate(vaultPath, await resolveDreamConfig());
+        // Hook mode stays silent: SessionStart output is injected as context.
+        if (!gate.due) return;
+        if (opts.background) {
+          spawn(process.execPath, [process.argv[1], 'dream', '--trigger', 'schedule'], {
+            detached: true,
+            stdio: 'ignore',
+          }).unref();
+          return;
+        }
+      }
+      const run = await runDream(vaultPath, {
+        trigger: opts.ifDue || opts.trigger === 'schedule' ? 'schedule' : 'manual',
+      });
+      if (!run) {
+        if (!opts.ifDue) console.log('Another dream run is in progress.');
+        return;
+      }
+      if (opts.trigger === 'schedule') return;
+      printDreamRun(run);
+    });
+
+  const printDreamRun = (run: DreamRun) => {
+    console.log(`${run.id} [${run.trigger}] ${run.status}: ${run.applied} applied, ${run.pending_total} left for review`);
+    if (run.error) console.log(`  error: ${run.error}`);
+    for (const change of run.changes) {
+      console.log(`  ${change.change} ${change.memory_id} (${change.action_type})`);
+      for (const field of change.fields) {
+        console.log(`    ${field.field}: ${JSON.stringify(field.before)} -> ${JSON.stringify(field.after)}`);
+      }
+    }
+    if (run.review_plan) console.log(`  review: nexus audit plan ${run.review_plan} --pending`);
+  };
+
+  dream
+    .command('log')
+    .description('Show recent dream runs with per-memory before/after changes')
+    .option('-n, --limit <n>', 'Runs to show', parsePositiveInt, 5)
+    .action(async (opts) => {
+      const runs = (await readDreamRuns(await getVaultPath())).slice(-opts.limit).reverse();
+      if (!runs.length) console.log('No dream runs recorded.');
+      for (const run of runs) printDreamRun(run);
+    });
+
+  dream
+    .command('status')
+    .description('Explain whether a scheduled dream run is due')
+    .action(async () => {
+      const config = await resolveDreamConfig();
+      const gate = await checkDreamGate(await getVaultPath(), config);
+      console.log(`enabled: ${config.enabled} | threshold: ${config.threshold} | cooldown: ${config.cooldownHours}h | idle: ${config.idleMinutes}m`);
+      console.log(`changed since last run: ${gate.changedSinceLastRun}`);
+      console.log(`last run: ${gate.lastRun ? `${gate.lastRun.completed_at} (${gate.lastRun.status}, ${gate.lastRun.applied} applied)` : 'never'}`);
+      console.log(gate.due ? 'due: yes' : `due: no (${gate.reasons.join('; ')})`);
     });
 
   const card = program
