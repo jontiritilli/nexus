@@ -47,6 +47,8 @@ whether it is `manual` — a proposal for a human, which apply will never execut
 | `sensitive-content` | credential-like content detected locally | `update` | high | always |
 | `prose-supersession` | prose describes a change over time **and** names a plausible predecessor | `manual` | high | always |
 | `compound-memory` | ≥ 5500 characters **and** (≥ 2 section markers or ≥ 4 substantial paragraphs) | `manual` | high | always |
+| `citation-backfill` | an active, uncited memory names stable code paths (`path`, `path:line`) that exist today | `update` | low | no |
+| `citation-invalid` | some (drift) or all (withheld) of a memory's cited files, lines, or symbols no longer resolve | `manual` | medium | always |
 
 ¹ Low when the upgrade is unambiguous, medium when it had to guess at a field
 and therefore requires review. Most other actions on the same memory

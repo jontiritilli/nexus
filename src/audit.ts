@@ -6,8 +6,11 @@ import {
   MEMORY_INJECTION_POLICIES,
   MEMORY_SENSITIVITIES,
   MEMORY_STATUSES,
+  MAX_MEMORY_CITATIONS,
+  type MemoryCitation,
 } from './memory-schema.js';
 import { embed, memoryEmbedText } from './embeddings.js';
+import { createCitationChecker, verifiedCitations, type CitationCheck } from './citations.js';
 import { normalizeProjectId } from './project.js';
 import {
   isPruneCandidate,
@@ -86,6 +89,8 @@ export interface AnalyzeVaultOptions {
   embedder?: (text: string) => Promise<number[]>;
   llmSuggestions?: LlmAuditSuggestion[];
   nowMs?: number;
+  /** Root holding project repositories, for citation checks. Defaults to ~/dev. */
+  devRoot?: string;
 }
 
 export interface AuditAnalysis {
@@ -731,6 +736,81 @@ function addSummaryActions(actions: AuditAction[], records: ScannedMemory[]): vo
   }
 }
 
+// Repository-relative or home/absolute paths with a file extension, optionally
+// followed by :line or :start-end. The lookbehind skips URL path segments.
+const CODE_PATH = /(?<![\w./~:-])((?:~\/|\/)?(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,5})(?::(\d+)(?:-(\d+))?)?/g;
+
+function mentionedCitations(memory: Memory, check: (memory: Memory) => CitationCheck): MemoryCitation[] {
+  const citations: MemoryCitation[] = [];
+  const seen = new Set<string>();
+  for (const match of memory.content.matchAll(CODE_PATH)) {
+    const file = match[1];
+    // Without a project root only absolute paths can be verified.
+    if (!memory.canonical_project_id && !file.startsWith('/') && !file.startsWith('~/')) continue;
+    if (seen.has(file)) continue;
+    const lineStart = match[2] ? Number(match[2]) : undefined;
+    const lineEnd = match[3] ? Number(match[3]) : undefined;
+    const withLines: MemoryCitation = {
+      file,
+      ...(lineStart ? { line_start: lineStart } : {}),
+      ...(lineEnd && lineStart && lineEnd >= lineStart ? { line_end: lineEnd } : {}),
+    };
+    const verified = verifiedCitations([withLines], memory.canonical_project_id, check);
+    const citation = verified[0] ?? verifiedCitations([{ file }], memory.canonical_project_id, check)[0];
+    if (!citation) continue;
+    seen.add(file);
+    citations.push(citation);
+    if (citations.length >= MAX_MEMORY_CITATIONS) break;
+  }
+  return citations;
+}
+
+function addCitationActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  check: (memory: Memory) => CitationCheck,
+): void {
+  for (const record of records) {
+    if (record.memory.status !== 'active' || record.repair) continue;
+    if (!record.memory.citations?.length) {
+      const citations = mentionedCitations(record.memory, check);
+      if (!citations.length) continue;
+      const patch: MemoryUpdatePatch = { citations };
+      actions.push(makeAction({
+        action_type: 'citation-backfill',
+        memory_ids: [record.memory.id],
+        before: { [record.memory.id]: record.state },
+        after: { [record.memory.id]: patchAuditState(record.state, patch) },
+        confidence: 0.9,
+        evidence: [record.state.file_path, ...citations.map((citation) => `cites ${citation.file}`)],
+        explanation: 'The memory names code paths that exist today; record them as citations so drift is detected.',
+        risk: 'low',
+        review_required: false,
+        source: 'deterministic',
+        mutation: { kind: 'update', id: record.memory.id, patch },
+      }));
+      continue;
+    }
+    const result = check(record.memory);
+    if (result.status !== 'invalid' && result.status !== 'partial') continue;
+    actions.push(makeAction({
+      action_type: 'citation-invalid',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: record.state },
+      confidence: 1,
+      evidence: [record.state.file_path, ...result.failures],
+      explanation: result.status === 'invalid'
+        ? 'Every cited file, line, or symbol is gone, so the memory is withheld from injection. Update its citations and content, or archive it.'
+        : 'Some cited code is gone; the memory is still injected with a drift marker. Update its citations.',
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'manual', instructions: 'Re-point citations at the current code with update_memory, rewriting the content if the behavior changed, or archive the memory.' },
+    }));
+  }
+}
+
 function addStaleActions(
   actions: AuditAction[],
   records: ScannedMemory[],
@@ -1114,6 +1194,7 @@ export async function analyzeVault(
   addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
   addHeuristicReviewActions(actions, records);
   addSensitiveActions(actions, records, upgradeActionByMemoryId);
+  addCitationActions(actions, records, createCitationChecker({ devRoot: options.devRoot }));
   if (options.semantic ?? true) {
     await addSemanticActions(
       actions,

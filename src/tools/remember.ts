@@ -4,6 +4,7 @@ import {
   MEMORY_SENSITIVITIES,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
+  cleanCitations,
 } from '../memory-schema.js';
 
 export const rememberTool = {
@@ -75,6 +76,21 @@ export const rememberTool = {
           type: 'array',
           items: { type: 'string' },
           description: 'Episode, transcript-turn, or source references supporting the memory.',
+        },
+        citations: {
+          type: 'array',
+          description: 'Code this memory describes: file relative to the project repo root (absolute or ~/ for global memories), optional line_start/line_end/symbol/commit. Memories whose citations all stop resolving are withheld from injection.',
+          items: {
+            type: 'object',
+            properties: {
+              file: { type: 'string' },
+              line_start: { type: 'integer', minimum: 1 },
+              line_end: { type: 'integer', minimum: 1 },
+              symbol: { type: 'string' },
+              commit: { type: 'string' },
+            },
+            required: ['file'],
+          },
         },
       },
       required: ['content', 'type'],
@@ -151,6 +167,7 @@ export const rememberTool = {
         evidence_refs: Array.isArray(args.evidence_refs)
           ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
           : undefined,
+        citations: cleanCitations(args.citations),
       });
       return {
         content: [

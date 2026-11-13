@@ -10,6 +10,7 @@ export default defineConfig({
     // credential helper, even when the suite runs inside a Claude Code session.
     env: {
       NEXUS_CLAUDE_SETTINGS_PATH: '/nonexistent/nexus-test/claude-settings.json',
+      NEXUS_DEV_ROOT: '/nonexistent/nexus-test/dev',
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: '',
       ANTHROPIC_DEFAULT_SONNET_MODEL: '',

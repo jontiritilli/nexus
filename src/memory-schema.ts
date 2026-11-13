@@ -27,6 +27,57 @@ export type MemoryInjectionPolicy = (typeof MEMORY_INJECTION_POLICIES)[number];
 
 export type MemoryVisibility = 'automatic' | 'request' | 'human' | 'audit';
 
+/**
+ * A pointer from a memory to the code it describes. `file` is relative to the
+ * memory's project repository root, or absolute (`~/` allowed) for memories
+ * without a project.
+ */
+export interface MemoryCitation {
+  file: string;
+  line_start?: number;
+  line_end?: number;
+  symbol?: string;
+  commit?: string;
+}
+
+export const MAX_MEMORY_CITATIONS = 5;
+
+function positiveLine(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+/** Normalize untrusted citation input, dropping malformed entries and duplicates. */
+export function cleanCitations(value: unknown): MemoryCitation[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const citations: MemoryCitation[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const file = typeof entry.file === 'string' ? entry.file.trim() : '';
+    if (!file || file.includes('\0') || file.split(/[\\/]/).includes('..')) continue;
+    const lineStart = positiveLine(entry.line_start);
+    const lineEnd = positiveLine(entry.line_end);
+    const symbol = typeof entry.symbol === 'string' && entry.symbol.trim() ? entry.symbol.trim() : undefined;
+    const commit = typeof entry.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(entry.commit.trim())
+      ? entry.commit.trim()
+      : undefined;
+    const citation: MemoryCitation = {
+      file,
+      ...(lineStart ? { line_start: lineStart } : {}),
+      ...(lineEnd && (!lineStart || lineEnd >= lineStart) ? { line_end: lineEnd } : {}),
+      ...(symbol ? { symbol } : {}),
+      ...(commit ? { commit } : {}),
+    };
+    const key = JSON.stringify(citation);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    citations.push(citation);
+    if (citations.length >= MAX_MEMORY_CITATIONS) break;
+  }
+  return citations;
+}
+
 export interface ResolvedMemorySchema {
   schema_version: number;
   canonical_project_id: string;
@@ -37,6 +88,8 @@ export interface ResolvedMemorySchema {
   valid_from?: string;
   expires_at?: string;
   evidence_refs: string[];
+  /** Present only when the memory cites code. */
+  citations?: MemoryCitation[];
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -114,6 +167,7 @@ export function resolveMemorySchema(
   const observedAt = optionalString(data.observed_at);
   const validFrom = optionalString(data.valid_from);
   const expiresAt = optionalString(data.expires_at);
+  const citations = cleanCitations(data.citations);
 
   return {
     schema_version: schemaVersion,
@@ -125,6 +179,7 @@ export function resolveMemorySchema(
     ...(validFrom ? { valid_from: validFrom } : {}),
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     evidence_refs: stringArray(data.evidence_refs),
+    ...(citations.length ? { citations } : {}),
     sensitivity,
     injection_policy: enumValue(
       data.injection_policy,

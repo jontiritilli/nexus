@@ -4,6 +4,7 @@ import {
   MEMORY_SENSITIVITIES,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
+  cleanCitations,
 } from '../memory-schema.js';
 
 export const updateTool = {
@@ -49,6 +50,21 @@ export const updateTool = {
           items: { type: 'string' },
           description: 'Replacement evidence reference list.',
         },
+        citations: {
+          type: 'array',
+          description: 'Replacement citation list (empty clears). Code this memory describes: file relative to the project repo root (absolute or ~/ for global memories), optional line_start/line_end/symbol/commit. Memories whose citations all stop resolving are withheld from injection.',
+          items: {
+            type: 'object',
+            properties: {
+              file: { type: 'string' },
+              line_start: { type: 'integer', minimum: 1 },
+              line_end: { type: 'integer', minimum: 1 },
+              symbol: { type: 'string' },
+              commit: { type: 'string' },
+            },
+            required: ['file'],
+          },
+        },
         sensitivity: { type: 'string', enum: MEMORY_SENSITIVITIES },
         injection_policy: { type: 'string', enum: MEMORY_INJECTION_POLICIES },
       },
@@ -78,6 +94,7 @@ export const updateTool = {
           ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
           : [];
       }
+      if (args.citations !== undefined) patch.citations = cleanCitations(args.citations);
       if (args.sensitivity !== undefined) {
         if (!isMemorySensitivity(args.sensitivity)) {
           return { content: [{ type: 'text', text: 'Invalid sensitivity.' }], isError: true };

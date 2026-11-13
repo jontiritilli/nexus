@@ -11,8 +11,10 @@ import {
   type Memory,
   type MemoryUpdatePatch,
 } from './vault.js';
+import type { MemoryCitation } from './memory-schema.js';
 import { readEvents } from './provenance.js';
 import { readSessionInjections } from './metrics.js';
+import { createCitationChecker, verifiedCitations } from './citations.js';
 import { saveEpisode } from './episodes.js';
 import { embed, memoryEmbedText, searchSimilar } from './embeddings.js';
 import { callClaude, lastLLMFailure, describeLLMFailure, parseLLMJson, resolveModel } from './llm.js';
@@ -206,6 +208,12 @@ FEEDBACK ON INJECTED MEMORIES:
 - Use only injected memory IDs exactly as supplied; at most one verdict per memory
 - When a memory needs new content, use update or supersede on a candidate instead of feedback
 
+CODE CITATIONS:
+- When a memory describes this repository's code (a convention, command, file, or behavior), add
+  "citations": [{"file": "path/relative/to/repo/root", "line_start": 1, "symbol": "name"}]
+- Cite only paths and symbols that appear in the conversation; never invent them
+- line_start, line_end, and symbol are optional; omit citations for memories not about code
+
 Respond ONLY with valid JSON matching this schema exactly:
 {
   "actions": [
@@ -218,6 +226,7 @@ Respond ONLY with valid JSON matching this schema exactly:
       "summary": "concise retrieval summary",
       "observed_at": "ISO-8601 timestamp",
       "evidence_refs": ["exact-turn-uuid"],
+      "citations": [{"file": "src/example.ts", "line_start": 10, "symbol": "exampleFn"}],
       "sensitivity": "normal|personal|confidential|restricted",
       "injection_policy": "automatic|on_request|never"
     } },
@@ -556,7 +565,10 @@ function memoryMatchesPatch(memory: Memory, patch: MemoryUpdatePatch): boolean {
   return Object.entries(patch).every(([field, expected]) => {
     const current = memory[field as keyof Memory];
     if (Array.isArray(expected)) {
-      return Array.isArray(current) && sameStringValues(current, expected);
+      const keys = (values: unknown[]) => values.map((value) => (
+        typeof value === 'string' ? value : JSON.stringify(value)
+      ));
+      return Array.isArray(current) && sameStringValues(keys(current), keys(expected));
     }
     if (field === 'content' || field === 'summary') {
       return typeof current === 'string' && current.trim() === String(expected).trim();
@@ -890,6 +902,13 @@ export async function extract(opts: {
     let saved = 0;
     let skipped = plan.collapsed;
     let feedbackApplied = 0;
+    const checkCitations = createCitationChecker();
+    const withVerifiedCitations = <T extends { citations?: MemoryCitation[] }>(draft: T, projectId: string): T => {
+      if (!draft.citations) return draft;
+      const citations = verifiedCitations(draft.citations, projectId, checkCitations);
+      const { citations: _proposed, ...rest } = draft;
+      return (citations.length ? { ...rest, citations } : rest) as T;
+    };
     if (plan.droppedFeedback) {
       await log(`Dropped ${plan.droppedFeedback} uncited or invalid feedback verdict(s).`, paths.logPath);
     }
@@ -986,7 +1005,7 @@ export async function extract(opts: {
             continue;
           }
           const created = await deps.saveMemory({
-            ...action.memory,
+            ...withVerifiedCitations(action.memory, project),
             id,
             tier,
             project,
@@ -1005,11 +1024,12 @@ export async function extract(opts: {
           const current = await deps.getMemory(action.id);
           if (!current) throw new Error(`Update target disappeared: ${action.id}`);
           savedMemoryIds.push(action.id);
-          if (memoryMatchesPatch(current, action.patch)) {
+          const patch = withVerifiedCitations(action.patch, current.canonical_project_id);
+          if (memoryMatchesPatch(current, patch)) {
             skipped++;
             continue;
           }
-          const updated = await deps.updateMemory(action.id, action.patch, {
+          const updated = await deps.updateMemory(action.id, patch, {
             source: 'extract',
             sessionId: opts.sessionId,
             evidenceRefs: action.patch.evidence_refs,
@@ -1040,7 +1060,7 @@ export async function extract(opts: {
           }
         } else {
           successor = await deps.saveMemory({
-            ...action.replacement,
+            ...withVerifiedCitations(action.replacement, predecessor.canonical_project_id),
             id: successorId,
             tier: predecessor.tier,
             project: predecessor.project,

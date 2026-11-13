@@ -1,11 +1,13 @@
 import { createHash } from 'crypto';
 import {
+  cleanCitations,
   defaultInjectionPolicy,
   deriveMemorySummary,
   isInjectionPolicyRelaxation,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
   isSensitivityRelaxation,
+  type MemoryCitation,
   type MemoryInjectionPolicy,
   type MemorySensitivity,
 } from './memory-schema.js';
@@ -31,6 +33,7 @@ export interface ExtractedMemoryDraft {
   valid_from?: string;
   expires_at?: string;
   evidence_refs: string[];
+  citations?: MemoryCitation[];
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -150,6 +153,7 @@ function validateDraft(
     return 'memory expires_at must be after valid_from';
   }
 
+  const citations = cleanCitations(value.citations);
   return {
     content,
     type: value.type as MemoryType,
@@ -161,6 +165,7 @@ function validateDraft(
     ...(validFrom ? { valid_from: validFrom } : {}),
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     evidence_refs: evidence,
+    ...(citations.length ? { citations } : {}),
     sensitivity,
     injection_policy: injectionPolicy,
   };
@@ -182,6 +187,7 @@ function validatePatch(
     'valid_from',
     'expires_at',
     'evidence_refs',
+    'citations',
     'sensitivity',
     'injection_policy',
   ]);
@@ -204,6 +210,11 @@ function validatePatch(
     patch.summary = summary;
   }
   if (value.tags !== undefined) patch.tags = cleanStrings(value.tags);
+  if (value.citations !== undefined) {
+    const citations = cleanCitations(value.citations);
+    // An update may refresh citations but never silently strip them.
+    if (citations.length) patch.citations = citations;
+  }
   if (value.confidence !== undefined) {
     if (
       typeof value.confidence !== 'number' ||

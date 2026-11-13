@@ -14,6 +14,8 @@ export interface InjectionRecord {
   memoryIds: string[];
   /** Host session that received the injection, so extraction can judge it later. */
   sessionId?: string;
+  /** Memories withheld because every cited file, line, or symbol was gone. */
+  citationBlocked?: string[];
   embedMs?: number;
   searchMs?: number;
   semantic?: boolean;

@@ -1,5 +1,6 @@
 import { isMemoryVisible, type MemoryVisibility } from './memory-schema.js';
 import type { Memory } from './vault.js';
+import type { CitationCheck } from './citations.js';
 
 /**
  * Merges vector-similarity hits into the results set.
@@ -27,4 +28,36 @@ export function mergeSemanticHits(
     seen.add(id);
   }
   return result;
+}
+
+export interface CitationFilterResult<T> {
+  kept: T[];
+  /** IDs withheld because every resolvable citation failed. */
+  blocked: string[];
+  /** IDs kept despite some failed citations. */
+  drifted: Set<string>;
+}
+
+/**
+ * Memories whose cited code is entirely gone no longer describe the
+ * repository, so they are withheld; partial drift is kept for annotation.
+ * Order is preserved.
+ */
+export function filterByCitations<T extends Memory>(
+  memories: T[],
+  check: (memory: Memory) => CitationCheck,
+): CitationFilterResult<T> {
+  const kept: T[] = [];
+  const blocked: string[] = [];
+  const drifted = new Set<string>();
+  for (const memory of memories) {
+    const result = check(memory);
+    if (result.status === 'invalid') {
+      blocked.push(memory.id);
+      continue;
+    }
+    if (result.status === 'partial') drifted.add(memory.id);
+    kept.push(memory);
+  }
+  return { kept, blocked, drifted };
 }

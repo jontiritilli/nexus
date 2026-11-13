@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, readFile, writeFile } from 'fs/promises';
-import { tmpdir } from 'os';
+import { mkdir, mkdtemp, rm, readFile, writeFile } from 'fs/promises';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import type { Memory } from './vault.js';
 
@@ -590,6 +590,40 @@ describe('extract reliability (P0-B)', () => {
       expect(deps.readSessionInjections).not.toHaveBeenCalled();
       expect(deps.callClaude.mock.calls[0][0].prompt).not.toContain('INJECTED MEMORIES');
     });
+  });
+
+  it('stores only proposed citations that resolve in the working tree', async () => {
+    const { extract } = await import('./extract.js');
+    const devRoot = join(tempDir, 'dev');
+    await mkdir(join(devRoot, 'nexus', 'src'), { recursive: true });
+    await writeFile(join(devRoot, 'nexus', 'src', 'real.ts'), 'export function realFn() {}\n', 'utf-8');
+    const previous = process.env.NEXUS_DEV_ROOT;
+    process.env.NEXUS_DEV_ROOT = devRoot;
+    try {
+      const deps = runtime({
+        callClaude: vi.fn(async () => response({
+          actions: [{
+            action: 'create',
+            memory: {
+              ...memoryPayload,
+              evidence_refs: ['uuid-2'],
+              citations: [
+                { file: 'src/real.ts', symbol: 'realFn' },
+                { file: 'src/invented.ts' },
+                { file: 'src/real.ts', symbol: 'inventedFn' },
+              ],
+            },
+          }],
+          episode: null,
+        })),
+      });
+
+      await extract({ transcriptPath, sessionId: 'session', cwd: join(homedir(), 'dev', 'nexus'), paths, deps });
+      expect(deps.saveMemory.mock.calls[0][0].citations).toEqual([{ file: 'src/real.ts', symbol: 'realFn' }]);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_DEV_ROOT;
+      else process.env.NEXUS_DEV_ROOT = previous;
+    }
   });
 
   it('applies grounded update actions in place with extraction provenance', async () => {

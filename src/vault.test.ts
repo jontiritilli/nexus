@@ -522,6 +522,36 @@ describe('sanitized memory writes', () => {
     }
   });
 
+  it('persists, replaces, and clears citations', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-citation-write-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { getMemory, saveMemory, updateMemory } = await import('./vault.js');
+      await saveMemory({
+        id: 'cited-memory',
+        content: 'Uses fingerprintVault',
+        type: 'pattern',
+        citations: [{ file: 'src/audit-plan.ts', symbol: 'fingerprintVault' }, { file: '../escape.ts' }],
+      });
+      await expect(getMemory('cited-memory')).resolves.toMatchObject({
+        citations: [{ file: 'src/audit-plan.ts', symbol: 'fingerprintVault' }],
+      });
+
+      await updateMemory('cited-memory', { citations: [{ file: 'src/audit-apply.ts', line_start: 4 }] });
+      await expect(getMemory('cited-memory')).resolves.toMatchObject({
+        citations: [{ file: 'src/audit-apply.ts', line_start: 4 }],
+      });
+
+      await updateMemory('cited-memory', { citations: [] });
+      expect((await getMemory('cited-memory'))?.citations).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
   it('records extraction source, evidence, and verdict identity on feedback events', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-feedback-provenance-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;

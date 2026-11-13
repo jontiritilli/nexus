@@ -14,10 +14,12 @@ import {
 import {
   MEMORY_INJECTION_POLICIES,
   MEMORY_SCHEMA_VERSION,
+  cleanCitations,
   MEMORY_SENSITIVITIES,
   MEMORY_STATUSES,
 } from './memory-schema.js';
 import type {
+  MemoryCitation,
   MemoryInjectionPolicy,
   MemorySensitivity,
   MemoryStatus,
@@ -42,6 +44,8 @@ export const AUDIT_ACTION_TYPES = [
   'missing-summary',
   'long-memory',
   'sensitive-content',
+  'citation-backfill',
+  'citation-invalid',
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
@@ -80,6 +84,7 @@ export interface AuditMemoryState {
   valid_from?: string;
   expires_at?: string;
   evidence_refs: string[];
+  citations?: MemoryCitation[];
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
   weight: number;
@@ -198,6 +203,7 @@ export function memoryToAuditState(
     ...(memory.valid_from ? { valid_from: memory.valid_from } : {}),
     ...(memory.expires_at ? { expires_at: memory.expires_at } : {}),
     evidence_refs: [...memory.evidence_refs],
+    ...(memory.citations?.length ? { citations: memory.citations.map((citation) => ({ ...citation })) } : {}),
     sensitivity: memory.sensitivity,
     injection_policy: memory.injection_policy,
     weight: memory.weight,
@@ -217,6 +223,11 @@ export function patchAuditState(
   const next = { ...state, ...portablePatch } as AuditMemoryState;
   if (patch.tags) next.tags = [...patch.tags];
   if (patch.evidence_refs) next.evidence_refs = [...patch.evidence_refs];
+  if (patch.citations) {
+    const citations = cleanCitations(patch.citations);
+    if (citations.length) next.citations = citations;
+    else delete next.citations;
+  }
   if (content !== undefined) {
     next.content_sha256 = sha256(content.trim());
     next.content_length = content.trim().length;
@@ -311,9 +322,14 @@ function validateMutation(action: AuditAction): void {
     const patch = mutation.patch;
     assertKnownKeys(patch, [
       'content', 'tags', 'weight', 'confidence', 'derived_from', 'summary', 'status',
-      'observed_at', 'valid_from', 'expires_at', 'evidence_refs', 'sensitivity',
+      'observed_at', 'valid_from', 'expires_at', 'evidence_refs', 'citations', 'sensitivity',
       'injection_policy',
     ], `${label} patch`);
+    if (patch.citations !== undefined && (
+      !Array.isArray(patch.citations) || cleanCitations(patch.citations).length !== patch.citations.length
+    )) {
+      throw new Error(`${label} patch.citations must be well-formed citations.`);
+    }
     for (const field of ['content', 'summary'] as const) {
       if (patch[field] !== undefined) assertString(patch[field], `${label} patch.${field}`);
     }

@@ -39,6 +39,11 @@ export function formatMemoryMetadata(
     `Weight: ${memory.weight}`,
     `Confidence: ${memory.confidence}`,
     `Evidence: ${list(memory.evidence_refs)}`,
+    `Citations: ${list((memory.citations ?? []).map((citation) => [
+      citation.file,
+      citation.line_start ? `:${citation.line_start}${citation.line_end ? `-${citation.line_end}` : ''}` : '',
+      citation.symbol ? ` (${citation.symbol})` : '',
+    ].join('')))}`,
     `Supersedes: ${list(memory.supersedes)}`,
     `Derived from: ${list(memory.derived_from)}`,
     `Source: ${value(memory.source)}`,

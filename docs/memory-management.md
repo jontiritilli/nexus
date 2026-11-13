@@ -190,6 +190,37 @@ Injection flow:
 2. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
 3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
 4. **Deduplication** — same memory never appears twice
+5. **Citation check** — memories with `citations` are checked against the working tree (see below)
+
+### Code citations
+
+A memory can cite the code it describes:
+
+```yaml
+citations:
+  - file: src/audit-plan.ts      # relative to the project repo root; absolute or ~/ for global memories
+    line_start: 216              # optional; line_end too
+    symbol: fingerprintVault     # optional; must still appear in the file
+```
+
+Project roots are the directories under `~/dev` (override with `NEXUS_DEV_ROOT`) whose normalized
+name matches the memory's `canonical_project_id`. Before injection each cited file must exist, have
+at least `line_end` (or `line_start`) lines, and still contain `symbol`:
+
+| Result | Effect |
+|---|---|
+| all resolvable citations pass | injected normally |
+| some fail (drift) | injected with `(cited code changed; verify)` |
+| every resolvable citation fails | withheld from injection and recorded as `citationBlocked` in metrics |
+| none resolvable (unknown project root) | injected normally; nothing to check |
+
+Nothing is archived or deleted by a failed check. `nexus status` counts cited memories by result,
+and `nexus audit run` reports drifted and withheld ones as `citation-invalid` findings.
+
+Citations come from three places: `save_memory` / `update_memory` (`citations` argument),
+extraction (only paths and symbols that resolve when the memory is written), and the
+`citation-backfill` audit detector, which cites stable paths a memory already mentions. Build
+output, dependencies, logs, archives, and `.env` files are never cited automatically.
 
 ---
 

@@ -59,6 +59,50 @@ async function writeMemory(
 }
 
 describe('analyzeVault', () => {
+  it('backfills citations from mentioned code paths and reports citations that no longer resolve', async () => {
+    const root = await makeRoot();
+    const devRoot = join(root, 'dev');
+    await mkdir(join(devRoot, 'demo-repo', 'src'), { recursive: true });
+    await writeFile(join(devRoot, 'demo-repo', 'src', 'audit-plan.ts'), 'a\nb\nexport function fingerprintVault() {}\n');
+    await writeMemory(
+      root,
+      'mentions-code',
+      'fingerprintVault (src/audit-plan.ts:3) hashes files; see https://example.com/docs/page.md and src/missing.ts.',
+      {},
+      join('projects', 'demo-repo', 'context'),
+    );
+    await writeMemory(
+      root,
+      'detached',
+      'The old helper lived elsewhere.',
+      { citations: [{ file: 'src/removed.ts' }] },
+      join('projects', 'demo-repo', 'context'),
+    );
+
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+      build: 'test-build',
+      devRoot,
+    });
+
+    const backfill = analysis.plan.actions.find((action) => action.action_type === 'citation-backfill');
+    expect(backfill).toMatchObject({
+      memory_ids: ['mentions-code'],
+      risk: 'low',
+      review_required: false,
+      mutation: { kind: 'update', patch: { citations: [{ file: 'src/audit-plan.ts', line_start: 3 }] } },
+    });
+    const invalid = analysis.plan.actions.find((action) => action.action_type === 'citation-invalid');
+    expect(invalid).toMatchObject({
+      memory_ids: ['detached'],
+      review_required: true,
+      mutation: { kind: 'manual' },
+    });
+    expect(invalid?.evidence).toContain('src/removed.ts: missing');
+    expect(validateAuditPlan(analysis.plan)).toBe(analysis.plan);
+  });
+
   it('does not re-report duplicate pairs already linked by supersession or a split', async () => {
     const root = await makeRoot();
     await writeMemory(root, 'linked-keeper', 'Sync env files on config changes.', { supersedes: ['linked-loser'] });

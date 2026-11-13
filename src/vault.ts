@@ -28,12 +28,14 @@ import {
 import { normalizeProjectId, sameProject } from './project.js';
 import {
   MEMORY_SCHEMA_VERSION,
+  cleanCitations,
   deriveMemorySummary,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
   isMemoryStatus,
   isMemoryVisible,
   resolveMemorySchema,
+  type MemoryCitation,
   type MemoryInjectionPolicy,
   type MemorySensitivity,
   type MemoryStatus,
@@ -327,6 +329,7 @@ export async function saveMemory(params: {
   valid_from?: string;
   expires_at?: string;
   evidence_refs?: string[];
+  citations?: MemoryCitation[];
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
   // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
@@ -393,6 +396,7 @@ export async function saveMemory(params: {
     valid_from: params.valid_from,
     expires_at: params.expires_at,
     evidence_refs: params.evidence_refs,
+    citations: params.citations,
     sensitivity: params.sensitivity,
     injection_policy: params.injection_policy,
   }, {
@@ -737,6 +741,8 @@ export interface MemoryUpdatePatch {
   valid_from?: string;
   expires_at?: string;
   evidence_refs?: string[];
+  /** Replaces all citations; an empty array removes them. */
+  citations?: MemoryCitation[];
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
 }
@@ -917,6 +923,11 @@ export async function updateMemory(
       else delete parsed.data.expires_at;
     }
     if (patch.evidence_refs !== undefined) parsed.data.evidence_refs = patch.evidence_refs;
+    if (patch.citations !== undefined) {
+      const citations = cleanCitations(patch.citations);
+      if (citations.length) parsed.data.citations = citations;
+      else delete parsed.data.citations;
+    }
     if (patch.sensitivity !== undefined) parsed.data.sensitivity = patch.sensitivity;
     if (patch.injection_policy !== undefined) {
       parsed.data.injection_policy = patch.injection_policy;
@@ -929,6 +940,7 @@ export async function updateMemory(
       patch.valid_from !== undefined ||
       patch.expires_at !== undefined ||
       patch.evidence_refs !== undefined ||
+      patch.citations !== undefined ||
       patch.sensitivity !== undefined ||
       patch.injection_policy !== undefined
     ) {
@@ -976,6 +988,7 @@ export async function updateMemory(
         'valid_from',
         'expires_at',
         'evidence_refs',
+        'citations',
         'sensitivity',
         'injection_policy',
       ] as const

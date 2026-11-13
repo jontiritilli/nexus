@@ -45,7 +45,8 @@ import { extract, getExtractionHealth } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
-import { mergeSemanticHits } from '../context.js';
+import { filterByCitations, mergeSemanticHits } from '../context.js';
+import { createCitationChecker } from '../citations.js';
 import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
 import { requestLlmAuditSuggestions } from '../audit-llm.js';
@@ -593,6 +594,15 @@ export function runCli() {
         }
       }
 
+      // Memories whose cited code is entirely gone no longer describe the
+      // repository; withhold them. Partial drift is injected with a marker.
+      const {
+        kept,
+        blocked: citationBlocked,
+        drifted: citationDrifted,
+      } = filterByCitations(allMemories as Memory[], createCitationChecker());
+      allMemories.splice(0, allMemories.length, ...kept);
+
       if (allMemories.length === 0) return;
 
       // Inspection commands are read-only; only memories actually injected
@@ -638,7 +648,8 @@ export function runCli() {
       for (const m of allMemories) {
         const type = m.type as string;
         if (!groups.has(type)) groups.set(type, []);
-        groups.get(type)!.push(extractFirstLine(m.content));
+        const drift = citationDrifted.has(m.id) ? ' (cited code changed; verify)' : '';
+        groups.get(type)!.push(extractFirstLine(m.content) + drift);
       }
 
       const lines: string[] = ['[Nexus context]'];
@@ -668,6 +679,7 @@ export function runCli() {
         estimatedTokens: Math.round(lines.join('\n').length / 4),
         memoryIds: allMemories.map((m: any) => m.id),
         ...(sessionId ? { sessionId } : {}),
+        ...(citationBlocked.length ? { citationBlocked } : {}),
         ...(embedMs !== undefined ? { embedMs } : {}),
         ...(searchMs !== undefined ? { searchMs } : {}),
         semantic: semanticRan,
@@ -1038,6 +1050,21 @@ export function runCli() {
       }
       if (extraction.stateError) console.log(`  state error: ${extraction.stateError}`);
       if (extraction.credentialWarning) console.log(`  credential warning: ${extraction.credentialWarning}`);
+      console.log('');
+      const checkCitations = createCitationChecker();
+      const citationCounts = { cited: 0, valid: 0, partial: 0, invalid: 0, unverifiable: 0 };
+      for (const memory of memories) {
+        if (memory.status !== 'active' || !memory.citations?.length) continue;
+        citationCounts.cited++;
+        const status = checkCitations(memory).status;
+        if (status !== 'uncited') citationCounts[status]++;
+      }
+      console.log('code citations:');
+      console.log(`  active memories with citations: ${citationCounts.cited}`);
+      console.log(`  valid: ${citationCounts.valid} | drifted: ${citationCounts.partial} | withheld (all failing): ${citationCounts.invalid} | unverifiable: ${citationCounts.unverifiable}`);
+      if (citationCounts.partial || citationCounts.invalid) {
+        console.log('  review with: nexus audit run (citation-invalid findings)');
+      }
       console.log('');
       console.log('stale-memory maintenance:');
       console.log(`  prune candidates: ${pruning.candidates}`);
