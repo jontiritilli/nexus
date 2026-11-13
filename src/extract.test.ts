@@ -592,6 +592,67 @@ describe('extract reliability (P0-B)', () => {
     });
   });
 
+  describe('Codex transcripts (E9)', () => {
+    const codexRecords = [
+      { type: 'session_meta', timestamp: '2026-09-08T11:57:00.000Z', payload: { id: 'thread-1' } },
+      { type: 'response_item', timestamp: '2026-09-08T11:57:01.000Z', payload: {
+        type: 'message', id: 'msg-dev', role: 'developer', content: [{ type: 'input_text', text: 'system rules' }],
+      } },
+      { type: 'response_item', timestamp: '2026-09-08T11:57:02.000Z', payload: {
+        type: 'message', id: 'msg-env', role: 'user', content: [
+          { type: 'input_text', text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>be nice</INSTRUCTIONS>' },
+          { type: 'input_text', text: '<environment_context>\n  <cwd>/x</cwd>\n</environment_context>' },
+        ],
+      } },
+      { type: 'response_item', timestamp: '2026-09-08T11:58:00.000Z', payload: {
+        type: 'message', id: 'msg-user', role: 'user', content: [{ type: 'input_text', text: 'Always use pnpm here.' }],
+      } },
+      { type: 'event_msg', timestamp: '2026-09-08T11:58:30.000Z', payload: { type: 'token_count' } },
+      { type: 'response_item', timestamp: '2026-09-08T11:59:00.000Z', payload: {
+        type: 'message', id: 'msg-assistant', role: 'assistant', content: [{ type: 'output_text', text: 'Noted, pnpm it is.' }],
+      } },
+    ];
+
+    it('parses user and assistant messages, skipping injected and developer content', async () => {
+      const { readTranscriptTurns, transcriptHarness } = await import('./extract.js');
+      const lines = codexRecords.map((record) => JSON.stringify(record));
+      expect(transcriptHarness(lines)).toBe('codex');
+      expect(readTranscriptTurns(lines).turns).toEqual([
+        { role: 'user', text: 'Always use pnpm here.', uuid: 'msg-user', timestamp: '2026-09-08T11:58:00.000Z' },
+        { role: 'assistant', text: 'Noted, pnpm it is.', uuid: 'msg-assistant', timestamp: '2026-09-08T11:59:00.000Z' },
+      ]);
+      expect(readTranscriptTurns(lines, 'msg-user').turns.map((turn) => turn.uuid)).toEqual(['msg-assistant']);
+    });
+
+    it('extracts from a Codex rollout and attributes writes to codex:extract', async () => {
+      const { extract } = await import('./extract.js');
+      await writeTranscript(codexRecords as any);
+      const deps = runtime({
+        callClaude: vi.fn(async () => response({
+          actions: [{ action: 'create', memory: { ...memoryPayload, evidence_refs: ['msg-user'] } }],
+          episode: null,
+        })),
+      });
+
+      await expect(extract({ transcriptPath, sessionId: 'thread-1', paths, deps })).resolves.toMatchObject({ status: 'success', saved: 1 });
+      expect(deps.saveMemory.mock.calls[0][0]).toMatchObject({ observer: 'codex:extract', evidence_refs: ['msg-user'] });
+    });
+
+    it('finds a rollout by session ID, newest day first', async () => {
+      const { findCodexTranscript } = await import('./extract.js');
+      const home = join(tempDir, 'codex-home');
+      const id = '01a1c160-8fe9-7ed2-95c9-0e6adc17f923';
+      await mkdir(join(home, 'sessions', '2026', '11', '08'), { recursive: true });
+      await mkdir(join(home, 'sessions', '2026', '11', '09'), { recursive: true });
+      await writeFile(join(home, 'sessions', '2026', '11', '09', `rollout-2026-11-09T09-34-53-${id}.jsonl`), '');
+      await expect(findCodexTranscript(id, home)).resolves.toBe(
+        join(home, 'sessions', '2026', '11', '09', `rollout-2026-11-09T09-34-53-${id}.jsonl`),
+      );
+      await expect(findCodexTranscript('ffffffff-0000', home)).resolves.toBeUndefined();
+      await expect(findCodexTranscript('../../etc/passwd', home)).resolves.toBeUndefined();
+    });
+  });
+
   it('skips a guarded memory without failing the extraction', async () => {
     const { extract } = await import('./extract.js');
     const { MemoryContentRejectedError } = await import('./content-guards.js');
@@ -675,6 +736,7 @@ describe('extract reliability (P0-B)', () => {
     expect(deps.updateMemory).toHaveBeenCalledWith(existing.id, patch, {
       source: 'extract',
       sessionId: 'session',
+      observer: 'claude-code:extract',
       evidenceRefs: ['uuid-2'],
     });
     expect(deps.saveMemory).not.toHaveBeenCalled();

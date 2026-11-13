@@ -83,7 +83,7 @@ export const updateTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: any, ctx: { observer?: string } = {}) => {
     try {
       const patch: MemoryUpdatePatch = {};
       if (args.content !== undefined) patch.content = typeof args.content === 'string' ? args.content : JSON.stringify(args.content);
@@ -137,7 +137,7 @@ export const updateTool = {
         };
       }
 
-      const updated = await updateMemory(args.id, patch);
+      const updated = await updateMemory(args.id, patch, ctx.observer ? { observer: ctx.observer } : {});
       if (!updated) {
         return {
           content: [{ type: 'text', text: `Memory not found: ${args.id}` }],

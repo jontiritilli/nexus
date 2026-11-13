@@ -42,6 +42,13 @@ describe('save_memory near-duplicate guard', () => {
     expect(saveMemory).toHaveBeenCalledTimes(2);
   });
 
+  it('attributes saves to the connected MCP client', async () => {
+    findNearDuplicates.mockResolvedValue([]);
+    saveMemory.mockResolvedValue({ id: 'new', type: 'preference', tier: 'global', project: '', status: 'active', sensitivity: 'normal', injection_policy: 'automatic', tags: [], filePath: '/tmp/new.md' });
+    await rememberTool.handler({ content: 'Distinct fact.', type: 'preference' }, { observer: 'codex:mcp' });
+    expect(saveMemory.mock.calls[0][0]).toMatchObject({ observer: 'codex:mcp' });
+  });
+
   it('reports guard rejections as tool errors', async () => {
     findNearDuplicates.mockResolvedValue([]);
     saveMemory.mockRejectedValue(new Error('Memory content rejected: contains GitHub token.'));

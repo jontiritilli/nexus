@@ -16,6 +16,7 @@ import { episodeSaveTool } from './tools/episode-save.js';
 import { episodeListTool } from './tools/episode-list.js';
 import { episodeDeleteTool } from './tools/episode-delete.js';
 import { RUNTIME_VERSION } from './version.js';
+import { harnessFromClientName } from './memory-schema.js';
 
 const TOOLS = [rememberTool, recallTool, getTool, listTool, forgetTool, updateTool, moveTool, supersedeTool, similarTool, feedbackTool, episodeSaveTool, episodeListTool, episodeDeleteTool];
 
@@ -38,7 +39,9 @@ export async function startMcpServer(): Promise<void> {
         isError: true,
       };
     }
-    return await tool.handler(args || {});
+    // Attribute writes to the connected client (Claude Code, Codex, ...).
+    const observer = `${harnessFromClientName(server.getClientVersion()?.name)}:mcp`;
+    return await tool.handler(args || {}, { observer });
   });
 
   const transport = new StdioServerTransport();

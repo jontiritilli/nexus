@@ -460,7 +460,7 @@ async function readVerifiedSnapshot(
 async function applyMutation(action: AuditAction): Promise<void> {
   const mutation = action.mutation;
   if (mutation.kind === 'update') {
-    const result = await updateMemory(mutation.id, mutation.patch, { evidenceRefs: action.evidence });
+    const result = await updateMemory(mutation.id, mutation.patch, { evidenceRefs: action.evidence, observer: 'nexus:audit' });
     if (!result) throw new Error(`Memory not found: ${mutation.id}`);
     return;
   }

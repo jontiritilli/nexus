@@ -216,7 +216,7 @@ describe('applyConsolidationPlan', () => {
       content: 'merged',
       tags: ['one', 'two'],
       derived_from: ['ancestor', 'sibling'],
-    });
+    }, { observer: 'nexus:reflect' });
     expect(mockDeleteMemory).toHaveBeenCalledWith('sibling');
   });
 });

@@ -41,7 +41,7 @@ import {
 import { migrate } from '../migrate.js';
 import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
-import { extract, getExtractionHealth } from '../extract.js';
+import { extract, findCodexTranscript, getExtractionHealth } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
@@ -245,6 +245,7 @@ export function runCli() {
       }
       const memory = await saveMemory({
         content,
+        observer: 'nexus:cli',
         type: opts.type as MemoryType,
         tier: opts.tier as Tier,
         project: opts.project,
@@ -1390,6 +1391,8 @@ export function runCli() {
         cwd = opts.cwd;
       }
 
+      // Codex Stop events may omit transcript_path; resolve its rollout by session.
+      if (!transcriptPath && sessionId) transcriptPath = await findCodexTranscript(sessionId);
       if (!transcriptPath) process.exit(0);
 
       await extract({ transcriptPath, sessionId, cwd });

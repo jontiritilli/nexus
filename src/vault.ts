@@ -27,19 +27,13 @@ import {
 } from './provenance.js';
 import { normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
-
-function assertDerivation(level: MemoryLevel | undefined, sources: string[] | undefined): void {
-  if (level !== undefined && !isMemoryLevel(level)) throw new Error('Invalid memory level.');
-  if (level === 'inductive' && new Set(sources ?? []).size < MIN_INDUCTIVE_SOURCES) {
-    throw new Error(`An inductive memory needs at least ${MIN_INDUCTIVE_SOURCES} derived_from sources.`);
-  }
-}
 import {
   MEMORY_SCHEMA_VERSION,
   MIN_INDUCTIVE_SOURCES,
   cleanCitations,
   inductiveConfidenceCap,
   isMemoryLevel,
+  isObserver,
   deriveMemorySummary,
   isMemoryInjectionPolicy,
   isMemorySensitivity,
@@ -54,6 +48,13 @@ import {
   type MemoryVisibility,
   type ResolvedMemorySchema,
 } from './memory-schema.js';
+
+function assertDerivation(level: MemoryLevel | undefined, sources: string[] | undefined): void {
+  if (level !== undefined && !isMemoryLevel(level)) throw new Error('Invalid memory level.');
+  if (level === 'inductive' && new Set(sources ?? []).size < MIN_INDUCTIVE_SOURCES) {
+    throw new Error(`An inductive memory needs at least ${MIN_INDUCTIVE_SOURCES} derived_from sources.`);
+  }
+}
 
 export type MemoryType =
   | 'preference'
@@ -343,6 +344,8 @@ export async function saveMemory(params: {
   evidence_refs?: string[];
   citations?: MemoryCitation[];
   level?: MemoryLevel;
+  /** Writer identity, `<harness>:<channel>`. */
+  observer?: string;
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
   // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
@@ -417,6 +420,7 @@ export async function saveMemory(params: {
     // A memory is confirmed by the conversation that created it.
     last_validated: ts,
     level: params.level,
+    observer: params.observer,
     sensitivity: params.sensitivity,
     injection_policy: params.injection_policy,
   }, {
@@ -489,6 +493,7 @@ export async function saveMemory(params: {
         event: 'created',
         ...(params.source ? { source: params.source } : {}),
         ...(params.session_id ? { session_id: params.session_id } : {}),
+        ...(memory.observer ? { observer: memory.observer } : {}),
         ...(memory.evidence_refs.length ? { evidence_refs: memory.evidence_refs } : {}),
       }).catch(() => {});
     }
@@ -891,9 +896,10 @@ export async function repairMemoryMetadata(
 export async function updateMemory(
   id: string,
   patch: MemoryUpdatePatch,
-  opts: { source?: 'manual' | 'extract'; sessionId?: string; evidenceRefs?: string[] } = {},
+  opts: { source?: 'manual' | 'extract'; sessionId?: string; evidenceRefs?: string[]; observer?: string } = {},
 ): Promise<Memory | null> {
   if (patch.content !== undefined) assertStorableContent(patch.content);
+  if (opts.observer !== undefined && !isObserver(opts.observer)) throw new Error('Invalid observer.');
   if (patch.status === 'superseded') {
     throw new Error('Use supersedeMemory() to update both sides of a supersession.');
   }
@@ -968,6 +974,7 @@ export async function updateMemory(
       else delete parsed.data.expires_at;
     }
     if (patch.evidence_refs !== undefined) parsed.data.evidence_refs = patch.evidence_refs;
+    if (opts.observer) parsed.data.updated_by = opts.observer;
     if (patch.last_validated !== undefined) {
       const next = finiteDateMs(patch.last_validated);
       const current = finiteDateMs(parsed.data.last_validated);
@@ -1057,6 +1064,7 @@ export async function updateMemory(
         fields: changedFields,
         ...(opts.source ? { source: opts.source } : {}),
         ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
+        ...(opts.observer ? { observer: opts.observer } : {}),
         ...(opts.evidenceRefs?.length ? { evidence_refs: opts.evidenceRefs } : {}),
       }).catch(() => {});
     }

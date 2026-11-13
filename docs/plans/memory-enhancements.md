@@ -61,7 +61,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | E6 | Background dream pass with run log | Copilot Dreaming; Honcho dreams | M | E1, E3 | done | required | done | — | Gated on threshold + cooldown + idle; see open decision D1 |
 | E7 | Write-time guards | Copilot secret/control-token filters | M | — | done | required | done | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
 | E8 | Derivation levels and source links | Honcho explicit/deductive/inductive | L | E6 | done | optional | n/a | — | `level` + `derived_from[]`; induction needs ≥ 2 sources |
-| E9 | Writer identity and Codex extraction | Copilot root-agent writes; Honcho observers | L | — | proposed | optional | proposed | — | `observer` field (claude / codex / subagent); Codex transcript parser |
+| E9 | Writer identity and Codex extraction | Copilot root-agent writes; Honcho observers | L | — | done | optional | n/a | — | `observer` field (claude / codex / subagent); Codex transcript parser |
 | E10 | Git-remote project scoping | Copilot repo scope | L | — | proposed | required | proposed | — | Derive `canonical_project_id` from remote, fall back to directory |
 
 ## Existing memories: retain and enhance
@@ -280,3 +280,4 @@ provenance.
 | 2026-11-13 | E6 done with D1 decided; first live run gated on idle time |
 | 2026-11-13 | E7 done; corpus scan with the new patterns found no stored credentials or control tokens |
 | 2026-11-13 | E8 done; backfill n/a: legacy memories keep an absent (unknown) level, new levels come from extraction and explicit saves |
+| 2026-11-13 | E9 done. Root-agent-only writes dropped: MCP exposes no subagent signal. Attribution backfill skipped; legacy memories stay unattributed |

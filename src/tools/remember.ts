@@ -113,7 +113,7 @@ export const rememberTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: any, ctx: { observer?: string } = {}) => {
     try {
       const validTypes: MemoryType[] = [
         'preference',
@@ -205,6 +205,7 @@ export const rememberTool = {
           ? args.evidence_refs.filter((value: unknown): value is string => typeof value === 'string')
           : undefined,
         citations: cleanCitations(args.citations),
+        ...(ctx.observer ? { observer: ctx.observer } : {}),
         ...(isMemoryLevel(args.level) ? { level: args.level } : {}),
         ...(Array.isArray(args.derived_from)
           ? { derived_from: args.derived_from.filter((value: unknown): value is string => typeof value === 'string') }

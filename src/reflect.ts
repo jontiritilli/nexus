@@ -227,7 +227,7 @@ export async function applyConsolidationPlan(
       content: merge.newContent,
       tags,
       derived_from: derivedFrom,
-    });
+    }, { observer: 'nexus:reflect' });
     if (!updated) continue;
     await logEvent(vaultPath, {
       ts: new Date().toISOString(),
@@ -244,7 +244,7 @@ export async function applyConsolidationPlan(
   }
 
   for (const update of plan.updates) {
-    if (await updateMemory(update.id, { content: update.newContent })) {
+    if (await updateMemory(update.id, { content: update.newContent }, { observer: 'nexus:reflect' })) {
       console.log(`  Updated ${update.id}`);
     }
   }

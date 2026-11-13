@@ -1,5 +1,6 @@
-import { readFile, appendFile, writeFile, mkdir } from 'fs/promises';
-import { dirname } from 'path';
+import { readFile, appendFile, writeFile, mkdir, readdir } from 'fs/promises';
+import { homedir } from 'os';
+import { dirname, join } from 'path';
 import {
   saveMemory,
   getVaultPath,
@@ -120,6 +121,78 @@ export async function logUsage(record: {
   }
 }
 
+// Codex rollout records: { type: 'response_item', timestamp, payload: { type:
+// 'message', id, role, content: [{ type: 'input_text' | 'output_text', text }] } }.
+interface CodexRecord {
+  type?: string;
+  timestamp?: string;
+  payload?: {
+    type?: string;
+    id?: string;
+    role?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  };
+}
+
+// Codex injects instructions and environment blocks as user messages.
+const CODEX_INJECTED = /^(?:# AGENTS\.md instructions|<([a-z_]+)>[\s\S]*<\/\1>\s*$)/;
+
+function codexMessage(record: CodexRecord): TranscriptMessage | null {
+  const payload = record.payload;
+  if (record.type !== 'response_item' || payload?.type !== 'message') return null;
+  if (payload.role !== 'user' && payload.role !== 'assistant') return null;
+  const text = (payload.content ?? [])
+    .filter((block) => (block.type === 'input_text' || block.type === 'output_text') && block.text)
+    .map((block) => block.text!.trim())
+    .filter((part) => !(payload.role === 'user' && CODEX_INJECTED.test(part)))
+    .join('\n');
+  return {
+    type: payload.role,
+    message: { content: text },
+    ...(payload.id ? { uuid: payload.id } : {}),
+    ...(record.timestamp ? { timestamp: record.timestamp } : {}),
+  };
+}
+
+/**
+ * Locate a Codex rollout transcript by session ID when a Stop event does not
+ * carry `transcript_path`. Rollouts live at
+ * `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<timestamp>-<session id>.jsonl`;
+ * the newest day directories are searched first.
+ */
+export async function findCodexTranscript(
+  sessionId: string,
+  codexHome = process.env.CODEX_HOME || join(homedir(), '.codex'),
+): Promise<string | undefined> {
+  if (!/^[0-9a-f-]{8,64}$/i.test(sessionId)) return undefined;
+  const suffix = `-${sessionId}.jsonl`;
+  const sorted = async (dir: string) => (await readdir(dir).catch(() => [] as string[])).sort().reverse();
+  const root = join(codexHome, 'sessions');
+  for (const year of await sorted(root)) {
+    for (const month of await sorted(join(root, year))) {
+      for (const day of await sorted(join(root, year, month))) {
+        const match = (await sorted(join(root, year, month, day))).find((name) => name.endsWith(suffix));
+        if (match) return join(root, year, month, day, match);
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Which harness wrote a transcript, judged from its record shapes. */
+export function transcriptHarness(lines: string[]): 'claude-code' | 'codex' {
+  for (const line of lines.slice(0, 50)) {
+    try {
+      const type = (JSON.parse(line) as { type?: string }).type;
+      if (type === 'session_meta' || type === 'response_item' || type === 'turn_context') return 'codex';
+      if (type === 'user' || type === 'assistant') return 'claude-code';
+    } catch {
+      // keep scanning
+    }
+  }
+  return 'claude-code';
+}
+
 export function readTranscriptTurns(
   lines: string[],
   sinceUuid?: string,
@@ -129,8 +202,16 @@ export function readTranscriptTurns(
   cursorFound: boolean;
 } {
   const records = lines
-    .map((l) => { try { return JSON.parse(l) as TranscriptMessage; } catch { return null; } })
-    .filter((r): r is TranscriptMessage => r !== null && (r.type === 'user' || r.type === 'assistant'));
+    .map((line): TranscriptMessage | null => {
+      try {
+        const record = JSON.parse(line) as TranscriptMessage & CodexRecord;
+        if (record.type === 'user' || record.type === 'assistant') return record;
+        return codexMessage(record);
+      } catch {
+        return null;
+      }
+    })
+    .filter((record): record is TranscriptMessage => record !== null);
 
   let startIdx = 0;
   let cursorFound = !sinceUuid;
@@ -753,6 +834,7 @@ export async function extract(opts: {
     }
 
     const { project, tier } = deriveProjectFromCwd(opts.cwd || process.cwd());
+    const observer = `${transcriptHarness(lines)}:extract`;
     let vaultPath: string;
     let existing;
     try {
@@ -1021,6 +1103,7 @@ export async function extract(opts: {
             status: 'active',
             source: 'extract',
             session_id: opts.sessionId,
+            observer,
             weight: 0.5,
           });
           savedMemoryIds.push(created.id);
@@ -1041,6 +1124,7 @@ export async function extract(opts: {
           const updated = await deps.updateMemory(action.id, patch, {
             source: 'extract',
             sessionId: opts.sessionId,
+            observer,
             evidenceRefs: action.patch.evidence_refs,
           });
           if (!updated) throw new Error(`Update target disappeared: ${action.id}`);
@@ -1077,6 +1161,7 @@ export async function extract(opts: {
             status: 'active',
             source: 'extract',
             session_id: opts.sessionId,
+            observer,
             weight: predecessor.weight,
           });
         }

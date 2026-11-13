@@ -32,6 +32,21 @@ export type MemoryVisibility = 'automatic' | 'request' | 'human' | 'audit';
  * from specific premises (`derived_from`). `inductive`: a generalization over
  * at least two source memories. Absent means unknown (legacy).
  */
+const OBSERVER = /^[a-z0-9][a-z0-9._-]{0,40}:[a-z0-9][a-z0-9._-]{0,40}$/;
+
+export function isObserver(value: unknown): value is string {
+  return typeof value === 'string' && OBSERVER.test(value);
+}
+
+/** Map an MCP client name (clientInfo.name) to a stable harness label. */
+export function harnessFromClientName(name: string | undefined): string {
+  const normalized = (name ?? '').toLowerCase();
+  if (normalized.includes('claude')) return 'claude-code';
+  if (normalized.includes('codex')) return 'codex';
+  const slug = normalized.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return slug || 'unknown';
+}
+
 export const MEMORY_LEVELS = ['explicit', 'deductive', 'inductive'] as const;
 export type MemoryLevel = (typeof MEMORY_LEVELS)[number];
 export const MIN_INDUCTIVE_SOURCES = 2;
@@ -117,6 +132,10 @@ export interface ResolvedMemorySchema {
    */
   last_validated?: string;
   level?: MemoryLevel;
+  /** Writer that created the memory, as `<harness>:<channel>` (e.g. `codex:extract`). */
+  observer?: string;
+  /** Writer of the most recent update, same format. */
+  updated_by?: string;
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -210,6 +229,8 @@ export function resolveMemorySchema(
     ...(citations.length ? { citations } : {}),
     ...(lastValidated && Number.isFinite(Date.parse(lastValidated)) ? { last_validated: lastValidated } : {}),
     ...(isMemoryLevel(data.level) ? { level: data.level } : {}),
+    ...(isObserver(data.observer) ? { observer: data.observer } : {}),
+    ...(isObserver(data.updated_by) ? { updated_by: data.updated_by } : {}),
     sensitivity,
     injection_policy: enumValue(
       data.injection_policy,

@@ -639,6 +639,29 @@ describe('sanitized memory writes', () => {
     }
   });
 
+  it('records the creating and updating writer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-observer-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, updateMemory, getMemory } = await import('./vault.js');
+      const { harnessFromClientName, isObserver } = await import('./memory-schema.js');
+      expect(['claude-code', 'Codex MCP Client', 'Cursor', undefined].map(harnessFromClientName))
+        .toEqual(['claude-code', 'codex', 'cursor', 'unknown']);
+      expect(isObserver('codex:extract')).toBe(true);
+      expect(isObserver('bad observer')).toBe(false);
+
+      await saveMemory({ id: 'attributed', content: 'Attributed fact', type: 'context', observer: 'claude-code:mcp' });
+      await updateMemory('attributed', { content: 'Attributed fact, revised' }, { observer: 'codex:mcp' });
+      expect(await getMemory('attributed')).toMatchObject({ observer: 'claude-code:mcp', updated_by: 'codex:mcp' });
+      await expect(updateMemory('attributed', { summary: 'x' }, { observer: 'not valid' })).rejects.toThrow('Invalid observer');
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
   it('persists, replaces, and clears citations', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-citation-write-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;

@@ -347,6 +347,29 @@ When a source of a `deductive` or `inductive` memory is deleted, superseded, or 
 `derivation-orphan` audit finding asks for review. Nothing cascades. Lineage-only links (no level
 or `explicit`, such as successors of a split) are not dependencies and are not flagged.
 
+## Codex transcripts
+
+Extraction reads Codex rollouts (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<session id>.jsonl`)
+as well as Claude Code transcripts. User and assistant `response_item` messages become turns, with
+the message `id` as the evidence turn ID; developer messages and the instructions or environment
+blocks Codex injects as user messages are skipped. When a Codex Stop event omits
+`transcript_path`, `nexus extract --hook` locates the rollout by `session_id`.
+
+## Writer attribution
+
+Each memory records who wrote it, as `<harness>:<channel>`:
+
+| Field | Set by | Examples |
+|---|---|---|
+| `observer` | the create | `claude-code:mcp`, `codex:mcp`, `claude-code:extract`, `codex:extract`, `nexus:cli` |
+| `updated_by` | the latest update | the same, plus `nexus:reflect` and `nexus:audit` |
+
+The MCP harness comes from the client's `clientInfo.name` at connection time; extraction tells
+Claude Code and Codex transcripts apart by their record shapes. Provenance `created` and
+`edited` events carry the same value. Memories written before attribution have neither field.
+MCP gives the server no way to tell a subagent from the root agent, so writes cannot be limited
+to root agents; attribution records the harness only.
+
 ## Confidence
 
 `confidence` (0.0–1.0) signals how certain a memory is. Below 0.5, the memory is excluded from search results entirely.
