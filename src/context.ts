@@ -65,3 +65,121 @@ export function filterByCitations<T extends Memory>(
   }
   return { kept, blocked, drifted, validated };
 }
+
+export const DEFAULT_CONTEXT_BUDGET_TOKENS = 1500;
+const HEADER = '[Nexus context]';
+const TYPE_ORDER = ['preference', 'pattern', 'context', 'style', 'decision'];
+const TYPE_LABELS: Record<string, string> = {
+  preference: 'Preferences',
+  pattern: 'Patterns',
+  context: 'Context',
+  style: 'Style',
+  decision: 'Decisions',
+};
+
+/** Rough token estimate used for budgeting injected text (~4 chars per token). */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+export type ContextSection = 'keyword' | 'semantic' | 'always-on';
+
+export interface ContextBlockOptions {
+  budgetTokens?: number;
+  /** One memory may use at most this share of the budget in full form. */
+  maxShare?: number;
+  sources?: Map<string, ContextSection>;
+  /** Suffix appended to an entry, e.g. a citation drift marker. */
+  annotate?: (memory: Memory) => string;
+}
+
+export interface ContextBlock {
+  text: string;
+  tokens: number;
+  /** Injected memory IDs, in rank order. */
+  included: string[];
+  /** Included as their summary because the full body did not fit. */
+  summarized: string[];
+  /** Ranked memories left out because even the summary did not fit. */
+  omitted: string[];
+  sectionTokens: Partial<Record<ContextSection, number>>;
+}
+
+/** Unwrap legacy bodies saved as a JSON message array (`[{"text": ...}]`). */
+function injectableText(content: string): string {
+  const trimmed = content.trim();
+  if (trimmed.startsWith('[{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && typeof parsed[0]?.text === 'string') {
+        return parsed.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('\n').trim();
+      }
+    } catch {
+      // Not JSON after all; inject as written.
+    }
+  }
+  return trimmed;
+}
+
+function indentBody(text: string): string {
+  return text.trim().split('\n').map((line, index) => (index === 0 || !line.trim() ? line.trimEnd() : `  ${line}`)).join('\n');
+}
+
+/**
+ * Assemble injected context within a token budget. Memories are taken in rank
+ * order: the full body when it fits (and stays under `maxShare` of the
+ * budget), otherwise the summary, otherwise the memory is omitted. Output is
+ * grouped by type; nothing is cut mid-sentence.
+ */
+export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions = {}): ContextBlock {
+  const budget = opts.budgetTokens ?? DEFAULT_CONTEXT_BUDGET_TOKENS;
+  const maxEntryTokens = Math.floor(budget * (opts.maxShare ?? 0.4));
+  // Reserve the header and every possible type label up front so the final
+  // text can never exceed the budget.
+  let remaining = budget - estimateTokens(HEADER) - TYPE_ORDER.length * estimateTokens('\nPreferences:');
+  const entries = new Map<string, string[]>();
+  const included: string[] = [];
+  const summarized: string[] = [];
+  const omitted: string[] = [];
+  const sectionTokens: Partial<Record<ContextSection, number>> = {};
+
+  for (const memory of memories) {
+    const suffix = opts.annotate?.(memory) ?? '';
+    const full = `- ${indentBody(injectableText(memory.content))}${suffix}`;
+    const brief = `- ${memory.summary.trim()}${suffix}`;
+    const fullTokens = estimateTokens(full) + 1;
+    const briefTokens = estimateTokens(brief) + 1;
+    let entry: string | undefined;
+    let cost = 0;
+    if (fullTokens <= remaining && fullTokens <= maxEntryTokens) {
+      entry = full;
+      cost = fullTokens;
+    } else if (memory.summary.trim() && briefTokens <= remaining) {
+      entry = brief;
+      cost = briefTokens;
+      summarized.push(memory.id);
+    }
+    if (!entry) {
+      omitted.push(memory.id);
+      continue;
+    }
+    remaining -= cost;
+    included.push(memory.id);
+    const section = opts.sources?.get(memory.id) ?? 'always-on';
+    sectionTokens[section] = (sectionTokens[section] ?? 0) + cost;
+    const group = entries.get(memory.type) ?? [];
+    group.push(entry);
+    entries.set(memory.type, group);
+  }
+
+  const lines = [HEADER];
+  const types = [...TYPE_ORDER, ...[...entries.keys()].filter((type) => !TYPE_ORDER.includes(type))];
+  for (const type of types) {
+    const group = entries.get(type);
+    if (!group?.length) continue;
+    lines.push(`\n${TYPE_LABELS[type] ?? type}:`);
+    lines.push(...group);
+  }
+  const text = lines.join('\n');
+  return { text, tokens: estimateTokens(text), included, summarized, omitted, sectionTokens };
+}

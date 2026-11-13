@@ -202,6 +202,12 @@ Injection flow:
 3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
 4. **Deduplication** — same memory never appears twice
 5. **Citation check** — memories with `citations` are checked against the working tree (see below)
+6. **Token budget** — the ranked list is rendered within a budget (default **1,500 tokens**,
+   about 6,000 characters; `--budget <tokens>` or `NEXUS_CONTEXT_BUDGET`). In rank order, each
+   memory goes in as its full body when it fits and uses at most 40% of the budget, otherwise as
+   its `summary`, otherwise it is omitted. Nothing is cut mid-sentence. Only memories that make it
+   into the block count as accessed. Metrics record the budget, tokens spent per source
+   (`keyword`, `semantic`, `always-on`), and which memories were summarized or omitted.
 
 ### Code citations
 

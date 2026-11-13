@@ -45,7 +45,13 @@ import { extract, getExtractionHealth } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
 import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
-import { filterByCitations, mergeSemanticHits } from '../context.js';
+import {
+  DEFAULT_CONTEXT_BUDGET_TOKENS,
+  buildContextBlock,
+  filterByCitations,
+  mergeSemanticHits,
+  type ContextSection,
+} from '../context.js';
 import { createCitationChecker } from '../citations.js';
 import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
@@ -497,6 +503,7 @@ export function runCli() {
     )
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
     .option('--high-weight-cap <n>', 'Max always-on high-weight memories to inject', '3')
+    .option('--budget <tokens>', `Token budget for injected context (default ${DEFAULT_CONTEXT_BUDGET_TOKENS}, or NEXUS_CONTEXT_BUDGET)`)
     .action(async (query: string | undefined, opts) => {
       const startMs = Date.now();
       let resolvedQuery = query?.trim() || '';
@@ -519,6 +526,10 @@ export function runCli() {
 
       const limit = parseInt(opts.limit);
       const highWeightCap = parseInt(opts.highWeightCap || '3');
+      const budgetTokens = parsePositiveInt(
+        opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
+      );
+      const sources = new Map<string, ContextSection>();
 
       // Keyword search when query is meaningful
       const allMemories: any[] = [];
@@ -536,6 +547,7 @@ export function runCli() {
         for (const m of kwResults) {
           allMemories.push(m);
           seen.add(m.id);
+          sources.set(m.id, 'keyword');
         }
 
         if (opts.semantic) {
@@ -561,7 +573,10 @@ export function runCli() {
 
           const memMap = new Map(allMems.map((m) => [m.id, m]));
           const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'automatic');
-          for (const m of semanticHits) allMemories.push(m);
+          for (const m of semanticHits) {
+            allMemories.push(m);
+            sources.set(m.id, 'semantic');
+          }
           semanticRan = true;
         }
       }
@@ -606,62 +621,25 @@ export function runCli() {
 
       if (allMemories.length === 0) return;
 
+      const block = buildContextBlock(allMemories as Memory[], {
+        budgetTokens: budgetTokens,
+        sources,
+        annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
+      });
+      if (!block.included.length) return;
+      const included = new Set(block.included);
+
       // Inspection commands are read-only; only memories actually injected
       // into a model context count as accesses.
       await Promise.allSettled(
-        (allMemories as Memory[]).map((memory) => touchMemory(memory, {
-          validated: citationValidated.has(memory.id),
-        })),
+        (allMemories as Memory[])
+          .filter((memory) => included.has(memory.id))
+          .map((memory) => touchMemory(memory, {
+            validated: citationValidated.has(memory.id),
+          })),
       );
+      const lines = [block.text];
 
-      const typeOrder = [        'preference',
-        'pattern',
-        'context',
-        'style',
-        'decision',
-      ];
-      const typeLabels: Record<string, string> = {
-        preference: 'Preferences',
-        pattern: 'Patterns',
-        context: 'Context',
-        style: 'Style',
-        decision: 'Decisions',
-      };
-
-      function extractFirstLine(content: string): string {
-        const firstLine = content.trim().split('\n')[0].trim();
-        if (
-          firstLine.startsWith('[{"text":') ||
-          firstLine.startsWith('[{ "text":')
-        ) {
-          try {
-            const parsed = JSON.parse(firstLine);
-            if (Array.isArray(parsed) && parsed[0]?.text) {
-              return parsed[0].text.split('\n')[0].trim().slice(0, 100);
-            }
-          } catch {
-            /* fall through */
-          }
-        }
-        return firstLine.slice(0, 100);
-      }
-
-      const groups = new Map<string, string[]>();
-      for (const type of typeOrder) groups.set(type, []);
-      for (const m of allMemories) {
-        const type = m.type as string;
-        if (!groups.has(type)) groups.set(type, []);
-        const drift = citationDrifted.has(m.id) ? ' (cited code changed; verify)' : '';
-        groups.get(type)!.push(extractFirstLine(m.content) + drift);
-      }
-
-      const lines: string[] = ['[Nexus context]'];
-      for (const [type, items] of groups) {
-        if (items.length === 0) continue;
-        const label = typeLabels[type] || type;
-        lines.push(`\n${label}:`);
-        for (const item of items) lines.push(`- ${item}`);
-      }
       // Hook mode emits the hookSpecificOutput envelope: Codex rejects plain
       // text that starts with '[' as invalid JSON; Claude Code accepts both.
       process.stdout.write(
@@ -678,9 +656,13 @@ export function runCli() {
       recordInjection({
         ts: new Date().toISOString(),
         durationMs: Date.now() - startMs,
-        memoryCount: allMemories.length,
-        estimatedTokens: Math.round(lines.join('\n').length / 4),
-        memoryIds: allMemories.map((m: any) => m.id),
+        memoryCount: block.included.length,
+        estimatedTokens: block.tokens,
+        memoryIds: block.included,
+        budgetTokens,
+        sectionTokens: block.sectionTokens,
+        ...(block.summarized.length ? { summarized: block.summarized } : {}),
+        ...(block.omitted.length ? { omitted: block.omitted } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(citationBlocked.length ? { citationBlocked } : {}),
         ...(embedMs !== undefined ? { embedMs } : {}),
