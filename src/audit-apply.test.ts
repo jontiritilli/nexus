@@ -48,6 +48,7 @@ async function writeMemory(root: string, id: string, content: string): Promise<s
     created,
     last_accessed: created,
     last_decayed: created,
+    last_validated: created,
     access_count: 0,
     confidence: 1,
     weight: 0.5,

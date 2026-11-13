@@ -59,6 +59,35 @@ async function writeMemory(
 }
 
 describe('analyzeVault', () => {
+  it('seeds last_validated from the latest of helpful feedback, last access, and creation', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'accessed', 'Accessed memory.', { last_accessed: '2026-06-01T00:00:00.000Z' });
+    await writeMemory(root, 'praised', 'Praised memory.', { last_accessed: '2026-03-01T00:00:00.000Z' });
+    await writeMemory(root, 'already-validated', 'Validated memory.', { last_validated: '2026-02-01T00:00:00.000Z' });
+    await writeMemory(root, 'archived', 'Archived memory.', { status: 'archived' });
+    await mkdir(join(root, '_provenance'), { recursive: true });
+    await writeFile(join(root, '_provenance', 'events.jsonl'), [
+      { ts: '2026-07-01T00:00:00.000Z', memory_id: 'praised', event: 'feedback', outcome: 'helpful' },
+      { ts: '2026-08-01T00:00:00.000Z', memory_id: 'praised', event: 'feedback', outcome: 'wrong' },
+    ].map((event) => JSON.stringify(event)).join('\n') + '\n', 'utf-8');
+
+    const analysis = await analyzeVault(root, {
+      semantic: false,
+      generatedAt: '2026-09-09T00:00:00.000Z',
+      build: 'test-build',
+    });
+
+    const seeds = Object.fromEntries(analysis.plan.actions
+      .filter((action) => action.action_type === 'validation-backfill')
+      .map((action) => [action.memory_ids[0], (action.mutation as { patch: { last_validated: string } }).patch.last_validated]));
+    expect(seeds).toEqual({
+      accessed: '2026-06-01T00:00:00.000Z',
+      praised: '2026-07-01T00:00:00.000Z',
+    });
+    expect(analysis.plan.actions.find((action) => action.action_type === 'validation-backfill'))
+      .toMatchObject({ risk: 'low', review_required: false });
+  });
+
   it('backfills citations from mentioned code paths and reports citations that no longer resolve', async () => {
     const root = await makeRoot();
     const devRoot = join(root, 'dev');

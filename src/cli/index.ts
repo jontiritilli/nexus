@@ -600,6 +600,7 @@ export function runCli() {
         kept,
         blocked: citationBlocked,
         drifted: citationDrifted,
+        validated: citationValidated,
       } = filterByCitations(allMemories as Memory[], createCitationChecker());
       allMemories.splice(0, allMemories.length, ...kept);
 
@@ -608,7 +609,9 @@ export function runCli() {
       // Inspection commands are read-only; only memories actually injected
       // into a model context count as accesses.
       await Promise.allSettled(
-        (allMemories as Memory[]).map((memory) => touchMemory(memory)),
+        (allMemories as Memory[]).map((memory) => touchMemory(memory, {
+          validated: citationValidated.has(memory.id),
+        })),
       );
 
       const typeOrder = [        'preference',

@@ -25,12 +25,17 @@ The Stop hook runs `nexus decay` after every Claude turn. Rate: **0.995 per day*
 
 `decision` memories are exempt from decay and never age out.
 
-### 3. Auto-reinforcement (automatic, on access)
+### 3. Auto-reinforcement (automatic, on validated use)
 
-When a memory is retrieved after a **48-hour idle gap** and has **≥ 5 prior accesses**, its weight increases by **+0.01**, capped at **0.85**.
+Retrieval alone no longer reinforces. When a memory is injected **and every one of its
+citations resolves** (a validated use), it records `last_validated` and, after a **48-hour gap
+since its previous validation** with **≥ 5 prior accesses**, its weight increases by **+0.01**,
+capped at **0.85**. `helpful` feedback, from you or from extraction, also sets `last_validated`
+(and adds +0.05 weight).
 
-Both conditions must hold:
-- **48h gap** — filters same-conversation noise; repeated access in a single session counts once
+All conditions must hold:
+- **validated** — the injection was confirmed against the code; uncited memories are reinforced only through `helpful` feedback
+- **48h gap** — filters same-conversation noise; repeated validation in a single session counts once
 - **≥ 5 prior accesses** — requires an established access history; prevents vacation-return inflation (a large time gap alone is not a relevance signal — everything that surfaces the first session after a long absence would otherwise get a boost)
 
 At the cap, decay and reinforcement roughly balance for memories accessed every other day. A memory that stops surfacing still drifts down via decay. `decision` memories are exempt.
@@ -137,7 +142,13 @@ its lifecycle-adjusted age horizon has passed and it is not protected:
 | `decision` type | Protected from pruning |
 
 The base horizon is 90 days multiplied by confidence. Evidence extends it by
-50%. Age is measured from `last_accessed`, falling back to `created`. Lifetime
+50%. Age is measured from `last_validated`, the last confirmed use (helpful
+feedback or a fully validated citation check), so a memory that keeps being
+injected without ever being confirmed still ages out. Legacy memories without
+`last_validated` keep aging from `last_accessed`, falling back to `created`;
+the `validation-backfill` audit detector seeds `last_validated` from the latest
+of helpful feedback, last access, and creation, so the switch changes no
+memory's eligibility on the day it is applied. Lifetime
 access count is reported for audit purposes but no longer blocks stale handling.
 `nexus status` reports the candidate count and last prune/audit-apply runs;
 `nexus status --stale-details` explains the exact retention or stale decision

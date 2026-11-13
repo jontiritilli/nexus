@@ -137,5 +137,6 @@ describe('filterByCitations', () => {
     expect(result.kept.map((item) => item.id)).toEqual(['first', 'drifted', 'last']);
     expect(result.blocked).toEqual(['gone']);
     expect([...result.drifted]).toEqual(['drifted']);
+    expect([...result.validated]).toEqual(['last']);
   });
 });

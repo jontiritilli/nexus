@@ -36,6 +36,8 @@ export interface CitationFilterResult<T> {
   blocked: string[];
   /** IDs kept despite some failed citations. */
   drifted: Set<string>;
+  /** IDs whose every citation resolved; their injection counts as validated use. */
+  validated: Set<string>;
 }
 
 /**
@@ -50,6 +52,7 @@ export function filterByCitations<T extends Memory>(
   const kept: T[] = [];
   const blocked: string[] = [];
   const drifted = new Set<string>();
+  const validated = new Set<string>();
   for (const memory of memories) {
     const result = check(memory);
     if (result.status === 'invalid') {
@@ -57,7 +60,8 @@ export function filterByCitations<T extends Memory>(
       continue;
     }
     if (result.status === 'partial') drifted.add(memory.id);
+    if (result.status === 'valid') validated.add(memory.id);
     kept.push(memory);
   }
-  return { kept, blocked, drifted };
+  return { kept, blocked, drifted, validated };
 }

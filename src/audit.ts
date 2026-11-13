@@ -11,6 +11,7 @@ import {
 } from './memory-schema.js';
 import { embed, memoryEmbedText } from './embeddings.js';
 import { createCitationChecker, verifiedCitations, type CitationCheck } from './citations.js';
+import { readEvents } from './provenance.js';
 import { normalizeProjectId } from './project.js';
 import {
   isPruneCandidate,
@@ -811,6 +812,42 @@ function addCitationActions(
   }
 }
 
+/**
+ * Seed `last_validated` for legacy memories from the strongest existing
+ * signal (latest helpful feedback, else last access, else creation), so moving
+ * the prune horizon onto validation changes no memory's eligibility on day one.
+ */
+function addValidationBackfillActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  lastHelpful: Map<string, string>,
+): void {
+  for (const record of records) {
+    const memory = record.memory;
+    if (record.repair || memory.last_validated) continue;
+    if (memory.status !== 'active' && memory.status !== 'contested') continue;
+    const candidates = [lastHelpful.get(memory.id), memory.last_accessed, memory.created]
+      .filter((value): value is string => Boolean(value) && Number.isFinite(Date.parse(value!)));
+    if (!candidates.length) continue;
+    const seed = candidates.reduce((latest, value) => (Date.parse(value) > Date.parse(latest) ? value : latest));
+    const source = seed === lastHelpful.get(memory.id) ? 'helpful feedback' : seed === memory.last_accessed ? 'last access' : 'creation';
+    const patch: MemoryUpdatePatch = { last_validated: seed };
+    actions.push(makeAction({
+      action_type: 'validation-backfill',
+      memory_ids: [memory.id],
+      before: { [memory.id]: record.state },
+      after: { [memory.id]: patchAuditState(record.state, patch) },
+      confidence: 1,
+      evidence: [record.state.file_path, `seeded from ${source} at ${seed}`],
+      explanation: 'Record when this memory was last confirmed so prune ages it from validated use; the seed keeps its current eligibility.',
+      risk: 'low',
+      review_required: false,
+      source: 'deterministic',
+      mutation: { kind: 'update', id: memory.id, patch },
+    }));
+  }
+}
+
 function addStaleActions(
   actions: AuditAction[],
   records: ScannedMemory[],
@@ -1195,6 +1232,13 @@ export async function analyzeVault(
   addHeuristicReviewActions(actions, records);
   addSensitiveActions(actions, records, upgradeActionByMemoryId);
   addCitationActions(actions, records, createCitationChecker({ devRoot: options.devRoot }));
+  const lastHelpful = new Map<string, string>();
+  for (const event of await readEvents(vaultPath)) {
+    if (event.event !== 'feedback' || event.outcome !== 'helpful') continue;
+    const previous = lastHelpful.get(event.memory_id);
+    if (!previous || Date.parse(event.ts) > Date.parse(previous)) lastHelpful.set(event.memory_id, event.ts);
+  }
+  addValidationBackfillActions(actions, records, lastHelpful);
   if (options.semantic ?? true) {
     await addSemanticActions(
       actions,

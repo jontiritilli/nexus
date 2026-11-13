@@ -46,6 +46,7 @@ export const AUDIT_ACTION_TYPES = [
   'sensitive-content',
   'citation-backfill',
   'citation-invalid',
+  'validation-backfill',
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
@@ -58,6 +59,7 @@ export const VOLATILE_MEMORY_FIELDS = [
   'access_count',
   'last_decayed',
   'weight',
+  'last_validated',
 ] as const;
 
 export type VolatileMemoryField = (typeof VOLATILE_MEMORY_FIELDS)[number];
@@ -85,6 +87,7 @@ export interface AuditMemoryState {
   expires_at?: string;
   evidence_refs: string[];
   citations?: MemoryCitation[];
+  last_validated?: string;
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
   weight: number;
@@ -204,6 +207,7 @@ export function memoryToAuditState(
     ...(memory.expires_at ? { expires_at: memory.expires_at } : {}),
     evidence_refs: [...memory.evidence_refs],
     ...(memory.citations?.length ? { citations: memory.citations.map((citation) => ({ ...citation })) } : {}),
+    ...(memory.last_validated ? { last_validated: memory.last_validated } : {}),
     sensitivity: memory.sensitivity,
     injection_policy: memory.injection_policy,
     weight: memory.weight,
@@ -322,8 +326,8 @@ function validateMutation(action: AuditAction): void {
     const patch = mutation.patch;
     assertKnownKeys(patch, [
       'content', 'tags', 'weight', 'confidence', 'derived_from', 'summary', 'status',
-      'observed_at', 'valid_from', 'expires_at', 'evidence_refs', 'citations', 'sensitivity',
-      'injection_policy',
+      'observed_at', 'valid_from', 'expires_at', 'evidence_refs', 'citations', 'last_validated',
+      'sensitivity', 'injection_policy',
     ], `${label} patch`);
     if (patch.citations !== undefined && (
       !Array.isArray(patch.citations) || cleanCitations(patch.citations).length !== patch.citations.length
@@ -342,8 +346,10 @@ function validateMutation(action: AuditAction): void {
     if (patch.status !== undefined && (!MEMORY_STATUSES.includes(patch.status as MemoryStatus) || patch.status === 'superseded')) {
       throw new Error(`${label} patch.status is invalid; supersession requires its dedicated mutation.`);
     }
-    for (const field of ['observed_at', 'valid_from', 'expires_at'] as const) {
-      if (patch[field] !== undefined) assertTimestamp(patch[field], `${label} patch.${field}`, field !== 'observed_at');
+    for (const field of ['observed_at', 'valid_from', 'expires_at', 'last_validated'] as const) {
+      if (patch[field] !== undefined) {
+        assertTimestamp(patch[field], `${label} patch.${field}`, field === 'valid_from' || field === 'expires_at');
+      }
     }
     if (patch.sensitivity !== undefined && !MEMORY_SENSITIVITIES.includes(patch.sensitivity as MemorySensitivity)) {
       throw new Error(`${label} patch.sensitivity is invalid.`);

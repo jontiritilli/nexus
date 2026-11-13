@@ -544,7 +544,12 @@ export async function writeMemoryFile(filePath: string, content: string, data: R
   }
 }
 
-export async function touchMemory(m: Memory): Promise<void> {
+export interface TouchOptions {
+  /** The injection was confirmed against the code (all citations resolve). */
+  validated?: boolean;
+}
+
+export async function touchMemory(m: Memory, opts: TouchOptions = {}): Promise<void> {
   try {
     const vaultPath = await getVaultPath();
     await withMemoryLock(vaultPath, m.id, async () => {
@@ -555,17 +560,20 @@ export async function touchMemory(m: Memory): Promise<void> {
       const current = parseMemoryFile(m.filePath, raw);
       if (current.id !== m.id) return;
       const parsed = matter(raw);
-      const prevAccessed = parsed.data.last_accessed as string | undefined;
+      const prevValidated = parsed.data.last_validated as string | undefined;
       const prevCount = finiteNumber(parsed.data.access_count, 0);
 
       parsed.data.last_accessed = now();
       parsed.data.access_count = prevCount + 1;
+      if (opts.validated) parsed.data.last_validated = now();
 
-      // Decisions are permanent — exempt from reinforcement (and decay).
-      if (current.type !== 'decision') {
-        const prevAccessedMs = finiteDateMs(prevAccessed);
-        const hoursSinceLast = prevAccessedMs !== null
-          ? (Date.now() - prevAccessedMs) / 3600000
+      // Reinforcement rewards confirmed use, not mere retrieval: an injection
+      // reinforces only when its citations validated it. Decisions are
+      // permanent and exempt from reinforcement (and decay).
+      if (opts.validated && current.type !== 'decision') {
+        const prevValidatedMs = finiteDateMs(prevValidated);
+        const hoursSinceLast = prevValidatedMs !== null
+          ? (Date.now() - prevValidatedMs) / 3600000
           : Infinity;
         if (
           hoursSinceLast > REINFORCE_GAP_HOURS &&
@@ -743,6 +751,8 @@ export interface MemoryUpdatePatch {
   evidence_refs?: string[];
   /** Replaces all citations; an empty array removes them. */
   citations?: MemoryCitation[];
+  /** Only ever moves forward; an older value than the stored one is ignored. */
+  last_validated?: string;
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
 }
@@ -923,6 +933,12 @@ export async function updateMemory(
       else delete parsed.data.expires_at;
     }
     if (patch.evidence_refs !== undefined) parsed.data.evidence_refs = patch.evidence_refs;
+    if (patch.last_validated !== undefined) {
+      const next = finiteDateMs(patch.last_validated);
+      const current = finiteDateMs(parsed.data.last_validated);
+      if (next === null) throw new Error('last_validated must be a valid timestamp.');
+      if (current === null || next > current) parsed.data.last_validated = patch.last_validated;
+    }
     if (patch.citations !== undefined) {
       const citations = cleanCitations(patch.citations);
       if (citations.length) parsed.data.citations = citations;
@@ -941,6 +957,7 @@ export async function updateMemory(
       patch.expires_at !== undefined ||
       patch.evidence_refs !== undefined ||
       patch.citations !== undefined ||
+      patch.last_validated !== undefined ||
       patch.sensitivity !== undefined ||
       patch.injection_policy !== undefined
     ) {
@@ -989,6 +1006,7 @@ export async function updateMemory(
         'expires_at',
         'evidence_refs',
         'citations',
+        'last_validated',
         'sensitivity',
         'injection_policy',
       ] as const
@@ -1493,8 +1511,20 @@ export interface PruneEligibilityOptions {
   nowMs?: number;
 }
 
+/**
+ * The moment a memory's prune horizon is measured from. Validated memories age
+ * from their last confirmed use; legacy memories without `last_validated` keep
+ * aging from their last access (or creation) until a backfill or use sets it.
+ */
+export function validationBasis(memory: Memory): { ms: number | null; source: 'validated' | 'accessed' } {
+  const validated = finiteDateMs(memory.last_validated);
+  if (validated !== null) return { ms: validated, source: 'validated' };
+  return { ms: finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created), source: 'accessed' };
+}
+
 function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
   ageDays: number;
+  basis: 'validated' | 'accessed';
   horizonDays: number;
   oldEnough: boolean;
   lowWeight: boolean;
@@ -1503,7 +1533,8 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
 } {
   const maxAgeDays = opts.maxAgeDays ?? 90;
   const status = memory.status ?? 'active';
-  const lastDateMs = finiteDateMs(memory.last_accessed) ?? finiteDateMs(memory.created);
+  const basis = validationBasis(memory);
+  const lastDateMs = basis.ms;
   const ageDays = lastDateMs === null
     ? Infinity
     : ((opts.nowMs ?? Date.now()) - lastDateMs) / 86400000;
@@ -1519,6 +1550,7 @@ function pruneSignals(memory: Memory, opts: PruneEligibilityOptions = {}): {
     evidenceMultiplier);
   return {
     ageDays,
+    basis: basis.source,
     horizonDays: horizon,
     oldEnough: ageDays > horizon,
     lowWeight: status === 'active' ? memory.weight < 0.4 : true,
@@ -1546,11 +1578,11 @@ export function assessPruneEligibility(
   } else if (signals.protectedContested) {
     reason = 'retained: contested memories require human resolution';
   } else if (!signals.oldEnough) {
-    reason = `retained: age is within the ${signals.horizonDays}-day evidence/lifecycle horizon`;
+    reason = `retained: ${signals.basis === 'validated' ? 'last validation' : 'last access (not yet validated)'} is within the ${signals.horizonDays}-day evidence/lifecycle horizon`;
   } else if (!signals.lowWeight) {
     reason = 'retained: active memory weight is at or above 0.4';
   } else {
-    reason = `stale candidate: age exceeds the ${signals.horizonDays}-day horizon and weight is below 0.4`;
+    reason = `stale candidate: ${signals.basis === 'validated' ? 'last validation' : 'last access (not yet validated)'} exceeds the ${signals.horizonDays}-day horizon and weight is below 0.4`;
   }
   return {
     candidate: !signals.protectedDecision &&
@@ -1694,6 +1726,7 @@ export async function applyFeedback(
         1.0,
         finiteNumber(parsed.data.weight, 0.5) + 0.05,
       );
+      parsed.data.last_validated = now();
     } else if (outcome === 'wrong') {
       parsed.data.confidence = Math.max(
         0,
@@ -1738,6 +1771,7 @@ export async function applyFeedback(
       ...(opts.feedbackId ? { feedback_id: opts.feedbackId } : {}),
       fields: [
         ...(outcome === 'helpful' || outcome === 'wrong' ? ['weight'] : []),
+        ...(outcome === 'helpful' ? ['last_validated'] : []),
         ...(outcome === 'wrong' || outcome === 'stale' ? ['confidence'] : []),
         ...(lifecycleChanged ? ['status'] : []),
       ],

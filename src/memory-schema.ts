@@ -90,6 +90,11 @@ export interface ResolvedMemorySchema {
   evidence_refs: string[];
   /** Present only when the memory cites code. */
   citations?: MemoryCitation[];
+  /**
+   * Last time the memory was confirmed useful (helpful feedback or passing
+   * citations). Absent on legacy memories, which age from their last access.
+   */
+  last_validated?: string;
   sensitivity: MemorySensitivity;
   injection_policy: MemoryInjectionPolicy;
 }
@@ -168,6 +173,7 @@ export function resolveMemorySchema(
   const validFrom = optionalString(data.valid_from);
   const expiresAt = optionalString(data.expires_at);
   const citations = cleanCitations(data.citations);
+  const lastValidated = optionalString(data.last_validated);
 
   return {
     schema_version: schemaVersion,
@@ -180,6 +186,7 @@ export function resolveMemorySchema(
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     evidence_refs: stringArray(data.evidence_refs),
     ...(citations.length ? { citations } : {}),
+    ...(lastValidated && Number.isFinite(Date.parse(lastValidated)) ? { last_validated: lastValidated } : {}),
     sensitivity,
     injection_policy: enumValue(
       data.injection_policy,

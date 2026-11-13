@@ -294,6 +294,36 @@ describe('pruneMemories thresholds', () => {
       .toContain('human resolution');
   });
 
+  it('ages validated memories from last_validated, not from retrieval', async () => {
+    const { assessPruneEligibility, isPruneCandidate } = await import('./vault.js');
+    const nowMs = Date.parse('2026-09-08T00:00:00Z');
+    const memory = {
+      id: 'retrieved-but-unconfirmed',
+      type: 'context',
+      tier: 'global',
+      project: '',
+      tags: [],
+      created: '2026-01-01T00:00:00Z',
+      last_accessed: '2026-09-07T00:00:00Z',
+      last_decayed: '2026-01-01T00:00:00Z',
+      last_validated: '2026-01-01T00:00:00Z',
+      access_count: 40,
+      confidence: 1,
+      weight: 0.3,
+      content: 'often injected, never confirmed',
+      filePath: '/tmp/retrieved.md',
+    } as const;
+
+    // Recent retrieval no longer protects a memory whose last confirmation is old.
+    expect(isPruneCandidate(memory as any, { nowMs })).toBe(true);
+    expect(assessPruneEligibility(memory as any, { nowMs }).reason).toContain('last validation exceeds');
+    expect(isPruneCandidate({ ...memory, last_validated: '2026-09-01T00:00:00Z' } as any, { nowMs })).toBe(false);
+    // Legacy memories without last_validated keep the access-based rule.
+    const { last_validated: _omit, ...legacy } = memory;
+    expect(isPruneCandidate(legacy as any, { nowMs })).toBe(false);
+    expect(assessPruneEligibility(legacy as any, { nowMs }).reason).toContain('last access (not yet validated)');
+  });
+
   it('records completed prune runs even when nothing is removed', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nexus-prune-status-test-'));
     const previous = process.env.NEXUS_VAULT_PATH;
@@ -515,6 +545,36 @@ describe('sanitized memory writes', () => {
       expect((await listMemories({ visibility: 'request' })).map((memory) => memory.id)).toEqual([]);
       await expect(getMemory('wrong-memory')).resolves.toMatchObject({ id: 'wrong-memory' });
       await expect(getMemory('stale-memory')).resolves.toMatchObject({ id: 'stale-memory' });
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+
+  it('sets last_validated on helpful feedback and validated touches, and never moves it backwards', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-validation-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { applyFeedback, getMemory, saveMemory, touchMemory, updateMemory } = await import('./vault.js');
+      const memory = await saveMemory({ id: 'validated-memory', content: 'A confirmed fact', type: 'context' });
+
+      await touchMemory(memory);
+      expect((await getMemory('validated-memory'))?.last_validated).toBeUndefined();
+
+      await touchMemory(memory, { validated: true });
+      const touched = (await getMemory('validated-memory'))?.last_validated;
+      expect(Number.isFinite(Date.parse(touched ?? ''))).toBe(true);
+
+      await updateMemory('validated-memory', { last_validated: '2020-01-01T00:00:00.000Z' });
+      expect((await getMemory('validated-memory'))?.last_validated).toBe(touched);
+      await updateMemory('validated-memory', { last_validated: '2099-01-01T00:00:00.000Z' });
+      expect((await getMemory('validated-memory'))?.last_validated).toBe('2099-01-01T00:00:00.000Z');
+
+      const other = await saveMemory({ id: 'praised-memory', content: 'A praised fact', type: 'context' });
+      await applyFeedback(other.id, 'helpful');
+      expect((await getMemory('praised-memory'))?.last_validated).toBeDefined();
     } finally {
       if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
       else process.env.NEXUS_VAULT_PATH = previous;
