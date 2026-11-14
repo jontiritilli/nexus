@@ -62,7 +62,7 @@ Backfill: whether existing memories need a reviewed migration to benefit
 | E7 | Write-time guards | Copilot secret/control-token filters | M | — | done | required | done | — | Secret + control-token rejection; near-duplicate warning in `save_memory` |
 | E8 | Derivation levels and source links | Honcho explicit/deductive/inductive | L | E6 | done | optional | n/a | — | `level` + `derived_from[]`; induction needs ≥ 2 sources |
 | E9 | Writer identity and Codex extraction | Copilot root-agent writes; Honcho observers | L | — | done | optional | n/a | — | `observer` field (claude / codex / subagent); Codex transcript parser |
-| E10 | Git-remote project scoping | Copilot repo scope | L | — | proposed | required | proposed | — | Derive `canonical_project_id` from remote, fall back to directory |
+| E10 | Git-remote project scoping | Copilot repo scope | L | — | done | required | done | — | Derive `canonical_project_id` from remote, fall back to directory |
 
 ## Existing memories: retain and enhance
 
@@ -123,6 +123,7 @@ Record each rehearsal and live apply here.
 | 2026-11-13 | E2 | rehearsal, then live | `2a96b7fa…` | 38 | 38 citation-backfill | — | Rehearsal first proposed 42; build output, logs, archives, and `.env` paths excluded before live. All 38 cited memories validate |
 | 2026-11-13 | E3 | rehearsal, then live | — | 237 | 235 validation-backfill + 2 citation-backfill | — | Prune candidates 0 before and 0 after, confirming the seed preserves eligibility |
 | 2026-11-13 | E7 | live (read-only scan) | — | 0 | — | — | `sensitive-content` with the shared guard patterns flagged nothing across the vault |
+| 2026-11-13 | E10 | live | `40625654…` | 38 | 38 project-id-migration | — | All 38 are `sorcery` -> `deckromancy` (the repo directory is `sorcery`, its remote is `deckromancy`). Applied after review (plan `40625654…`, snapshot kept): all 38 moved, alias `sorcery` -> `deckromancy` written, fresh analyze shows 0 migration or scope actions |
 
 ## Items
 
@@ -248,6 +249,21 @@ them. Both reference systems run curation in the background.
 - Existing project memories map to the new IDs through a reviewed audit
   migration (P2 tooling), not at startup.
 
+**Decisions (2026-11-13):** the ID is the repo name from the remote URL
+(`git@github.com:acme/Nexus.git` -> `nexus`). The remote is `origin`, else the
+first remote alphabetically. Any git repo with a remote gets a project scope,
+including repos outside `~/dev`; without a remote the `~/dev` first-segment
+rule applies, and non-git directories outside `~/dev` stay global. Old slugs
+are kept as aliases in `{vault}/_config/project-aliases.json` (old -> new,
+one hop). `normalizeProjectId` resolves through the aliases, which are loaded
+whenever the vault is read from disk and at the start of an audit.
+
+**Migration:** the `project-id-migration` audit action (review required,
+medium risk) moves each project memory whose directory slug differs from its
+remote-derived ID, and writes the alias when the first move applies. Plan
+snapshots include the alias file, so `audit rollback` removes it. Once an alias
+exists, stray memories under the old slug are caught by `scope-normalization`.
+
 ## Open decisions
 
 | ID | Question | Options | Affects | Status |
@@ -281,3 +297,4 @@ provenance.
 | 2026-11-13 | E7 done; corpus scan with the new patterns found no stored credentials or control tokens |
 | 2026-11-13 | E8 done; backfill n/a: legacy memories keep an absent (unknown) level, new levels come from extraction and explicit saves |
 | 2026-11-13 | E9 done. Root-agent-only writes dropped: MCP exposes no subagent signal. Attribution backfill skipped; legacy memories stay unattributed |
+| 2026-11-13 | E10 implemented; 38 `sorcery` memories migrated to `deckromancy` on the live vault |
