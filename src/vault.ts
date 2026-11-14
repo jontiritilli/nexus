@@ -123,6 +123,11 @@ export async function saveConfig(config: VaultConfig): Promise<void> {
   await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf-8');
 }
 
+/** Point the config at a vault while keeping every other setting (such as `dream`). */
+export async function setVaultPath(vaultPath: string): Promise<void> {
+  await saveConfig({ ...(await loadConfig()), vaultPath });
+}
+
 export async function getVaultPath(): Promise<string> {
   if (process.env.NEXUS_VAULT_PATH) return process.env.NEXUS_VAULT_PATH;
   const config = await loadConfig();

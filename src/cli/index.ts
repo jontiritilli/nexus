@@ -17,7 +17,7 @@ import {
   getPruneMaintenanceStatus,
   assessPruneEligibility,
   loadConfig,
-  saveConfig,
+  setVaultPath,
   getVaultPath,
   touchMemory,
   moveMemory,
@@ -171,7 +171,7 @@ export function runCli() {
     .description('Initialize the Nexus vault and config')
     .option('--vault <path>', 'Vault path (default: ~/obsidian/nexus)')
     .action(async (opts) => {
-      if (opts.vault) await saveConfig({ vaultPath: opts.vault });
+      if (opts.vault) await setVaultPath(opts.vault);
       const { vaultPath, created } = await initVault();
       console.log(
         `${created ? 'Created' : 'Initialized'} vault at: ${vaultPath}`,
