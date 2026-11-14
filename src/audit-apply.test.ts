@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import matter from 'gray-matter';
@@ -13,12 +14,14 @@ import {
   rollbackAuditApply,
 } from './audit-apply.js';
 import { invalidateCache, updateMemory } from './vault.js';
+import { setProjectAliases } from './project.js';
 
 const roots: string[] = [];
 let previousVaultPath: string | undefined;
 
 afterEach(async () => {
   invalidateCache();
+  setProjectAliases(new Map());
   if (previousVaultPath === undefined) delete process.env.NEXUS_VAULT_PATH;
   else process.env.NEXUS_VAULT_PATH = previousVaultPath;
   previousVaultPath = undefined;
@@ -359,5 +362,53 @@ describe.sequential('audit plan apply', () => {
       : action) };
     await writeFile(path, `${JSON.stringify(tampered, null, 2)}\n`, 'utf-8');
     await expect(applyAuditPlan(path, root, { dryRun: true })).rejects.toThrow(/hash mismatch/i);
+  });
+  it('migrates a project slug to its git-remote ID, keeps the old slug as an alias, and rolls back', async () => {
+    const root = await makeRoot();
+    const devRoot = join(root, 'dev');
+    const repo = join(devRoot, 'scratch-dir');
+    await mkdir(repo, { recursive: true });
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:acme/Real-Name.git']);
+
+    const projectDir = join(root, 'projects', 'scratch-dir', 'context');
+    await mkdir(projectDir, { recursive: true });
+    const created = '2026-01-01T00:00:00.000Z';
+    const file = join(projectDir, 'proj-fact.md');
+    await writeFile(file, matter.stringify('\nProject fact.', {
+      schema_version: 2, id: 'proj-fact', type: 'context', tier: 'project',
+      project: 'scratch-dir', canonical_project_id: 'scratch-dir', tags: ['audit'],
+      summary: 'Project fact.', created, last_accessed: created, last_decayed: created,
+      last_validated: created, access_count: 0, confidence: 1, weight: 0.5, status: 'active',
+      supersedes: [], observed_at: created, evidence_refs: [], sensitivity: 'normal',
+      injection_policy: 'automatic',
+    }), 'utf-8');
+
+    const analysis = await analyzeVault(root, { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    const migrations = analysis.plan.actions.filter((action) => action.action_type === 'project-id-migration');
+    expect(migrations).toHaveLength(1);
+    expect(migrations[0].review_required).toBe(true);
+
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    const reviewed = await reviewAuditPlan(path, { approve: [migrations[0].action_id] });
+    const rebuildAffected = vi.fn(async () => {});
+    const applied = await applyAuditPlan(path, root, { rebuildAffected });
+    expect(applied.status).toBe('complete');
+
+    const moved = join(root, 'projects', 'real-name', 'context', 'proj-fact.md');
+    const data = matter(await readFile(moved, 'utf-8')).data;
+    expect(data).toMatchObject({ project: 'real-name', canonical_project_id: 'real-name' });
+    expect(await pathExists(file)).toBe(false);
+    expect(JSON.parse(await readFile(join(root, '_config', 'project-aliases.json'), 'utf-8')))
+      .toEqual({ aliases: { 'scratch-dir': 'real-name' } });
+
+    const again = await analyzeVault(root, { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    expect(again.plan.actions.filter((action) => action.action_type === 'project-id-migration')).toHaveLength(0);
+
+    await rollbackAuditApply(auditArtifactPaths(root, reviewed.plan_hash).report, root, { rebuild: vi.fn(async () => {}) });
+    expect(await pathExists(file)).toBe(true);
+    expect(await pathExists(moved)).toBe(false);
+    expect(await pathExists(join(root, '_config', 'project-aliases.json'))).toBe(false);
   });
 });

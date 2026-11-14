@@ -1,4 +1,6 @@
-import { basename, isAbsolute, posix, relative, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { readdirSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import matter from 'gray-matter';
 import {
@@ -13,7 +15,7 @@ import { embed, memoryEmbedText } from './embeddings.js';
 import { createCitationChecker, verifiedCitations, type CitationCheck } from './citations.js';
 import { readEvents } from './provenance.js';
 import { controlTokenFindings, secretFindings } from './content-guards.js';
-import { normalizeProjectId } from './project.js';
+import { gitRemoteProjectId, loadProjectAliases, normalizeProjectId } from './project.js';
 import {
   isPruneCandidate,
   listCanonicalMemoryFiles,
@@ -680,6 +682,68 @@ function addScopeActions(
   }
 }
 
+/**
+ * Map each project directory's slug to the ID its git remote gives it, for the
+ * directories where the two differ. Directories without a remote are left out.
+ */
+function remoteProjectRemaps(devRoot: string): Map<string, string> {
+  const remaps = new Map<string, string>();
+  let entries;
+  try {
+    entries = readdirSync(devRoot, { withFileTypes: true });
+  } catch {
+    return remaps;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const slug = normalizeProjectId(entry.name);
+    const remoteId = normalizeProjectId(gitRemoteProjectId(`${devRoot}/${entry.name}`));
+    if (slug && remoteId && slug !== remoteId && !remaps.has(slug)) remaps.set(slug, remoteId);
+  }
+  return remaps;
+}
+
+function addProjectIdActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  devRoot: string,
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  const remaps = remoteProjectRemaps(devRoot);
+  if (!remaps.size) return;
+  const targetSlugs = new Set(records.map((record) => normalizeProjectId(record.physical.project)));
+  for (const record of records) {
+    if (record.repair || record.memory.tier !== 'project' || record.physical.tier !== 'project') continue;
+    const slug = normalizeProjectId(record.physical.project);
+    const target = remaps.get(slug);
+    if (!target || normalizeProjectId(record.memory.canonical_project_id) !== slug) continue;
+    const patch: MemoryMovePatch = {
+      type: record.memory.type,
+      tier: 'project',
+      project: target,
+      canonical_project_id: target,
+    };
+    actions.push(makeAction({
+      action_type: 'project-id-migration',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: moveAfterState(record.state, patch) },
+      confidence: 1,
+      evidence: [
+        `directory=${slug}`,
+        `git remote=${target}`,
+        ...(targetSlugs.has(target) ? [`project ${target} already holds memories; they will share one scope`] : []),
+      ],
+      depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+      explanation: `The repository's git remote names it ${target}, not ${slug}. Move the memory to the remote-derived ID and keep ${slug} as an alias.`,
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'move', id: record.memory.id, patch },
+    }));
+  }
+}
+
 function addTagActions(actions: AuditAction[], records: ScannedMemory[]): void {
   const frequencies = new Map<string, number>();
   for (const record of records) {
@@ -1248,6 +1312,7 @@ export async function analyzeVault(
   options: AnalyzeVaultOptions = {},
 ): Promise<AuditAnalysis> {
   const beforeFingerprint = await fingerprintVault(vaultPath);
+  loadProjectAliases(vaultPath);
   const { records, malformed } = await scanVault(vaultPath);
   const actions: AuditAction[] = [];
   const exactPairs = new Set<string>();
@@ -1259,6 +1324,7 @@ export async function analyzeVault(
   addExactDuplicateActions(actions, records, exactPairs, exactLosers, upgradeActionByMemoryId);
   addEmptyActions(actions, records, upgradeActionByMemoryId);
   addScopeActions(actions, records, upgradeActionByMemoryId);
+  addProjectIdActions(actions, records, options.devRoot ?? (process.env.NEXUS_DEV_ROOT || join(homedir(), 'dev')), upgradeActionByMemoryId);
   addTagActions(actions, records);
   addSummaryActions(actions, records);
   addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);

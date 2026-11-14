@@ -12,6 +12,7 @@ import {
   updateMemory,
   type Memory,
 } from './vault.js';
+import { addProjectAlias } from './project.js';
 import { removeEmbedding, rebuildIndex, upsertMemoryEmbeddings } from './embeddings.js';
 import {
   verifyHistoricalRetrieval,
@@ -37,6 +38,11 @@ const PROVENANCE_PATHS = [
   '_provenance/events.jsonl',
   '_provenance/maintenance.jsonl',
 ];
+
+// Sidecar state a plan can change. Snapshots restore it on rollback. Kept apart
+// from PROVENANCE_PATHS so the rollback guard fingerprint of earlier reports
+// stays valid.
+const SNAPSHOT_SIDECAR_PATHS = [...PROVENANCE_PATHS, '_config/project-aliases.json'];
 
 export interface ReviewAuditPlanOptions {
   approve?: string[];
@@ -418,7 +424,7 @@ async function createSnapshot(
     await mkdir(dirname(destination), { recursive: true });
     await writeFile(destination, raw);
   }
-  for (const relativePath of PROVENANCE_PATHS) {
+  for (const relativePath of SNAPSHOT_SIDECAR_PATHS) {
     const source = safeVaultPath(vaultPath, relativePath);
     const present = await exists(source);
     if (!present) {
@@ -465,6 +471,12 @@ async function applyMutation(action: AuditAction): Promise<void> {
     return;
   }
   if (mutation.kind === 'move') {
+    if (action.action_type === 'project-id-migration') {
+      const from = action.before[mutation.id]?.canonical_project_id;
+      if (from && mutation.patch.canonical_project_id) {
+        addProjectAlias(await getVaultPath(), from, mutation.patch.canonical_project_id);
+      }
+    }
     const result = await moveMemory(mutation.id, mutation.patch);
     if (!result) throw new Error(`Memory not found: ${mutation.id}`);
     return;

@@ -37,6 +37,7 @@ export const AUDIT_ACTION_TYPES = [
   'malformed-memory',
   'schema-upgrade',
   'scope-normalization',
+  'project-id-migration',
   'tag-normalization',
   'prose-supersession',
   'stale-memory',
