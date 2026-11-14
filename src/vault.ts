@@ -25,7 +25,7 @@ import {
   readMaintenanceEvents,
   type MaintenanceEvent,
 } from './provenance.js';
-import { normalizeProjectId, sameProject } from './project.js';
+import { loadProjectAliases, normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
 import {
   MEMORY_SCHEMA_VERSION,
@@ -1337,6 +1337,7 @@ export async function readAllMemories(
     return _memoryCache.memories;
   }
 
+  loadProjectAliases(vaultPath);
   const memories: Memory[] = [];
 
   async function scanDir(dir: string) {

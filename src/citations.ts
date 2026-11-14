@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join } from 'path';
-import { normalizeProjectId } from './project.js';
+import { gitRemoteProjectId, normalizeProjectId } from './project.js';
 import type { MemoryCitation } from './memory-schema.js';
 import type { Memory } from './vault.js';
 
@@ -46,8 +46,10 @@ export function createCitationChecker(opts: CitationCheckerOptions = {}): (memor
       try {
         for (const entry of readdirSync(devRoot, { withFileTypes: true })) {
           if (!entry.isDirectory()) continue;
-          const id = normalizeProjectId(entry.name);
-          if (id && !projectRoots.has(id)) projectRoots.set(id, join(devRoot, entry.name));
+          const root = join(devRoot, entry.name);
+          for (const id of [normalizeProjectId(entry.name), normalizeProjectId(gitRemoteProjectId(root))]) {
+            if (id && !projectRoots.has(id)) projectRoots.set(id, root);
+          }
         }
       } catch {
         // No dev root: project-relative citations are unverifiable.
