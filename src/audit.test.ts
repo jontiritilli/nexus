@@ -169,36 +169,23 @@ describe('analyzeVault', () => {
     expect(analysis.plan.actions.filter((action) => action.action_type === 'exact-duplicate')).toEqual([]);
   });
 
-  it('flags only unused or malformed project aliases as alias-stale', async () => {
-    const root = await makeRoot();
-    const devRoot = join(root, 'dev');
-    await mkdir(join(devRoot, 'Dir-Slug'), { recursive: true });
-    await writeMemory(root, 'dir-held', 'Held by physical directory.', {}, join('projects', 'dir-held-slug', 'context'));
-    await writeMemory(root, 'value-held', 'Held by stored value.', { project: 'Value-Slug', canonical_project_id: 'value-slug' }, join('projects', 'elsewhere', 'context'));
-    await mkdir(join(root, '_config'), { recursive: true });
-    await writeFile(join(root, '_config', 'project-aliases.json'), JSON.stringify({ aliases: {
-      'dir-held-slug': 'x', 'value-slug': 'x', 'dir-slug': 'x', 'unused-slug': 'x', 'empty-target': '', 'same-slug': 'same-slug',
-    } }), 'utf-8');
-
-    const analysis = await analyzeVault(root, { semantic: false, devRoot });
-    const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
-    expect(stale.map((action) => (action.mutation as { alias: string }).alias).sort()).toEqual(['empty-target', 'same-slug', 'unused-slug']);
-    for (const action of stale) {
-      expect(action.review_required).toBe(true);
-      expect(['low', 'medium']).toContain(action.risk);
-    }
-    expect(validateAuditPlan(JSON.parse(JSON.stringify(analysis.plan)))).toBeTruthy();
-  });
-
-  it('does not call an alias stale when the dev root is missing, except malformed ones', async () => {
+  it('flags only malformed project aliases, never one that is merely unused', async () => {
     const root = await makeRoot();
     await writeMemory(root, 'unrelated', 'Unrelated fact.');
+    await mkdir(join(root, 'dev'), { recursive: true });
     await mkdir(join(root, '_config'), { recursive: true });
-    await writeFile(join(root, '_config', 'project-aliases.json'), JSON.stringify({ aliases: { 'unused-slug': 'x', 'same-slug': 'same-slug' } }), 'utf-8');
+    await writeFile(join(root, '_config', 'project-aliases.json'), JSON.stringify({ aliases: {
+      'unused-slug': 'x', 'empty-target': '', 'same-slug': 'same-slug',
+    } }), 'utf-8');
 
-    const analysis = await analyzeVault(root, { semantic: false, devRoot: join(root, 'no-such-dev') });
+    const analysis = await analyzeVault(root, { semantic: false, devRoot: join(root, 'dev') });
     const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
-    expect(stale.map((action) => (action.mutation as { alias: string }).alias)).toEqual(['same-slug']);
+    expect(stale.map((action) => (action.mutation as { alias: string }).alias).sort()).toEqual(['empty-target', 'same-slug']);
+    for (const action of stale) {
+      expect(action.review_required).toBe(true);
+      expect(action.risk).toBe('low');
+    }
+    expect(validateAuditPlan(JSON.parse(JSON.stringify(analysis.plan)))).toBeTruthy();
   });
 
   it('finds exact duplicates, empty records, and malformed metadata without changing the vault', async () => {

@@ -22,7 +22,7 @@
 
 ### Project scoping
 - Project IDs derive from the git remote and fall back to the directory name; old IDs resolve through vault-level aliases (E10).
-- The `alias-stale` audit action proposes removing project aliases nothing uses any more. It is review-only and never auto-approved.
+- The `alias-stale` audit action proposes removing malformed project aliases (empty target, or target equal to the old slug). It is review-only and never auto-approved. Unused but valid aliases are kept.
 - Tag normalization turns dots into hyphens (`3.0.0` becomes `3-0-0`, `example.js` becomes `example-js`) instead of deleting them.
 - Prose supersession no longer fires on an option list of verbs such as "(merge, supersede, or save as new)".
 

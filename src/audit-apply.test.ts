@@ -419,14 +419,14 @@ describe.sequential('audit plan apply', () => {
     await writeMemory(root, 'unrelated', 'Unrelated fact.');
     const aliasFile = join(root, '_config', 'project-aliases.json');
     await mkdir(join(root, '_config'), { recursive: true });
-    const original = `${JSON.stringify({ aliases: { 'gone-slug': 'new-id' } }, null, 2)}\n`;
+    const original = `${JSON.stringify({ aliases: { 'bad-slug': '' } }, null, 2)}\n`;
     await writeFile(aliasFile, original, 'utf-8');
     const options = { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' };
 
     const analysis = await analyzeVault(root, options);
     const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
     expect(stale).toHaveLength(1);
-    expect(stale[0]).toMatchObject({ review_required: true, memory_ids: [], mutation: { kind: 'alias-remove', alias: 'gone-slug', target: 'new-id' } });
+    expect(stale[0]).toMatchObject({ review_required: true, memory_ids: [], mutation: { kind: 'alias-remove', alias: 'bad-slug', target: '' } });
 
     const path = join(root, 'plans', 'audit.json');
     await writeAuditPlan(path, analysis.plan);
@@ -449,7 +449,7 @@ describe.sequential('audit plan apply', () => {
     await writeMemory(root, 'unrelated', 'Unrelated fact.');
     await mkdir(join(root, '_config'), { recursive: true });
     const aliasFile = join(root, '_config', 'project-aliases.json');
-    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': 'a', 'alive-slug': 'b', 'self-slug': 'self-slug' } }), 'utf-8');
+    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': '', 'alive-slug': 'b', 'self-slug': 'self-slug' } }), 'utf-8');
     const options = { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' };
 
     const analysis = await analyzeVault(root, options);
@@ -469,14 +469,14 @@ describe.sequential('audit plan apply', () => {
     await writeMemory(root, 'unrelated', 'Unrelated fact.');
     const aliasFile = join(root, '_config', 'project-aliases.json');
     await mkdir(join(root, '_config'), { recursive: true });
-    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': 'new-id' } }), 'utf-8');
+    await writeFile(aliasFile, JSON.stringify({ aliases: { 'bad-slug': '' } }), 'utf-8');
     const analysis = await analyzeVault(root, { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
     const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
     const path = join(root, 'plans', 'audit.json');
     await writeAuditPlan(path, analysis.plan);
     await reviewAuditPlan(path, { approve: [stale[0].action_id] });
 
-    const changed = JSON.stringify({ aliases: { 'gone-slug': 'other-id' } });
+    const changed = JSON.stringify({ aliases: { 'bad-slug': 'other-id' } });
     await writeFile(aliasFile, changed, 'utf-8');
     await expect(applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) })).rejects.toThrow(/changed after audit/);
     expect(await readFile(aliasFile, 'utf-8')).toBe(changed);

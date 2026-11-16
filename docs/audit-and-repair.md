@@ -51,7 +51,7 @@ whether it is `manual` — a proposal for a human, which apply will never execut
 | `citation-invalid` | some (drift) or all (withheld) of a memory's cited files, lines, or symbols no longer resolve | `manual` | medium | always |
 | `validation-backfill` | an active or contested memory has no `last_validated`; seeds it from helpful feedback, last access, or creation | `update` | low | no |
 | `derivation-orphan` | an active `deductive` or `inductive` memory has a `derived_from` source that is deleted, superseded, or archived | `manual` | medium | always |
-| `alias-stale` | an entry in `_config/project-aliases.json` is unused (no memory has the old slug as directory, project, or canonical ID, and no dev-root directory normalizes to it) or malformed (empty target, or target equals the old slug); when the dev root is unreadable only malformed ones fire | `alias-remove`⁵ | medium / low | always |
+| `alias-stale` | an entry in `_config/project-aliases.json` is malformed (empty target, or target equals the old slug). An alias that is merely unused is never flagged, because it still protects saves, hooks, and other machines that use the old name | `alias-remove`⁵ | low | always |
 
 ¹ Low when the upgrade is unambiguous, medium when it had to guess at a field
 and therefore requires review. Most other actions on the same memory
