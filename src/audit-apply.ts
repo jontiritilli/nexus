@@ -310,6 +310,13 @@ export async function reviewAuditPlan(
   for (const id of [...approve, ...reject]) {
     if (!known.has(id)) throw new Error(`Unknown audit action ID: ${id}`);
   }
+  for (const action of plan.actions) {
+    if (approve.has(action.action_id) && action.mutation.kind === 'manual') {
+      throw new Error(
+        `Action ${action.action_id} (${action.action_type}) needs a change you make by hand, so it cannot be approved. ${action.mutation.instructions}`,
+      );
+    }
+  }
   if (!approve.size && !reject.size && !options.approveSafe) {
     throw new Error('No review decisions were supplied.');
   }

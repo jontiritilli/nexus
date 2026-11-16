@@ -481,4 +481,45 @@ describe.sequential('audit plan apply', () => {
     await expect(applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) })).rejects.toThrow(/changed after audit/);
     expect(await readFile(aliasFile, 'utf-8')).toBe(changed);
   });
+  it('refuses to approve an action that needs a manual change, and says what to do', async () => {
+    const root = await makeRoot();
+    const section = (name: string) => `## ${name}\n\n${'Durable detail. '.repeat(190)}\n\n`;
+    await writeMemory(root, 'compound', `${section('One')}${section('Two')}`);
+    const analysis = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    const manual = analysis.plan.actions.find((action) => action.mutation.kind === 'manual');
+    expect(manual).toBeTruthy();
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+
+    await expect(reviewAuditPlan(path, { approve: [manual!.action_id] })).rejects.toThrow(/by hand, so it cannot be approved/);
+    expect((await readAuditPlan(path)).actions.find((action) => action.action_id === manual!.action_id)?.decision).toBe('pending');
+  });
+
+  it('supersedes the older memory when a prose supersession is approved and applied', async () => {
+    const root = await makeRoot();
+    const write = async (id: string, content: string, created: string) => {
+      const path = join(root, 'global', 'context', `${id}.md`);
+      await mkdir(join(root, 'global', 'context'), { recursive: true });
+      await writeFile(path, matter.stringify(`\n${content}`, {
+        schema_version: 2, id, type: 'context', tier: 'global', project: '', canonical_project_id: '',
+        tags: ['deploy', 'tooling'], created, last_accessed: created, last_decayed: created, last_validated: created,
+        access_count: 0, confidence: 1, weight: 0.5, status: 'active', supersedes: [], observed_at: created,
+        evidence_refs: [], sensitivity: 'normal', injection_policy: 'automatic', summary: content,
+      }), 'utf-8');
+      return path;
+    };
+    const older = await write('deployment-pipeline-jenkins', 'The deployment pipeline runs on Jenkins.', '2019-01-01T00:00:00.000Z');
+    await write('deployment-pipeline-actions', 'The deployment pipeline no longer uses Jenkins. It now runs on GitHub Actions.', '2026-01-01T00:00:00.000Z');
+    const analysis = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    const action = analysis.plan.actions.find((item) => item.action_type === 'prose-supersession');
+    expect(action?.mutation.kind).toBe('supersede');
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    await reviewAuditPlan(path, { approve: [action!.action_id] });
+
+    const applied = await applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) });
+
+    expect(applied.status).toBe('complete');
+    expect(matter(await readFile(older, 'utf-8')).data.status).toBe('superseded');
+  });
 });
