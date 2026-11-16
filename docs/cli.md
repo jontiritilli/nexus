@@ -4,7 +4,7 @@
 
 ```sh
 nexus --version
-# 1.1.0-rc.1+g70cf945a683d
+# 1.1.0-rc.3+g70cf945a683d
 ```
 
 `package.json` is the release-version source. Each production build also

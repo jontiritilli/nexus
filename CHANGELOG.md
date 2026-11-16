@@ -1,0 +1,37 @@
+# Changelog
+
+## 1.1.0-rc.3
+
+### Memory quality
+- Extraction judges injected memories and records helpful, wrong, and stale verdicts (E1).
+- Memories can carry code citations, checked for existence before injection (E2).
+- Expiry and pruning key off validated use instead of access; creation counts as the first validation (E3).
+- Memories record a derivation level (explicit, deductive, inductive) and their source links (E8).
+- Memories record which writer produced them (claude, codex, subagent), and extraction reads Codex transcripts (E9).
+
+### Injection
+- Injected memories render in full within a token budget instead of a 100-character first line (E4).
+- Each scope can have an approved, always-injected core card (E5).
+
+### Write safety
+- Saves reject credentials and control tokens, and block near-duplicate saves (E7).
+
+### Background curation
+- `nexus dream` runs a gated background pass that applies safe audit repairs, queues the rest for review, and logs every change (E6).
+- Audit fingerprints ignore volatile access and decay fields, and `nexus audit run` runs backfills in bulk (E0).
+
+### Project scoping
+- Project IDs derive from the git remote and fall back to the directory name; old IDs resolve through vault-level aliases (E10).
+- The `alias-stale` audit action proposes removing project aliases nothing uses any more. It is review-only and never auto-approved.
+
+### Fixes
+- Claude Code `apiKeyHelper` and gateway settings are reused for Cortex extraction.
+- The audit no longer reads the purpose-sense "used to" as prose supersession.
+- `nexus init --vault` now keeps other settings in the config file instead of replacing it.
+
+### Upgrade notes
+- Backfills for existing memories: citations (E2), validation timestamps (E3), sensitive-content scan (E7), and the project ID migration (E10) run through `nexus audit run` (rehearse first with `--rehearse`). Core cards (E5) are drafted with `nexus card seed` and approved with `nexus card approve`, and the first dream run (E6) is `nexus dream`. E1, E4, E8, and E9 need no backfill.
+- Existing project slugs move to remote-derived IDs through the `project-id-migration` audit action. It writes `project-aliases.json` in the vault so old slugs stay reachable, and it can be rolled back.
+- A new optional `dream` block in `~/.nexus/config.json` controls background curation. Omitted keys use defaults. Set `"enabled": false` or `NEXUS_DREAM=off` to disable it. See docs/dreaming.md.
+- `nexus init --vault <path>` now changes only `vaultPath`. Configs edited before this fix may need the `dream` block re-added.
+- Backfill plans made before this release have outdated fingerprints; regenerate them.
