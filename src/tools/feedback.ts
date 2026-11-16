@@ -1,5 +1,6 @@
 import { applyFeedback } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const feedbackTool = {
   definition: {
@@ -24,7 +25,7 @@ export const feedbackTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const updated = await applyFeedback(args.id, args.outcome);
       if (!updated) {

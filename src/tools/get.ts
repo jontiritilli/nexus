@@ -3,6 +3,7 @@ import { isMemoryVisible } from '../memory-schema.js';
 import { readEvents } from '../provenance.js';
 import { formatMemoryMetadata } from './memory-read-format.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const getTool = {
   definition: {
@@ -20,7 +21,7 @@ export const getTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const memory = await getMemory(args.id);
       if (!memory) {

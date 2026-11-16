@@ -1,5 +1,6 @@
 import { deleteEpisode } from '../episodes.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const episodeDeleteTool = {
   definition: {
@@ -17,7 +18,7 @@ export const episodeDeleteTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const deleted = await deleteEpisode(args.id);
       return {

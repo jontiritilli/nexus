@@ -2,6 +2,7 @@ import { listEpisodes } from '../episodes.js';
 import { normalizeProjectId } from '../project.js';
 import { paginateByCreated } from '../pagination.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const episodeListTool = {
   definition: {
@@ -36,7 +37,7 @@ export const episodeListTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const episodes = await listEpisodes({
         project: args.project,

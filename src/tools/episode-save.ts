@@ -1,5 +1,6 @@
 import { saveEpisode } from '../episodes.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const episodeSaveTool = {
   definition: {
@@ -36,7 +37,7 @@ export const episodeSaveTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const rawTags = args.tags;
       const tags: string[] = Array.isArray(rawTags)

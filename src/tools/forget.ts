@@ -1,5 +1,6 @@
 import { deleteMemory } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const forgetTool = {
   definition: {
@@ -17,7 +18,7 @@ export const forgetTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const deleted = await deleteMemory(args.id);
       return {

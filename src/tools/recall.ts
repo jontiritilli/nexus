@@ -1,5 +1,6 @@
 import { searchMemories, type MemoryType, type Tier } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const recallTool = {
   definition: {
@@ -36,7 +37,7 @@ export const recallTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const results = await searchMemories(args.query, {
         type: args.type as MemoryType | undefined,

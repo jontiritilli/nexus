@@ -1,5 +1,6 @@
 import { supersedeMemory } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const supersedeTool = {
   definition: {
@@ -21,7 +22,7 @@ export const supersedeTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const result = await supersedeMemory(args.predecessor_id, args.successor_id, {
         evidenceRefs: Array.isArray(args.evidence_refs)

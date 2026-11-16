@@ -3,6 +3,7 @@ import { embed, searchSimilar } from '../embeddings.js';
 import { isMemoryVisible } from '../memory-schema.js';
 import { sameProject } from '../project.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const similarTool = {
   definition: {
@@ -39,7 +40,7 @@ export const similarTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const vaultPath = await getVaultPath();
       const limit = Math.max(1, Math.min(Number(args.limit ?? 5), 25));

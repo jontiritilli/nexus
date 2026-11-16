@@ -9,6 +9,7 @@ import {
   isMemoryLevel,
 } from '../memory-schema.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const rememberTool = {
   definition: {
@@ -114,7 +115,7 @@ export const rememberTool = {
     },
   },
 
-  handler: async (args: any, ctx: { observer?: string } = {}) => {
+  handler: async (args: ToolArgs, ctx: { observer?: string } = {}) => {
     try {
       const validTypes: MemoryType[] = [
         'preference',

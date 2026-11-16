@@ -4,6 +4,7 @@ import { readEvents } from '../provenance.js';
 import { paginateByCreated } from '../pagination.js';
 import { formatMemoryMetadata } from './memory-read-format.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const listTool = {
   definition: {
@@ -43,7 +44,7 @@ export const listTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const memories = await listMemories({
         type: args.type as MemoryType | undefined,

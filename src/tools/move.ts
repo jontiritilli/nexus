@@ -1,5 +1,6 @@
 import { moveMemory, type MemoryType, type Tier } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const moveTool = {
   definition: {
@@ -21,7 +22,7 @@ export const moveTool = {
     },
   },
 
-  handler: async (args: any) => {
+  handler: async (args: ToolArgs) => {
     try {
       const validTypes: MemoryType[] = ['preference', 'pattern', 'context', 'style', 'decision'];
       if (args.type !== undefined && !validTypes.includes(args.type)) {

@@ -8,6 +8,7 @@ import {
   isMemoryLevel,
 } from '../memory-schema.js';
 import { errorMessage } from '../error-message.js';
+import type { ToolArgs } from './tool-args.js';
 
 export const updateTool = {
   definition: {
@@ -84,7 +85,7 @@ export const updateTool = {
     },
   },
 
-  handler: async (args: any, ctx: { observer?: string } = {}) => {
+  handler: async (args: ToolArgs, ctx: { observer?: string } = {}) => {
     try {
       const patch: MemoryUpdatePatch = {};
       if (args.content !== undefined) patch.content = typeof args.content === 'string' ? args.content : JSON.stringify(args.content);
