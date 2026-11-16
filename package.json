@@ -1,6 +1,6 @@
 {
   "name": "nexus",
-  "version": "1.1.0-rc.2",
+  "version": "1.1.0-rc.3",
   "description": "Personal memory MCP server + CLI backed by an Obsidian vault",
   "type": "module",
   "main": "dist/index.js",
