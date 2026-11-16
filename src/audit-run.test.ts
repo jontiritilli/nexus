@@ -116,4 +116,21 @@ describe.sequential('audit run', () => {
     expect(await fingerprintVault(root)).toEqual(before);
     expect(process.env.NEXUS_VAULT_PATH).toBe(root);
   });
+
+  it('never auto-approves a stale alias removal', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'alias-run', 'Durable fact for alias-run.');
+    const aliasFile = join(root, '_config', 'project-aliases.json');
+    await mkdir(join(root, '_config'), { recursive: true });
+    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': 'new-id' } }), 'utf-8');
+    await mkdir(join(root, 'dev'), { recursive: true });
+    vi.stubEnv('NEXUS_DEV_ROOT', join(root, 'dev'));
+
+    const report = await runAudit(root, { apply: true, analyze, applyOptions });
+    vi.unstubAllEnvs();
+
+    expect(report.pending).toMatchObject({ 'alias-stale': 1 });
+    expect(report.passes.every((pass) => !('alias-stale' in pass.approved))).toBe(true);
+    expect(JSON.parse(await readFile(aliasFile, 'utf-8'))).toEqual({ aliases: { 'gone-slug': 'new-id' } });
+  });
 });

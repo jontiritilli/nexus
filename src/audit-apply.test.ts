@@ -411,4 +411,74 @@ describe.sequential('audit plan apply', () => {
     expect(await pathExists(moved)).toBe(false);
     expect(await pathExists(join(root, '_config', 'project-aliases.json'))).toBe(false);
   });
+
+  it('removes a stale project alias after review, deletes the emptied file, and rolls back', async () => {
+    const root = await makeRoot();
+    const devRoot = join(root, 'dev');
+    await mkdir(devRoot, { recursive: true });
+    await writeMemory(root, 'unrelated', 'Unrelated fact.');
+    const aliasFile = join(root, '_config', 'project-aliases.json');
+    await mkdir(join(root, '_config'), { recursive: true });
+    const original = `${JSON.stringify({ aliases: { 'gone-slug': 'new-id' } }, null, 2)}\n`;
+    await writeFile(aliasFile, original, 'utf-8');
+    const options = { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' };
+
+    const analysis = await analyzeVault(root, options);
+    const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
+    expect(stale).toHaveLength(1);
+    expect(stale[0]).toMatchObject({ review_required: true, memory_ids: [], mutation: { kind: 'alias-remove', alias: 'gone-slug', target: 'new-id' } });
+
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    const reviewed = await reviewAuditPlan(path, { approve: [stale[0].action_id] });
+    const applied = await applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) });
+    expect(applied.status).toBe('complete');
+    expect(await pathExists(aliasFile)).toBe(false);
+
+    const again = await analyzeVault(root, options);
+    expect(again.plan.actions.filter((action) => action.action_type === 'alias-stale')).toHaveLength(0);
+
+    await rollbackAuditApply(auditArtifactPaths(root, reviewed.plan_hash).report, root, { rebuild: vi.fn(async () => {}) });
+    expect(await readFile(aliasFile, 'utf-8')).toBe(original);
+  });
+
+  it('keeps the other aliases when one stale alias is removed', async () => {
+    const root = await makeRoot();
+    const devRoot = join(root, 'dev');
+    await mkdir(join(devRoot, 'alive-slug'), { recursive: true });
+    await writeMemory(root, 'unrelated', 'Unrelated fact.');
+    await mkdir(join(root, '_config'), { recursive: true });
+    const aliasFile = join(root, '_config', 'project-aliases.json');
+    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': 'a', 'alive-slug': 'b', 'self-slug': 'self-slug' } }), 'utf-8');
+    const options = { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' };
+
+    const analysis = await analyzeVault(root, options);
+    const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
+    expect(stale.map((action) => (action.mutation as { alias: string }).alias).sort()).toEqual(['gone-slug', 'self-slug']);
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    await reviewAuditPlan(path, { approve: stale.map((action) => action.action_id) });
+    await applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) });
+    expect(JSON.parse(await readFile(aliasFile, 'utf-8'))).toEqual({ aliases: { 'alive-slug': 'b' } });
+  });
+
+  it('refuses a stale alias removal when the alias changed after the audit', async () => {
+    const root = await makeRoot();
+    const devRoot = join(root, 'dev');
+    await mkdir(devRoot, { recursive: true });
+    await writeMemory(root, 'unrelated', 'Unrelated fact.');
+    const aliasFile = join(root, '_config', 'project-aliases.json');
+    await mkdir(join(root, '_config'), { recursive: true });
+    await writeFile(aliasFile, JSON.stringify({ aliases: { 'gone-slug': 'new-id' } }), 'utf-8');
+    const analysis = await analyzeVault(root, { semantic: false, devRoot, generatedAt: '2026-09-09T00:00:00.000Z', build: 'test-build' });
+    const stale = analysis.plan.actions.filter((action) => action.action_type === 'alias-stale');
+    const path = join(root, 'plans', 'audit.json');
+    await writeAuditPlan(path, analysis.plan);
+    await reviewAuditPlan(path, { approve: [stale[0].action_id] });
+
+    const changed = JSON.stringify({ aliases: { 'gone-slug': 'other-id' } });
+    await writeFile(aliasFile, changed, 'utf-8');
+    await expect(applyAuditPlan(path, root, { rebuildAffected: vi.fn(async () => {}) })).rejects.toThrow(/changed after audit/);
+    expect(await readFile(aliasFile, 'utf-8')).toBe(changed);
+  });
 });

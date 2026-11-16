@@ -29,7 +29,7 @@ rewritten opaquely. `analyze` can be run freely and often — it is read-only.
 ## Detector reference
 
 Every finding names an `action_type`. The `mutation` field decides whether the
-engine can carry it out (`update`, `move`, `repair`, `delete`, `supersede`) or
+engine can carry it out (`update`, `move`, `repair`, `delete`, `supersede`, `alias-remove`) or
 whether it is `manual` — a proposal for a human, which apply will never execute.
 
 | Action type | Fires when | Mutation | Risk | Review |
@@ -51,6 +51,7 @@ whether it is `manual` — a proposal for a human, which apply will never execut
 | `citation-invalid` | some (drift) or all (withheld) of a memory's cited files, lines, or symbols no longer resolve | `manual` | medium | always |
 | `validation-backfill` | an active or contested memory has no `last_validated`; seeds it from helpful feedback, last access, or creation | `update` | low | no |
 | `derivation-orphan` | an active `deductive` or `inductive` memory has a `derived_from` source that is deleted, superseded, or archived | `manual` | medium | always |
+| `alias-stale` | an entry in `_config/project-aliases.json` is unused (no memory has the old slug as directory, project, or canonical ID, and no dev-root directory normalizes to it) or malformed (empty target, or target equals the old slug); when the dev root is unreadable only malformed ones fire | `alias-remove`⁵ | medium / low | always |
 
 ¹ Low when the upgrade is unambiguous, medium when it had to guess at a field
 and therefore requires review. Most other actions on the same memory
@@ -60,6 +61,11 @@ and therefore requires review. Most other actions on the same memory
 bug — see [why archived records keep reappearing](#why-archived-records-keep-reappearing).
 ⁴ Escalates to medium and requires review when it would drop generic singleton
 tags.
+⁵ Touches the alias file, not a memory, so the action has no `memory_ids`.
+Apply removes the entry, rewrites the file atomically, and deletes the file when
+it becomes empty. It refuses if the entry changed since the audit. The alias
+file is in the rollback snapshot, so rollback restores it. Never auto-approved
+by `audit run` or `dream`.
 
 `long-memory` is declared in `AUDIT_ACTION_TYPES` but is not currently emitted
 by any detector. Reserved.

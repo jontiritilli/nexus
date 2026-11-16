@@ -38,6 +38,7 @@ export const AUDIT_ACTION_TYPES = [
   'schema-upgrade',
   'scope-normalization',
   'project-id-migration',
+  'alias-stale',
   'tag-normalization',
   'prose-supersession',
   'stale-memory',
@@ -111,6 +112,8 @@ export type AuditMutation =
     }
   | { kind: 'delete'; id: string }
   | { kind: 'repair'; id: string; patch: MemoryRepairPatch }
+  // Vault-level sidecar change with no memory involved: drop one project alias.
+  | { kind: 'alias-remove'; alias: string; target: string }
   | { kind: 'manual'; instructions: string };
 
 export interface AuditAction {
@@ -426,6 +429,14 @@ function validateMutation(action: AuditAction): void {
     if (!MEMORY_INJECTION_POLICIES.includes(patch.injection_policy as MemoryInjectionPolicy)) throw new Error(`${label} patch.injection_policy is invalid.`);
     return;
   }
+  if (mutation.kind === 'alias-remove') {
+    assertKnownKeys(mutation, ['kind', 'alias', 'target'], label);
+    assertString(mutation.alias, `${label} alias`);
+    assertString(mutation.target, `${label} target`);
+    if (action.action_type !== 'alias-stale') throw new Error(`${label} alias-remove is only valid for alias-stale actions.`);
+    if (!mutation.alias) throw new Error(`${label} alias cannot be empty.`);
+    return;
+  }
   if (mutation.kind === 'manual') {
     assertKnownKeys(mutation, ['kind', 'instructions'], label);
     assertString(mutation.instructions, `${label} instructions`);
@@ -468,7 +479,9 @@ export function validateAuditPlan(value: unknown): AuditPlan {
     if (ids.has(action.action_id)) throw new Error(`Duplicate audit action ID: ${action.action_id}`);
     ids.add(action.action_id);
     if (!AUDIT_ACTION_TYPES.includes(action.action_type)) throw new Error(`Invalid action type: ${String(action.action_type)}`);
-    if (!Array.isArray(action.memory_ids) || action.memory_ids.length === 0 || action.memory_ids.some((id) => typeof id !== 'string' || !id)) {
+    // Alias removals touch a vault sidecar, not a memory, so they carry no memory IDs.
+    const allowsNoMemories = (action.mutation as { kind?: unknown } | undefined)?.kind === 'alias-remove';
+    if (!Array.isArray(action.memory_ids) || (action.memory_ids.length === 0 && !allowsNoMemories) || action.memory_ids.some((id) => typeof id !== 'string' || !id)) {
       throw new Error(`Action ${action.action_id} has invalid memory IDs.`);
     }
     if (typeof action.confidence !== 'number' || !Number.isFinite(action.confidence) || action.confidence < 0 || action.confidence > 1) {
@@ -504,7 +517,7 @@ export function validateAuditPlan(value: unknown): AuditPlan {
       throw new Error(`Action ${action.action_id} supersedes undeclared memories.`);
     }
     if (
-      (action.mutation.kind === 'delete' || action.mutation.kind === 'supersede' || action.mutation.kind === 'manual') &&
+      (action.mutation.kind === 'delete' || action.mutation.kind === 'supersede' || action.mutation.kind === 'manual' || action.mutation.kind === 'alias-remove') &&
       action.review_required !== true
     ) {
       throw new Error(`Destructive or manual action ${action.action_id} must require human review.`);

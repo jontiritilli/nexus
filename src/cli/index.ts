@@ -823,7 +823,7 @@ export function runCli() {
         console.log(
           `  ${action.action_id} [${action.decision}/${action.risk}] ${action.action_type} — ${action.explanation}`,
         );
-        console.log(`    memories: ${action.memory_ids.join(', ')}`);
+        if (action.memory_ids.length) console.log(`    memories: ${action.memory_ids.join(', ')}`);
         if (action.depends_on.length) console.log(`    requires: ${action.depends_on.join(', ')}`);
       }
     });

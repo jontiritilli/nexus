@@ -12,7 +12,7 @@ import {
   updateMemory,
   type Memory,
 } from './vault.js';
-import { addProjectAlias } from './project.js';
+import { addProjectAlias, readRawProjectAliases, removeProjectAlias } from './project.js';
 import { removeEmbedding, rebuildIndex, upsertMemoryEmbeddings } from './embeddings.js';
 import {
   verifyHistoricalRetrieval,
@@ -371,6 +371,12 @@ function validateInitialStates(
   const states = currentStates(vaultPath, memories);
   const expectedById = new Map<string, AuditMemoryState | null>();
   for (const action of selected) {
+    if (action.mutation.kind === 'alias-remove') {
+      const current = readRawProjectAliases(vaultPath)[action.mutation.alias];
+      if (current === undefined || (typeof current === 'string' ? current : '') !== action.mutation.target) {
+        throw new Error(`Alias ${action.mutation.alias} changed after audit; generate a new plan.`);
+      }
+    }
     for (const [id, expected] of Object.entries(action.before)) {
       const existing = expectedById.get(id);
       if (existing !== undefined && stableJson(existing) !== stableJson(expected)) {
@@ -479,6 +485,16 @@ async function applyMutation(action: AuditAction): Promise<void> {
     }
     const result = await moveMemory(mutation.id, mutation.patch);
     if (!result) throw new Error(`Memory not found: ${mutation.id}`);
+    return;
+  }
+  if (mutation.kind === 'alias-remove') {
+    const vault = await getVaultPath();
+    const current = readRawProjectAliases(vault)[mutation.alias];
+    const currentTarget = typeof current === 'string' ? current : '';
+    if (current === undefined || currentTarget !== mutation.target) {
+      throw new Error(`Alias ${mutation.alias} changed after audit; generate a new plan.`);
+    }
+    removeProjectAlias(vault, mutation.alias);
     return;
   }
   if (mutation.kind === 'supersede') {

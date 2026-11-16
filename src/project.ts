@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import type { Tier } from './vault.js';
@@ -10,7 +10,7 @@ const ALIASES_FILE = join('_config', 'project-aliases.json');
 // the audit. Empty until a vault has been read, which leaves IDs unchanged.
 let projectAliases = new Map<string, string>();
 
-function slugifyProject(name: string): string {
+export function slugifyProject(name: string): string {
   return name
     .toLowerCase()
     .replace(/\.git$/, '')
@@ -65,6 +65,38 @@ export function addProjectAlias(vaultPath: string, from: string, to: string): vo
   writeFileSync(temp, `${JSON.stringify({ aliases: Object.fromEntries(aliases) }, null, 2)}\n`);
   renameSync(temp, file);
   setProjectAliases(aliases);
+}
+
+/** The alias file as written, without normalization. Malformed entries are kept so audits can see them. */
+export function readRawProjectAliases(vaultPath: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(vaultPath, ALIASES_FILE), 'utf-8')) as { aliases?: unknown };
+    const aliases = parsed.aliases;
+    return aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? { ...(aliases as Record<string, unknown>) } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Drop one alias entry by its key as written in the file. Rewrites the file
+ * atomically, and deletes it when no entries remain. Returns false when the
+ * entry is absent.
+ */
+export function removeProjectAlias(vaultPath: string, alias: string): boolean {
+  const aliases = readRawProjectAliases(vaultPath);
+  if (!Object.prototype.hasOwnProperty.call(aliases, alias)) return false;
+  delete aliases[alias];
+  const file = join(vaultPath, ALIASES_FILE);
+  if (Object.keys(aliases).length === 0) {
+    unlinkSync(file);
+  } else {
+    const temp = `${file}.tmp-${process.pid}`;
+    writeFileSync(temp, `${JSON.stringify({ aliases }, null, 2)}\n`);
+    renameSync(temp, file);
+  }
+  loadProjectAliases(vaultPath);
+  return true;
 }
 
 /** `git@github.com:acme/Nexus.git`, `https://host/acme/nexus` -> `nexus`. */

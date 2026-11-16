@@ -15,7 +15,7 @@ import { embed, memoryEmbedText } from './embeddings.js';
 import { createCitationChecker, verifiedCitations, type CitationCheck } from './citations.js';
 import { readEvents } from './provenance.js';
 import { controlTokenFindings, secretFindings } from './content-guards.js';
-import { gitRemoteProjectId, loadProjectAliases, normalizeProjectId } from './project.js';
+import { gitRemoteProjectId, loadProjectAliases, normalizeProjectId, readRawProjectAliases, slugifyProject } from './project.js';
 import {
   isPruneCandidate,
   listCanonicalMemoryFiles,
@@ -744,6 +744,57 @@ function addProjectIdActions(
   }
 }
 
+/**
+ * Aliases nothing refers to any more, plus malformed ones. An alias is in use
+ * while a memory still carries the old slug (directory, project, or canonical
+ * ID) or a directory under the dev root still normalizes to it.
+ */
+function addStaleAliasActions(actions: AuditAction[], records: ScannedMemory[], vaultPath: string, devRoot: string): void {
+  const aliases = readRawProjectAliases(vaultPath);
+  const keys = Object.keys(aliases).sort();
+  if (!keys.length) return;
+  const inUse = new Set<string>();
+  for (const record of records) {
+    for (const value of [record.physical.project, record.memory.project, record.memory.canonical_project_id, record.data.project, record.data.canonical_project_id]) {
+      if (typeof value === 'string' && value) inUse.add(slugifyProject(value));
+    }
+  }
+  let devRootReadable = true;
+  try {
+    for (const entry of readdirSync(devRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) inUse.add(slugifyProject(entry.name));
+    }
+  } catch {
+    // An unreadable dev root says nothing about the aliases, so only malformed ones are flagged.
+    devRootReadable = false;
+  }
+  for (const key of keys) {
+    const oldSlug = slugifyProject(key);
+    const raw = aliases[key];
+    const target = typeof raw === 'string' ? raw : '';
+    const targetSlug = slugifyProject(target);
+    const malformed = !oldSlug || !targetSlug || targetSlug === oldSlug;
+    if (!malformed && (inUse.has(oldSlug) || !devRootReadable)) continue;
+    actions.push(makeAction({
+      action_type: 'alias-stale',
+      memory_ids: [],
+      before: {},
+      after: {},
+      confidence: malformed ? 1 : 0.9,
+      evidence: malformed
+        ? [`alias=${key}`, `target=${JSON.stringify(raw)}`, 'alias target is empty or equals the old slug']
+        : [`alias=${key}`, `target=${target}`, 'no memory or dev directory uses the old slug'],
+      explanation: malformed
+        ? `Project alias ${key} is malformed and has no effect. Remove it.`
+        : `Nothing in this vault or the dev root refers to ${oldSlug} any more. Remove the alias to ${targetSlug}? Keep it if other machines, old checkouts, or saved settings still use the name ${oldSlug}.`,
+      risk: malformed ? 'low' : 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'alias-remove', alias: key, target },
+    }));
+  }
+}
+
 function addTagActions(actions: AuditAction[], records: ScannedMemory[]): void {
   const frequencies = new Map<string, number>();
   for (const record of records) {
@@ -1324,7 +1375,9 @@ export async function analyzeVault(
   addExactDuplicateActions(actions, records, exactPairs, exactLosers, upgradeActionByMemoryId);
   addEmptyActions(actions, records, upgradeActionByMemoryId);
   addScopeActions(actions, records, upgradeActionByMemoryId);
-  addProjectIdActions(actions, records, options.devRoot ?? (process.env.NEXUS_DEV_ROOT || join(homedir(), 'dev')), upgradeActionByMemoryId);
+  const devRoot = options.devRoot ?? (process.env.NEXUS_DEV_ROOT || join(homedir(), 'dev'));
+  addProjectIdActions(actions, records, devRoot, upgradeActionByMemoryId);
+  addStaleAliasActions(actions, records, vaultPath, devRoot);
   addTagActions(actions, records);
   addSummaryActions(actions, records);
   addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
