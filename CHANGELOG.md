@@ -26,6 +26,9 @@
 - Tag normalization turns dots into hyphens (`3.0.0` becomes `3-0-0`, `example.js` becomes `example-js`) instead of deleting them.
 - Prose supersession no longer fires on an option list of verbs such as "(merge, supersede, or save as new)".
 
+### Audit workflow
+- `nexus audit plan`, `review`, and `apply` list the known plans and ask you to choose one when no path is given. `audit analyze` now saves its plan to the vault's `_migrations/plans/` instead of the current directory.
+
 ### Fixes
 - Claude Code `apiKeyHelper` and gateway settings are reused for Cortex extraction.
 - The audit no longer reads the purpose-sense "used to" as prose supersession.

@@ -114,6 +114,34 @@ All actions start as `pending`. The decision vocabulary is exactly:
 pending | approved | rejected
 ```
 
+### Choosing a plan
+
+`audit analyze` saves its plan to `_migrations/plans/` in the vault, named by
+time. `audit run` and dreaming leave their review plans in
+`_migrations/runs/<run id>/`. Run `plan`, `review`, or `apply` with no path and
+Nexus lists the plans it knows, newest first, and asks for a number:
+
+```
+Audit plans, newest first:
+
+ 1) 2026-11-16 09:54  analyze 6 actions: 0 approved, 6 pending, 0 rejected
+      _migrations/plans/audit-2026-11-16T17-54-29-468Z.json
+ 2) 2026-11-16 09:40  run     3 actions: 0 approved, 3 pending, 0 rejected  [stale: vault changed since this plan]
+      _migrations/runs/2026-11-16T17-49-39-684Z/pass-1.json
+```
+
+Each line shows where the plan came from, its approved, pending, and rejected
+counts, and whether the vault has changed since it was made. A stale plan
+cannot be applied: generate a new one. Applied plans and plans with no actions
+are hidden; add `--all` to see them. A plan that cannot be read (for example
+after a hand edit) is listed as unreadable with the reason. Without a terminal
+the list is printed and the command stops, so scripts never wait for input. Pass
+a path as before to skip the list.
+
+Do not edit a plan file by hand. Its hash covers every decision, so an edited
+plan is rejected with `Audit plan hash mismatch`. Set decisions with
+`nexus audit review`.
+
 ### The manual-action trap
 
 **Never approve an action whose mutation is `manual`.** Apply selects *every*

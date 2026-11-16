@@ -97,12 +97,14 @@ See [Audit and Repair](audit-and-repair.md) for the detector reference, how to
 interpret a finding, and the manual repair playbook.
 
 ```sh
-nexus audit analyze                              # semantic + deterministic checks
+nexus audit analyze                              # semantic + deterministic checks; plan saved in the vault's _migrations/plans
 nexus audit analyze --no-semantic                # fast local structural checks only
 nexus audit analyze --llm --out ./audit.json     # add Claude review-only suggestions
 nexus audit verify --top-k 10 --episodes 100     # check recall from linked episodes
 nexus audit plan ./audit.json                    # list findings and decision states
 nexus audit plan ./audit.json --pending          # unresolved findings only
+nexus audit plan                                 # no path: list plans and choose one (also review, apply)
+nexus audit apply --all                          # no path: include applied and empty plans in the list
 nexus audit review ./audit.json --approve <id>   # approve selected actions
 nexus audit review ./audit.json --reject <id>    # reject selected actions
 nexus audit review ./audit.json --approve-safe   # deterministic low-risk actions only
@@ -231,7 +233,7 @@ nexus audit analyze                   # create a read-only retroactive cleanup p
 nexus audit plan <plan>               # inspect plan actions and review state
 nexus audit review <plan> ...         # approve/reject actions
 nexus audit apply <plan> --dry-run    # validate an approved plan without writes
-nexus audit apply <plan>              # safely apply with snapshot + resume journal
+nexus audit apply <plan>              # safely apply with snapshot + resume journal (omit <plan> to choose from a list)
 nexus audit rollback <report>         # restore a verified pre-apply snapshot
 nexus history <id>                    # git history for a memory file (requires vault tracked in git)
 nexus config                          # show ~/.nexus/config.json
