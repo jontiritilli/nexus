@@ -197,7 +197,7 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 `--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits. Long memories are represented by deterministic overlapping chunks, each carrying the same summary and scope identity; the best matching chunk retrieves the canonical memory only once.
 
 Injection flow:
-1. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`
+1. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`, then to a relevance floor (see below)
 2. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
 3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
 4. **Deduplication** — same memory never appears twice
@@ -209,10 +209,34 @@ Injection flow:
    into the block count as accessed. Metrics record the budget, tokens spent per source
    (`keyword`, `semantic`, `always-on`), and which memories were summarized or omitted.
 
+### Once per session
+
+Everything a hook injects stays in the conversation, so resending the same memory or core card on
+every turn only grows the context. Nexus remembers what each session has already received, in
+`~/.nexus/sessions/<session id>.json`, and sends only what is new. The core card is sent once and
+again only if it changes. A vague prompt such as "yes" that finds nothing new injects nothing.
+
+- A session's record is cleared when its context is dropped. The SessionStart hook
+  `nexus session-start` clears it on `clear`, `compact`, or any source it does not recognise. It keeps
+  the record on `resume`, `startup`, and `fork`. A wrong guess costs a repeated memory, never a missing one.
+- Memories a session holds but did not receive again are recorded in the injection metrics as
+  `carriedIds`, so extraction still judges them on later turns.
+- A memory counts as accessed once per session, when it is actually sent.
+- `nexus context --no-dedupe` or `NEXUS_INJECT_DEDUPE=off` sends every memory each turn. Manual
+  `nexus context "query"` calls have no session and are never deduplicated.
+- Records of sessions untouched for 14 days are deleted.
+
+### Relevance floor
+
+Keyword matches are dropped when they score below 8, or below 40% of the best match for that prompt,
+whichever is higher. On the live vault a precise prompt scores its best matches 40 to 60 and a vague
+one 3 to 20, so the floor removes the weak tail and leaves the strong head. Override with
+`NEXUS_CONTEXT_MIN_SCORE` and `NEXUS_CONTEXT_RELATIVE_SCORE` (a number from 0 to 1).
+
 ### Core card
 
-A core card is a short list of standing directives injected first on every prompt, ahead of all
-retrieved memories. There is one card per scope: `{vault}/_cards/global.md` and
+A core card is a short list of standing directives injected first, ahead of all
+retrieved memories, once per session. There is one card per scope: `{vault}/_cards/global.md` and
 `{vault}/_cards/projects/<project>.md`. Cards live outside the memory tree, so they are never
 retrieved, decayed, or pruned as memories.
 

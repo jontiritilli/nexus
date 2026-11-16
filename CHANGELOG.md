@@ -26,6 +26,11 @@
 - Tag normalization turns dots into hyphens (`3.0.0` becomes `3-0-0`, `example.js` becomes `example-js`) instead of deleting them.
 - Prose supersession no longer fires on an option list of verbs such as "(merge, supersede, or save as new)".
 
+### Injection
+- Each session now receives a memory or the core card once, not on every turn. A session's record is cleared by a new `nexus session-start` SessionStart hook after `/clear` or compaction, so nothing is lost when context is dropped. In an 8-turn test this cut injected tokens by 58%.
+- Weak keyword matches are dropped by a relevance floor (below 8, or below 40% of the best score). Override with `NEXUS_CONTEXT_MIN_SCORE` and `NEXUS_CONTEXT_RELATIVE_SCORE`.
+- Upgrade note: run `nexus init` once to register the new `session-start` hook. Without it, deduplication still works, but memories are not resent after compaction.
+
 ### Audit workflow
 - `nexus audit plan`, `review`, and `apply` list the known plans and ask you to choose one when no path is given. `audit analyze` now saves its plan to the vault's `_migrations/plans/` instead of the current directory.
 - `nexus audit review` with no flags steps through the pending actions one at a time, showing the memories involved and the exact change, then offers to apply. `audit plan` shows the same detail. A prose-supersession finding is now a real supersede action you can approve, and `review --approve` refuses findings that need a change by hand instead of accepting them and failing at apply.

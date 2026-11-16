@@ -67,6 +67,8 @@ nexus delete pref-concise-responses
 
 ```sh
 nexus context "testing strategy"           # manual context lookup
+nexus context --no-dedupe                    # resend every memory even if this session has it
+nexus session-start                           # SessionStart hook: resend memories after /clear or compaction
 nexus context --hook --semantic            # used by UserPromptSubmit hook (reads query from stdin JSON)
 nexus context --semantic                   # run keyword + vector similarity search
 nexus context --project riskonnect         # include project-scoped memories
