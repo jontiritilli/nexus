@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
 import { spawn, spawnSync } from 'child_process';
+import { createInterface } from 'node:readline/promises';
 import { join, relative, resolve } from 'node:path';
 import { resolveAuth } from '../auth.js';
 import { registerAuthCommands } from './auth-commands.js';
@@ -63,6 +64,7 @@ import { verifyHistoricalRetrieval } from '../audit-verify.js';
 import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import { runAudit } from '../audit-run.js';
 import { auditPlansDir, choosePlanPath, cleanAuditPlans, parseAge } from '../audit-plans.js';
+import { describeAction, describeActionBody, walkAuditPlan } from '../audit-walk.js';
 import {
   applyAuditPlan,
   auditArtifactPaths,
@@ -760,6 +762,87 @@ export function runCli() {
     .command('audit')
     .description('Analyze, review, apply, or roll back a durable memory migration plan');
 
+  // Analyze the vault and save the plan. Shared by `audit analyze` and the review walkthrough.
+  const analyzeToPlan = async (opts: { out?: string; semantic?: boolean; threshold?: number; llm?: boolean }): Promise<string> => {
+    const vaultPath = await getVaultPath();
+    const llmSuggestions = opts.llm
+      ? await requestLlmAuditSuggestions(vaultPath)
+      : undefined;
+    const analysis = await analyzeVault(vaultPath, {
+      semantic: opts.semantic,
+      semanticThreshold: opts.threshold,
+      llmSuggestions,
+    });
+    const outputPath = resolve(
+      opts.out ?? join(auditPlansDir(vaultPath), `audit-${new Date().toISOString().replace(/[:.]/g, '-')}.json`),
+    );
+    await writeAuditPlan(outputPath, analysis.plan);
+    console.log(`Scanned ${analysis.scanned} memories (${analysis.malformed} malformed).`);
+    console.log(`Proposed ${analysis.plan.actions.length} actions:`);
+    for (const [type, count] of Object.entries(analysis.counts).sort()) {
+      console.log(`  ${type}: ${count}`);
+    }
+    console.log(`Plan: ${outputPath}`);
+    console.log(`Hash: ${analysis.plan.plan_hash}`);
+    console.log('No vault files were changed. Review the plan before applying it.');
+    return outputPath;
+  };
+
+  // Apply a plan's approved actions and print the artifacts. Shared by `audit apply` and the review walkthrough.
+  const applyPlanAndReport = async (resolvedPlan: string, opts: { actions?: string; dryRun?: boolean }): Promise<void> => {
+    const vaultPath = await getVaultPath();
+    const actionIds = typeof opts.actions === 'string'
+      ? opts.actions.split(',').map((id: string) => id.trim()).filter(Boolean)
+      : undefined;
+    const report = await applyAuditPlan(resolvedPlan, vaultPath, {
+      actionIds,
+      dryRun: opts.dryRun,
+    });
+    console.log(`${report.status === 'dry-run' ? 'Validated' : report.no_op ? 'Already applied' : 'Applied'} ${report.selected_action_ids.length} actions.`);
+    console.log(`Original vault: ${report.original_vault_fingerprint}`);
+    console.log(`Current vault:  ${report.applied_vault_fingerprint}`);
+    if (report.status !== 'dry-run') {
+      const paths = auditArtifactPaths(vaultPath, report.plan_hash);
+      console.log(`Snapshot: ${paths.snapshot}`);
+      console.log(`Journal:  ${paths.journal}`);
+      console.log(`Report:   ${paths.report}`);
+      if (report.retrieval_verification) {
+        const verification = report.retrieval_verification;
+        console.log(`Historical episode hit rate @${verification.top_k}: ${verification.episode_hit_rate === null ? 'n/a' : `${(verification.episode_hit_rate * 100).toFixed(1)}%`}`);
+      }
+    }
+  };
+
+  // Interactive review: show each pending action with the memories involved, record decisions, then offer to apply.
+  const walkReview = async (planPathArg: string | undefined): Promise<void> => {
+    if (!process.stdin.isTTY) {
+      throw new Error('Interactive review needs a terminal. Pass --approve <ids>, --reject <ids>, or --approve-safe to set decisions directly.');
+    }
+    const planPath = planPathArg ? resolve(planPathArg) : await analyzeToPlan({ semantic: false });
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const result = await walkAuditPlan(planPath, {
+        ask: (question) => rl.question(question).catch(() => 'quit'),
+        print: (line) => console.log(line),
+      });
+      console.log(`\nApproved ${result.approved}, rejected ${result.rejected}, skipped ${result.skipped}.`);
+      if (result.manual.length) {
+        console.log(`\n${result.manual.length} finding${result.manual.length === 1 ? ' needs' : 's need'} a change by hand, so ${result.manual.length === 1 ? 'it was' : 'they were'} not offered:`);
+        for (const action of result.manual) for (const line of describeAction(action)) console.log(`  ${line}`);
+      }
+      if (result.approved > 0) {
+        const answer = (await rl.question(`\nApply the ${result.approved} approved action${result.approved === 1 ? '' : 's'} now? [y/N]: `).catch(() => 'n')).trim().toLowerCase();
+        if (answer === 'y' || answer === 'yes') {
+          await applyPlanAndReport(planPath, {});
+        } else {
+          console.log(`Not applied. Apply later with: nexus audit apply ${planPath}`);
+        }
+      }
+    } finally {
+      rl.close();
+    }
+  };
+
   // A plan given on the command line wins; otherwise list the known plans and choose.
   const planArgument = async (planPath: string | undefined, command: string, all?: boolean): Promise<string> =>
     planPath ? resolve(planPath) : choosePlanPath(await getVaultPath(), { command, all });
@@ -790,27 +873,7 @@ export function runCli() {
     .option('--llm', 'Add Claude-assisted review-only proposals')
     .option('--threshold <n>', 'Semantic duplicate threshold (0–1)', parseUnitFloat, 0.88)
     .action(async (opts) => {
-      const vaultPath = await getVaultPath();
-      const llmSuggestions = opts.llm
-        ? await requestLlmAuditSuggestions(vaultPath)
-        : undefined;
-      const analysis = await analyzeVault(vaultPath, {
-        semantic: opts.semantic,
-        semanticThreshold: opts.threshold,
-        llmSuggestions,
-      });
-      const outputPath = resolve(
-        opts.out ?? join(auditPlansDir(vaultPath), `audit-${new Date().toISOString().replace(/[:.]/g, '-')}.json`),
-      );
-      await writeAuditPlan(outputPath, analysis.plan);
-      console.log(`Scanned ${analysis.scanned} memories (${analysis.malformed} malformed).`);
-      console.log(`Proposed ${analysis.plan.actions.length} actions:`);
-      for (const [type, count] of Object.entries(analysis.counts).sort()) {
-        console.log(`  ${type}: ${count}`);
-      }
-      console.log(`Plan: ${outputPath}`);
-      console.log(`Hash: ${analysis.plan.plan_hash}`);
-      console.log('No vault files were changed. Review the plan before applying it.');
+      await analyzeToPlan(opts);
     });
 
   audit
@@ -827,22 +890,24 @@ export function runCli() {
       console.log(`Vault ${plan.vault_fingerprint}`);
       console.log(`${actions.length} actions:`);
       for (const action of actions) {
-        console.log(
-          `  ${action.action_id} [${action.decision}/${action.risk}] ${action.action_type} — ${action.explanation}`,
-        );
-        if (action.memory_ids.length) console.log(`    memories: ${action.memory_ids.join(', ')}`);
-        if (action.depends_on.length) console.log(`    requires: ${action.depends_on.join(', ')}`);
+        console.log(`\n  ${action.action_id} [${action.decision}/${action.risk}] ${action.action_type}`);
+        for (const line of describeActionBody(action)) console.log(`    ${line}`);
+        if (action.depends_on.length) console.log(`    Requires: ${action.depends_on.join(', ')}`);
       }
     });
 
   audit
     .command('review [plan]')
-    .description('Approve or reject individual actions in a plan (lists plans to choose from when none is given)')
+    .description('Step through the pending actions of a plan (a fresh one when no plan is given) and approve or reject each; with --approve, --reject, or --approve-safe, set decisions directly')
     .option('--approve <ids>', 'Comma-separated action IDs to approve')
     .option('--reject <ids>', 'Comma-separated action IDs to reject')
     .option('--approve-safe', 'Approve all low-risk actions that do not require review')
     .option('--all', 'When choosing a plan, include applied plans')
     .action(async (planPathArg, opts) => {
+      if (!opts.approve && !opts.reject && !opts.approveSafe) {
+        await walkReview(planPathArg);
+        return;
+      }
       const planPath = await planArgument(planPathArg, 'review', opts.all);
       const ids = (value?: string): string[] => value
         ? value.split(',').map((id) => id.trim()).filter(Boolean)
@@ -868,28 +933,7 @@ export function runCli() {
     .option('--dry-run', 'Validate the plan and selected actions without writing anything')
     .option('--all', 'When choosing a plan, include applied plans')
     .action(async (planPath, opts) => {
-      const resolvedPlan = await planArgument(planPath, 'apply', opts.all);
-      const vaultPath = await getVaultPath();
-      const actionIds = typeof opts.actions === 'string'
-        ? opts.actions.split(',').map((id: string) => id.trim()).filter(Boolean)
-        : undefined;
-      const report = await applyAuditPlan(resolvedPlan, vaultPath, {
-        actionIds,
-        dryRun: opts.dryRun,
-      });
-      console.log(`${report.status === 'dry-run' ? 'Validated' : report.no_op ? 'Already applied' : 'Applied'} ${report.selected_action_ids.length} actions.`);
-      console.log(`Original vault: ${report.original_vault_fingerprint}`);
-      console.log(`Current vault:  ${report.applied_vault_fingerprint}`);
-      if (report.status !== 'dry-run') {
-        const paths = auditArtifactPaths(vaultPath, report.plan_hash);
-        console.log(`Snapshot: ${paths.snapshot}`);
-        console.log(`Journal:  ${paths.journal}`);
-        console.log(`Report:   ${paths.report}`);
-        if (report.retrieval_verification) {
-          const verification = report.retrieval_verification;
-          console.log(`Historical episode hit rate @${verification.top_k}: ${verification.episode_hit_rate === null ? 'n/a' : `${(verification.episode_hit_rate * 100).toFixed(1)}%`}`);
-        }
-      }
+      await applyPlanAndReport(await planArgument(planPath, 'apply', opts.all), opts);
     });
 
   audit
