@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
 import { spawn, spawnSync } from 'child_process';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveAuth } from '../auth.js';
 import { registerAuthCommands } from './auth-commands.js';
 import {
@@ -62,6 +62,7 @@ import { requestLlmAuditSuggestions } from '../audit-llm.js';
 import { verifyHistoricalRetrieval } from '../audit-verify.js';
 import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import { runAudit } from '../audit-run.js';
+import { auditPlansDir, choosePlanPath } from '../audit-plans.js';
 import {
   applyAuditPlan,
   auditArtifactPaths,
@@ -759,6 +760,10 @@ export function runCli() {
     .command('audit')
     .description('Analyze, review, apply, or roll back a durable memory migration plan');
 
+  // A plan given on the command line wins; otherwise list the known plans and choose.
+  const planArgument = async (planPath: string | undefined, command: string, all?: boolean): Promise<string> =>
+    planPath ? resolve(planPath) : choosePlanPath(await getVaultPath(), { command, all });
+
   audit
     .command('verify')
     .description('Measure recall of memories linked from historical episodes')
@@ -795,7 +800,7 @@ export function runCli() {
         llmSuggestions,
       });
       const outputPath = resolve(
-        opts.out ?? `nexus-audit-${analysis.plan.vault_fingerprint.slice(0, 12)}.json`,
+        opts.out ?? join(auditPlansDir(vaultPath), `audit-${new Date().toISOString().replace(/[:.]/g, '-')}.json`),
       );
       await writeAuditPlan(outputPath, analysis.plan);
       console.log(`Scanned ${analysis.scanned} memories (${analysis.malformed} malformed).`);
@@ -809,11 +814,12 @@ export function runCli() {
     });
 
   audit
-    .command('plan <plan>')
-    .description('Show action IDs and review state for an audit plan')
+    .command('plan [plan]')
+    .description('Show action IDs and review state for an audit plan (lists plans to choose from when none is given)')
     .option('--pending', 'Show only pending actions')
+    .option('--all', 'When choosing a plan, include applied plans')
     .action(async (planPath, opts) => {
-      const plan = await readAuditPlan(resolve(planPath));
+      const plan = await readAuditPlan(await planArgument(planPath, 'plan', opts.all));
       const actions = opts.pending
         ? plan.actions.filter((action) => action.decision === 'pending')
         : plan.actions;
@@ -830,16 +836,18 @@ export function runCli() {
     });
 
   audit
-    .command('review <plan>')
-    .description('Approve or reject individual actions in a plan')
+    .command('review [plan]')
+    .description('Approve or reject individual actions in a plan (lists plans to choose from when none is given)')
     .option('--approve <ids>', 'Comma-separated action IDs to approve')
     .option('--reject <ids>', 'Comma-separated action IDs to reject')
     .option('--approve-safe', 'Approve all low-risk actions that do not require review')
-    .action(async (planPath, opts) => {
+    .option('--all', 'When choosing a plan, include applied plans')
+    .action(async (planPathArg, opts) => {
+      const planPath = await planArgument(planPathArg, 'review', opts.all);
       const ids = (value?: string): string[] => value
         ? value.split(',').map((id) => id.trim()).filter(Boolean)
         : [];
-      const updated = await reviewAuditPlan(resolve(planPath), {
+      const updated = await reviewAuditPlan(planPath, {
         approve: ids(opts.approve),
         reject: ids(opts.reject),
         approveSafe: opts.approveSafe,
@@ -848,18 +856,19 @@ export function runCli() {
         result[action.decision] = (result[action.decision] ?? 0) + 1;
         return result;
       }, {});
-      console.log(`Updated plan: ${resolve(planPath)}`);
+      console.log(`Updated plan: ${planPath}`);
       console.log(`Hash: ${updated.plan_hash}`);
       console.log(`Approved: ${counts.approved ?? 0} | Rejected: ${counts.rejected ?? 0} | Pending: ${counts.pending ?? 0}`);
     });
 
   audit
-    .command('apply <plan>')
-    .description('Apply approved actions with snapshot, journal, resume, and rollback support')
+    .command('apply [plan]')
+    .description('Apply approved actions with snapshot, journal, resume, and rollback support (lists plans to choose from when none is given)')
     .option('--actions <ids>', 'Apply only these approved comma-separated action IDs')
     .option('--dry-run', 'Validate the plan and selected actions without writing anything')
+    .option('--all', 'When choosing a plan, include applied plans')
     .action(async (planPath, opts) => {
-      const resolvedPlan = resolve(planPath);
+      const resolvedPlan = await planArgument(planPath, 'apply', opts.all);
       const vaultPath = await getVaultPath();
       const actionIds = typeof opts.actions === 'string'
         ? opts.actions.split(',').map((id: string) => id.trim()).filter(Boolean)
