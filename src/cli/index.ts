@@ -49,9 +49,11 @@ import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../set
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import {
   DEFAULT_CONTEXT_BUDGET_TOKENS,
+  applyRelevanceFloor,
   buildContextBlock,
   filterByCitations,
   mergeSemanticHits,
+  relevanceFloorFromEnv,
   type ContextSection,
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
@@ -551,7 +553,8 @@ export function runCli() {
           scopeProject: activeProject,
           visibility: 'automatic',
         });
-        for (const m of kwResults) {
+        // The weak tail of keyword matches adds tokens, not relevance.
+        for (const m of applyRelevanceFloor(kwResults, relevanceFloorFromEnv())) {
           allMemories.push(m);
           seen.add(m.id);
           sources.set(m.id, 'keyword');

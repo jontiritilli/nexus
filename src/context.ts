@@ -66,6 +66,40 @@ export function filterByCitations<T extends Memory>(
   return { kept, blocked, drifted, validated };
 }
 
+export interface RelevanceFloor {
+  /** Results scoring below this are dropped however few results there are. */
+  minScore: number;
+  /** Results scoring below this share of the best score are dropped. */
+  relative: number;
+}
+
+// Calibrated on the live vault: a precise prompt scores its best matches 40 to
+// 60, a vague one 3 to 20. Both limits cut the weak tail, not the strong head.
+export const DEFAULT_RELEVANCE_FLOOR: RelevanceFloor = { minScore: 8, relative: 0.4 };
+
+/** Read overrides from NEXUS_CONTEXT_MIN_SCORE and NEXUS_CONTEXT_RELATIVE_SCORE. */
+export function relevanceFloorFromEnv(env: NodeJS.ProcessEnv = process.env): RelevanceFloor {
+  const read = (value: string | undefined, fallback: number): number => {
+    const parsed = value === undefined || value.trim() === '' ? NaN : Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  };
+  return {
+    minScore: read(env.NEXUS_CONTEXT_MIN_SCORE, DEFAULT_RELEVANCE_FLOOR.minScore),
+    relative: Math.min(1, read(env.NEXUS_CONTEXT_RELATIVE_SCORE, DEFAULT_RELEVANCE_FLOOR.relative)),
+  };
+}
+
+/** Drop the weak tail of scored keyword results, keeping the order of what remains. */
+export function applyRelevanceFloor<T extends { score: number }>(
+  results: T[],
+  floor: RelevanceFloor = DEFAULT_RELEVANCE_FLOOR,
+): T[] {
+  if (!results.length) return results;
+  const top = Math.max(...results.map((result) => result.score));
+  const limit = Math.max(floor.minScore, top * floor.relative);
+  return results.filter((result) => result.score >= limit);
+}
+
 export const DEFAULT_CONTEXT_BUDGET_TOKENS = 1500;
 const HEADER = '[Nexus context]';
 const TYPE_ORDER = ['preference', 'pattern', 'context', 'style', 'decision'];

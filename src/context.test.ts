@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { mergeSemanticHits } from './context.js';
+import { applyRelevanceFloor, mergeSemanticHits, relevanceFloorFromEnv } from './context.js';
 import type { Memory } from './vault.js';
 
 function makeMemory(id: string, confidence: number): Memory {
@@ -163,5 +163,36 @@ describe('InjectionRecord fields (T1.1)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('applyRelevanceFloor', () => {
+  const scored = (...scores: number[]) => scores.map((score, index) => ({ id: `m${index}`, score }));
+
+  it('keeps strong matches and drops the weak tail, in the original order', () => {
+    // A precise prompt: best match 59.7, so the floor is 40% of that, about 23.9.
+    const kept = applyRelevanceFloor(scored(59.7, 59.7, 57.4, 49.9, 22.2, 12.9));
+    expect(kept.map((result) => result.score)).toEqual([59.7, 59.7, 57.4, 49.9]);
+  });
+
+  it('keeps nothing for a vague prompt whose best match is weak', () => {
+    expect(applyRelevanceFloor(scored(3.3, 2.3))).toEqual([]);
+  });
+
+  it('keeps a modest but real set when every score is moderate', () => {
+    const kept = applyRelevanceFloor(scored(21.1, 16.7, 12.1, 8.1));
+    expect(kept.map((result) => result.score)).toEqual([21.1, 16.7, 12.1]);
+  });
+
+  it('handles an empty list', () => {
+    expect(applyRelevanceFloor([])).toEqual([]);
+  });
+
+  it('reads overrides from the environment and ignores bad values', () => {
+    expect(relevanceFloorFromEnv({ NEXUS_CONTEXT_MIN_SCORE: '12', NEXUS_CONTEXT_RELATIVE_SCORE: '0.5' } as NodeJS.ProcessEnv))
+      .toEqual({ minScore: 12, relative: 0.5 });
+    expect(relevanceFloorFromEnv({ NEXUS_CONTEXT_MIN_SCORE: 'abc', NEXUS_CONTEXT_RELATIVE_SCORE: '-1' } as NodeJS.ProcessEnv))
+      .toEqual({ minScore: 8, relative: 0.4 });
+    expect(relevanceFloorFromEnv({ NEXUS_CONTEXT_RELATIVE_SCORE: '7' } as NodeJS.ProcessEnv).relative).toBe(1);
   });
 });
