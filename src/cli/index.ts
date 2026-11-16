@@ -18,6 +18,7 @@ import {
   assessPruneEligibility,
   loadConfig,
   setVaultPath,
+  type ScoreBreakdown,
   getVaultPath,
   touchMemory,
   moveMemory,
@@ -332,8 +333,8 @@ export function runCli() {
         if (m._source === 'semantic') {
           console.log('    [vector]');
         }
-        if (opts.why && (m as any).scoreBreakdown) {
-          const b = (m as any).scoreBreakdown;
+        const b = (m as { scoreBreakdown?: ScoreBreakdown }).scoreBreakdown;
+        if (opts.why && b) {
           console.log(
             `    score: ${m.score.toFixed(3)} = terms:${b.termScore} × weight:${b.weightMul.toFixed(2)} × tier:${b.tierMul.toFixed(1)} × recency:${b.recencyMul.toFixed(3)}`,
           );

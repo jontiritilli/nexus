@@ -1428,6 +1428,15 @@ export async function listMemories(filter?: {
   return memories.sort((a, b) => b.weight - a.weight);
 }
 
+export interface ScoreBreakdown {
+  termScore: number;
+  bodyScore: number;
+  structuredScore: number;
+  weightMul: number;
+  tierMul: number;
+  recencyMul: number;
+}
+
 export async function searchMemories(
   query: string,
   opts?: {
@@ -1445,14 +1454,7 @@ export async function searchMemories(
   Array<
     Memory & {
       score: number;
-      scoreBreakdown?: {
-        termScore: number;
-        bodyScore: number;
-        structuredScore: number;
-        weightMul: number;
-        tierMul: number;
-        recencyMul: number;
-      };
+      scoreBreakdown?: ScoreBreakdown;
     }
   >
 > {
@@ -1532,7 +1534,7 @@ export async function searchMemories(
       const daysSince = lastDateMs === null ? 365 : (now - lastDateMs) / 86400000;
       const recencyMul = 1 + 1 / (daysSince + 1);
       const score = termScore * weightMul * tierMul * recencyMul;
-      const result: Memory & { score: number; termScore: number; scoreBreakdown?: any } = {
+      const result: Memory & { score: number; termScore: number; scoreBreakdown?: ScoreBreakdown } = {
         ...m,
         score: termScore >= Math.min(2, terms.length) || structuredHit ? score : 0,
         termScore,
