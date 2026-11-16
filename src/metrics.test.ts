@@ -29,4 +29,17 @@ describe('readSessionInjections', () => {
       { path },
     )).resolves.toEqual(['a', 'b', 'c']);
   });
+
+  it('also reports memories a session holds but did not receive again this turn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-metrics-test-'));
+    roots.push(root);
+    const path = join(root, 'metrics.jsonl');
+    const base = { durationMs: 1, memoryCount: 0, estimatedTokens: 0 };
+    await recordInjection({ ...base, ts: '2026-09-08T12:00:00.000Z', memoryIds: [], carriedIds: ['sent-earlier'], repeatsSkipped: 1, sessionId: 's1' }, { path });
+    await recordInjection({ ...base, ts: '2026-09-08T12:00:30.000Z', memoryIds: ['new'], carriedIds: ['sent-earlier', 'new'], sessionId: 's1' }, { path });
+
+    const ids = await readSessionInjections('s1', Date.parse('2026-09-08T11:59:00.000Z'), Date.parse('2026-09-08T12:05:00.000Z'), { path });
+
+    expect(ids.sort()).toEqual(['new', 'sent-earlier']);
+  });
 });

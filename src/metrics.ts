@@ -27,6 +27,10 @@ export interface InjectionRecord {
   embedMs?: number;
   searchMs?: number;
   semantic?: boolean;
+  /** Memories this session already holds, not re-sent this turn. Extraction still judges them. */
+  carriedIds?: string[];
+  /** Retrieved memories left out because the session already received them. */
+  repeatsSkipped?: number;
 }
 
 export interface SessionSummary {
@@ -111,6 +115,7 @@ export async function readSessionInjections(
     const ts = Date.parse(record.ts);
     if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) continue;
     for (const id of record.memoryIds) ids.add(id);
+    for (const id of record.carriedIds ?? []) ids.add(id);
   }
   return [...ids];
 }

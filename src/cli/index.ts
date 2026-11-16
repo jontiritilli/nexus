@@ -65,6 +65,13 @@ import { requestLlmAuditSuggestions } from '../audit-llm.js';
 import { verifyHistoricalRetrieval } from '../audit-verify.js';
 import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import { runAudit } from '../audit-run.js';
+import {
+  hashCard,
+  loadSessionInjections,
+  pruneSessionInjections,
+  resetSessionInjections,
+  saveSessionInjections,
+} from '../session-injections.js';
 import { auditPlansDir, choosePlanPath, cleanAuditPlans, parseAge } from '../audit-plans.js';
 import { describeAction, describeActionBody, walkAuditPlan } from '../audit-walk.js';
 import {
@@ -513,6 +520,7 @@ export function runCli() {
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
     .option('--high-weight-cap <n>', 'Max always-on high-weight memories to inject', '3')
     .option('--budget <tokens>', `Token budget for injected context (default ${DEFAULT_CONTEXT_BUDGET_TOKENS}, or NEXUS_CONTEXT_BUDGET)`)
+    .option('--no-dedupe', 'Send every memory each turn, even ones this session already received (or NEXUS_INJECT_DEDUPE=off)')
     .action(async (query: string | undefined, opts) => {
       const startMs = Date.now();
       let resolvedQuery = query?.trim() || '';
@@ -634,12 +642,41 @@ export function runCli() {
       } = filterByCitations(allMemories as Memory[], createCitationChecker());
       allMemories.splice(0, allMemories.length, ...kept);
 
-      if (allMemories.length === 0 && !cards.length) return;
+      // Everything injected stays in the conversation, so only send what this
+      // session has not been given yet.
+      const dedupe = Boolean(sessionId) && opts.dedupe !== false && process.env.NEXUS_INJECT_DEDUPE !== 'off';
+      const prior = dedupe && sessionId ? await loadSessionInjections(sessionId) : undefined;
+      const alreadySent = new Set(prior?.memoryIds ?? []);
+      const cardLines = cards.flatMap((card) => card.lines);
+      const fullCardHash = cardLines.length ? hashCard(cardLines) : undefined;
+      const cardAlreadySent = Boolean(prior && fullCardHash && prior.cardHash === fullCardHash);
+      const fresh = (allMemories as Memory[]).filter((memory) => !alreadySent.has(memory.id));
+      const repeatsSkipped = allMemories.length - fresh.length;
+      // Memories still in this session's context, so extraction can judge them on later turns.
+      const carriedIds = [...alreadySent].slice(-30);
 
-      const block = buildContextBlock(allMemories as Memory[], {
+      if (fresh.length === 0 && (cardAlreadySent || !cardLines.length)) {
+        if (carriedIds.length) {
+          recordInjection({
+            ts: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            memoryCount: 0,
+            estimatedTokens: 0,
+            memoryIds: [],
+            carriedIds,
+            repeatsSkipped,
+            budgetTokens,
+            ...(sessionId ? { sessionId } : {}),
+            semantic: semanticRan,
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      const block = buildContextBlock(fresh, {
         budgetTokens: budgetTokens,
         sources,
-        card: cards.flatMap((card) => card.lines),
+        card: cardAlreadySent ? [] : cardLines,
         annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
       });
       if (!block.included.length && !block.cardLines) return;
@@ -648,7 +685,7 @@ export function runCli() {
       // Inspection commands are read-only; only memories actually injected
       // into a model context count as accesses.
       await Promise.allSettled(
-        (allMemories as Memory[])
+        fresh
           .filter((memory) => included.has(memory.id))
           .map((memory) => touchMemory(memory, {
             validated: citationValidated.has(memory.id),
@@ -669,6 +706,14 @@ export function runCli() {
           : lines.join('\n') + '\n',
       );
 
+      if (dedupe && sessionId) {
+        await saveSessionInjections(sessionId, {
+          memoryIds: [...alreadySent, ...block.included],
+          // A card cut short by the budget is retried next turn.
+          cardHash: cardAlreadySent || block.cardLines === cardLines.length ? fullCardHash : prior?.cardHash,
+        }).catch(() => {});
+      }
+
       recordInjection({
         ts: new Date().toISOString(),
         durationMs: Date.now() - startMs,
@@ -681,6 +726,8 @@ export function runCli() {
         ...(block.summarized.length ? { summarized: block.summarized } : {}),
         ...(block.omitted.length ? { omitted: block.omitted } : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(carriedIds.length ? { carriedIds } : {}),
+        ...(repeatsSkipped ? { repeatsSkipped } : {}),
         ...(citationBlocked.length ? { citationBlocked } : {}),
         ...(embedMs !== undefined ? { embedMs } : {}),
         ...(searchMs !== undefined ? { searchMs } : {}),
