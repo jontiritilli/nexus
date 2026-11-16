@@ -97,7 +97,7 @@ describe('removeStaleContextHooks', () => {
     ];
     const result = removeStaleContextHooks(groups, nexusBin);
     expect(result).toHaveLength(1);
-    expect((result[0].hooks[0] as any).command).toBe('other-tool --run');
+    expect(result[0].hooks?.[0]?.command).toBe('other-tool --run');
   });
 
   it('preserves entries that already have --semantic', () => {

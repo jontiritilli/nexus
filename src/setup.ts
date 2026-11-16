@@ -23,7 +23,23 @@ export interface GitHookResult {
   alreadySet: boolean;
 }
 
-function hasHookCommand(groups: any[], command: string): boolean {
+interface HookEntry {
+  type?: string;
+  command?: string;
+  [key: string]: unknown;
+}
+
+interface HookGroup {
+  hooks?: HookEntry[];
+  [key: string]: unknown;
+}
+
+interface ClaudeSettings {
+  hooks?: Record<string, HookGroup[]>;
+  [key: string]: unknown;
+}
+
+function hasHookCommand(groups: HookGroup[], command: string): boolean {
   for (const group of groups) {
     for (const h of group.hooks ?? []) {
       if (h.type === 'command' && h.command === command) return true;
@@ -40,10 +56,10 @@ function hasHookCommand(groups: any[], command: string): boolean {
  * Matches on path pattern (`/nexus` or the resolved nexusBin) rather than
  * exact binary path, so the migration survives installs at different locations.
  */
-export function removeStaleContextHooks(groups: any[], nexusBin: string): any[] {
+export function removeStaleContextHooks(groups: HookGroup[], nexusBin: string): HookGroup[] {
   return groups.filter((group) => {
     const stale = (group.hooks ?? []).some(
-      (h: any) =>
+      (h) =>
         h.type === 'command' &&
         typeof h.command === 'string' &&
         h.command.includes('context --hook') &&
@@ -111,12 +127,12 @@ export async function injectClaudeHooks(opts?: {
     result.skipped.push('Stop hook script → ~/.claude/hooks/nexus-stop.sh');
   }
 
-  let settings: any = {};
+  let settings: ClaudeSettings = {};
   if (existsSync(resolvedSettingsPath)) {
     settings = JSON.parse(await readFile(resolvedSettingsPath, 'utf-8'));
   }
 
-  if (!settings.hooks) settings.hooks = {};
+  const hooks = (settings.hooks ??= {});
 
   const hookDefs = [
     {
@@ -142,22 +158,22 @@ export async function injectClaudeHooks(opts?: {
   ];
 
   for (const def of hookDefs) {
-    let existing: any[] = settings.hooks[def.event] ?? [];
+    let existing: HookGroup[] = hooks[def.event] ?? [];
 
     // Migrate stale UserPromptSubmit entries (context --hook without --semantic)
     if (def.event === 'UserPromptSubmit') {
       const cleaned = removeStaleContextHooks(existing, nexusBin);
       if (cleaned.length !== existing.length) {
-        settings.hooks[def.event] = cleaned;
+        hooks[def.event] = cleaned;
       }
-      existing = settings.hooks[def.event] ?? [];
+      existing = hooks[def.event] ?? [];
     }
 
     if (hasHookCommand(existing, def.command)) {
       result.skipped.push(def.label);
       continue;
     }
-    settings.hooks[def.event] = [
+    hooks[def.event] = [
       ...existing,
       { hooks: [{ type: 'command', command: def.command }] },
     ];
