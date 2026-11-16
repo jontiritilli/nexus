@@ -560,6 +560,15 @@ describe('analyzeVault', () => {
       .toContain('candidate_predecessor=order-count-metric');
   });
 
+  it('keeps dots in version-like and dotted tags as hyphens instead of deleting them', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'dotted-tags', 'A memory with dotted tags.', { tags: ['3.0.0', 'example.js'] });
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    const action = result.plan.actions.find((item) => item.action_type === 'tag-normalization');
+    expect((action?.mutation as { patch: { tags: string[] } }).patch.tags).toEqual(['3-0-0', 'example-js']);
+  });
+
   it('ignores mechanical uses of the trigger word even when a scope-mate exists', async () => {
     const root = await makeRoot();
     // Real corpus false positives: the word describes behaviour, not lineage.

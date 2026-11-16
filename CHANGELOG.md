@@ -23,6 +23,7 @@
 ### Project scoping
 - Project IDs derive from the git remote and fall back to the directory name; old IDs resolve through vault-level aliases (E10).
 - The `alias-stale` audit action proposes removing project aliases nothing uses any more. It is review-only and never auto-approved.
+- Tag normalization turns dots into hyphens (`3.0.0` becomes `3-0-0`, `example.js` becomes `example-js`) instead of deleting them.
 
 ### Fixes
 - Claude Code `apiKeyHelper` and gateway settings are reused for Cortex extraction.
