@@ -2,6 +2,7 @@ import { getMemory, getVaultPath } from '../vault.js';
 import { isMemoryVisible } from '../memory-schema.js';
 import { readEvents } from '../provenance.js';
 import { formatMemoryMetadata } from './memory-read-format.js';
+import { errorMessage } from '../error-message.js';
 
 export const getTool = {
   definition: {
@@ -43,9 +44,9 @@ export const getTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error fetching memory: ${err.message}` }],
+        content: [{ type: 'text', text: `Error fetching memory: ${errorMessage(err)}` }],
         isError: true,
       };
     }

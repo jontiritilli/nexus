@@ -1,4 +1,5 @@
 import { moveMemory, type MemoryType, type Tier } from '../vault.js';
+import { errorMessage } from '../error-message.js';
 
 export const moveTool = {
   definition: {
@@ -47,8 +48,8 @@ export const moveTool = {
           text: `Moved memory: ${moved.id}\nType: ${moved.type}\nTier: ${moved.tier}${moved.project ? `/${moved.project}` : ''}\nCanonical project: ${moved.canonical_project_id || 'none'}\nFile: ${moved.filePath}`,
         }],
       };
-    } catch (err: any) {
-      return { content: [{ type: 'text', text: `Error moving memory: ${err.message}` }], isError: true };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `Error moving memory: ${errorMessage(err)}` }], isError: true };
     }
   },
 };

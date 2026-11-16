@@ -1,4 +1,5 @@
 import { supersedeMemory } from '../vault.js';
+import { errorMessage } from '../error-message.js';
 
 export const supersedeTool = {
   definition: {
@@ -39,8 +40,8 @@ export const supersedeTool = {
             : `Supersession already recorded: ${args.predecessor_id} → ${args.successor_id}`,
         }],
       };
-    } catch (err: any) {
-      return { content: [{ type: 'text', text: `Error superseding memory: ${err.message}` }], isError: true };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `Error superseding memory: ${errorMessage(err)}` }], isError: true };
     }
   },
 };

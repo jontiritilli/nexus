@@ -1,4 +1,5 @@
 import { deleteEpisode } from '../episodes.js';
+import { errorMessage } from '../error-message.js';
 
 export const episodeDeleteTool = {
   definition: {
@@ -28,9 +29,9 @@ export const episodeDeleteTool = {
         ],
         isError: !deleted,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error deleting episode: ${err.message}` }],
+        content: [{ type: 'text', text: `Error deleting episode: ${errorMessage(err)}` }],
         isError: true,
       };
     }

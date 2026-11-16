@@ -7,6 +7,7 @@ import type { VizData } from './compute.js';
 import { readMetrics, summarize } from '../metrics.js';
 import { listEpisodes } from '../episodes.js';
 import { readEvents } from '../provenance.js';
+import { errorMessage } from '../error-message.js';
 
 export interface State {
   data: VizData;
@@ -86,8 +87,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
     if (method === 'GET' && url === '/api/data') {
       try {
         return send(res, 200, JSON.stringify(await loadVizData(state)));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 
@@ -108,8 +109,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
         // Whether the graph must reflow: content/tag edits change the embedding.
         const embeddingChanged = clean.content !== undefined || clean.tags !== undefined;
         return send(res, 200, JSON.stringify({ ok: true, embeddingChanged }));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 
@@ -123,8 +124,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
         // Both read paths reload from disk, which cannot drift.
         const ok = await deleteMemory(id);
         return send(res, ok ? 200 : 404, JSON.stringify({ ok }));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 
@@ -134,8 +135,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
         const records = await readMetrics();
         const summary = records.length > 0 ? summarize(records) : null;
         return send(res, 200, JSON.stringify({ summary, records }));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 
@@ -151,8 +152,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
           return tb.localeCompare(ta);
         });
         return send(res, 200, JSON.stringify(episodes));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 
@@ -162,8 +163,8 @@ export async function startVizServer(port: number, threshold: number): Promise<v
       try {
         const events = await readEvents(vaultPath, { memoryId: id });
         return send(res, 200, JSON.stringify(events));
-      } catch (e: any) {
-        return send(res, 500, JSON.stringify({ error: e.message }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: errorMessage(e) }));
       }
     }
 

@@ -1,6 +1,7 @@
 import { listEpisodes } from '../episodes.js';
 import { normalizeProjectId } from '../project.js';
 import { paginateByCreated } from '../pagination.js';
+import { errorMessage } from '../error-message.js';
 
 export const episodeListTool = {
   definition: {
@@ -73,9 +74,9 @@ export const episodeListTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error listing episodes: ${err.message}` }],
+        content: [{ type: 'text', text: `Error listing episodes: ${errorMessage(err)}` }],
         isError: true,
       };
     }

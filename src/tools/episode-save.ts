@@ -1,4 +1,5 @@
 import { saveEpisode } from '../episodes.js';
+import { errorMessage } from '../error-message.js';
 
 export const episodeSaveTool = {
   definition: {
@@ -59,9 +60,9 @@ export const episodeSaveTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error saving episode: ${err.message}` }],
+        content: [{ type: 'text', text: `Error saving episode: ${errorMessage(err)}` }],
         isError: true,
       };
     }

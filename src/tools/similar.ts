@@ -2,6 +2,7 @@ import { getMemory, getVaultPath, touchMemory } from '../vault.js';
 import { embed, searchSimilar } from '../embeddings.js';
 import { isMemoryVisible } from '../memory-schema.js';
 import { sameProject } from '../project.js';
+import { errorMessage } from '../error-message.js';
 
 export const similarTool = {
   definition: {
@@ -100,10 +101,10 @@ export const similarTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         content: [
-          { type: 'text', text: `Error in similar_memories: ${err.message}` },
+          { type: 'text', text: `Error in similar_memories: ${errorMessage(err)}` },
         ],
         isError: true,
       };

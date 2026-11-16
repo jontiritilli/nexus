@@ -4,6 +4,7 @@ import { existsSync } from 'fs';
 import { getVaultPath, ensureVaultStructure, listMemories } from './vault.js';
 import { listEpisodes } from './episodes.js';
 import { controlTokenFindings, secretFindings } from './content-guards.js';
+import { errorMessage } from './error-message.js';
 
 interface ExportManifest {
   version: string;
@@ -116,8 +117,8 @@ export async function importVault(
       await mkdir(join(dest, '..'), { recursive: true }).catch(() => {});
       await copyFile(src, dest);
       imported++;
-    } catch (err: any) {
-      errors.push(`Error importing ${rel}: ${err.message}`);
+    } catch (err) {
+      errors.push(`Error importing ${rel}: ${errorMessage(err)}`);
     }
   }
 

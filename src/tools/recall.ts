@@ -1,4 +1,5 @@
 import { searchMemories, type MemoryType, type Tier } from '../vault.js';
+import { errorMessage } from '../error-message.js';
 
 export const recallTool = {
   definition: {
@@ -64,9 +65,9 @@ export const recallTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error searching memories: ${err.message}` }],
+        content: [{ type: 'text', text: `Error searching memories: ${errorMessage(err)}` }],
         isError: true,
       };
     }

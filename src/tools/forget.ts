@@ -1,4 +1,5 @@
 import { deleteMemory } from '../vault.js';
+import { errorMessage } from '../error-message.js';
 
 export const forgetTool = {
   definition: {
@@ -28,9 +29,9 @@ export const forgetTool = {
         ],
         isError: !deleted,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error deleting memory: ${err.message}` }],
+        content: [{ type: 'text', text: `Error deleting memory: ${errorMessage(err)}` }],
         isError: true,
       };
     }

@@ -8,6 +8,7 @@ import {
   cleanCitations,
   isMemoryLevel,
 } from '../memory-schema.js';
+import { errorMessage } from '../error-message.js';
 
 export const rememberTool = {
   definition: {
@@ -219,10 +220,10 @@ export const rememberTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         content: [
-          { type: 'text', text: `Error saving memory: ${err.message}` },
+          { type: 'text', text: `Error saving memory: ${errorMessage(err)}` },
         ],
         isError: true,
       };

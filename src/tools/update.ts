@@ -7,6 +7,7 @@ import {
   cleanCitations,
   isMemoryLevel,
 } from '../memory-schema.js';
+import { errorMessage } from '../error-message.js';
 
 export const updateTool = {
   definition: {
@@ -154,9 +155,9 @@ export const updateTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error updating memory: ${err.message}` }],
+        content: [{ type: 'text', text: `Error updating memory: ${errorMessage(err)}` }],
         isError: true,
       };
     }

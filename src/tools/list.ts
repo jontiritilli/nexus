@@ -3,6 +3,7 @@ import { normalizeProjectId } from '../project.js';
 import { readEvents } from '../provenance.js';
 import { paginateByCreated } from '../pagination.js';
 import { formatMemoryMetadata } from './memory-read-format.js';
+import { errorMessage } from '../error-message.js';
 
 export const listTool = {
   definition: {
@@ -90,9 +91,9 @@ export const listTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error listing memories: ${err.message}` }],
+        content: [{ type: 'text', text: `Error listing memories: ${errorMessage(err)}` }],
         isError: true,
       };
     }

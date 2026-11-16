@@ -1,4 +1,5 @@
 import { applyFeedback } from '../vault.js';
+import { errorMessage } from '../error-message.js';
 
 export const feedbackTool = {
   definition: {
@@ -40,9 +41,9 @@ export const feedbackTool = {
           },
         ],
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
-        content: [{ type: 'text', text: `Error in feedback_memory: ${err.message}` }],
+        content: [{ type: 'text', text: `Error in feedback_memory: ${errorMessage(err)}` }],
         isError: true,
       };
     }
