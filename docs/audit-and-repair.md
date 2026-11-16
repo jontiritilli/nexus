@@ -138,6 +138,23 @@ after a hand edit) is listed as unreadable with the reason. Without a terminal
 the list is printed and the command stops, so scripts never wait for input. Pass
 a path as before to skip the list.
 
+### Cleaning up old plans
+
+Plans pile up under `_migrations/plans/` and `_migrations/runs/`. Delete the old
+ones with:
+
+```
+nexus audit clean --dry-run            # list what would go
+nexus audit clean                      # delete plans older than 7 days
+nexus audit clean --older-than 12h     # a different age: 30m, 12h, 7d
+```
+
+It removes only plans and run folders. Reports, journals, and snapshots stay,
+because `nexus audit rollback` restores from them. A run folder is kept while any
+file in it is newer than the cutoff, and the command refuses while a dream run
+is in progress. The picker already hides applied and empty plans, so cleaning is
+housekeeping, not something the workflow needs.
+
 Do not edit a plan file by hand. Its hash covers every decision, so an edited
 plan is rejected with `Audit plan hash mismatch`. Set decisions with
 `nexus audit review`.

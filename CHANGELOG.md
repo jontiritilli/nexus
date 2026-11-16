@@ -28,6 +28,7 @@
 
 ### Audit workflow
 - `nexus audit plan`, `review`, and `apply` list the known plans and ask you to choose one when no path is given. `audit analyze` now saves its plan to the vault's `_migrations/plans/` instead of the current directory.
+- `nexus audit clean` deletes plans and run plans older than a given age (default 7 days), with `--dry-run`. It never touches reports, journals, or snapshots, so rollback keeps working.
 
 ### Fixes
 - Claude Code `apiKeyHelper` and gateway settings are reused for Cortex extraction.

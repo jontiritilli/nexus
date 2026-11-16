@@ -112,6 +112,8 @@ nexus audit apply ./audit.json --dry-run         # validate with zero writes
 nexus audit apply ./audit.json                   # snapshot, journal, apply, re-index
 nexus audit apply ./audit.json --actions <a,b>   # approved subset only
 nexus audit rollback <apply-report-path>         # restore the verified snapshot
+nexus audit clean --dry-run                      # list plans older than 7d that would be deleted
+nexus audit clean --older-than 12h               # delete old plans (never reports, journals, snapshots)
 nexus audit run                                  # preview a bulk safe update
 nexus audit run --rehearse --apply               # bulk update a temporary vault copy
 nexus audit run --apply                          # bulk update: repeat analyze/approve-safe/apply
