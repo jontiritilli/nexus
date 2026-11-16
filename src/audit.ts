@@ -1075,11 +1075,14 @@ function titleTokens(memory: Memory): Set<string> {
   return meaningfulTokens(`${memory.title ?? ''} ${memory.id}`);
 }
 
+// "replace" and "supersede" are not lineage when they are one option in a list
+// of verbs ("merge, supersede, or save as new"): after a comma or bracket, or
+// before "or", they name a choice, not a change over time.
 // "used to" only signals lineage in its habitual-past sense ("we used to deploy
 // with Jenkins"); after a comma, bracket, or form of "be" it means "in order to"
 // ("COUNT, used to illustrate", "is used to compute").
 const SUPERSESSION_TRIGGER =
-  /\b(replaces?|supersedes?|no longer|previously)\b|(?<!(?:[,(]|\b(?:is|are|was|were|be|been|being|gets?|got))\s*)\bused to\b/i;
+  /(?<![,(]\s*)\b(?:replaces?|supersedes?)\b(?!\s*,?\s*or\b)|\b(?:no longer|previously)\b|(?<!(?:[,(]|\b(?:is|are|was|were|be|been|being|gets?|got))\s*)\bused to\b/i;
 
 /**
  * Temporal-change prose is only actionable if the sentence carrying the trigger

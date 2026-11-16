@@ -560,6 +560,24 @@ describe('analyzeVault', () => {
       .toContain('candidate_predecessor=order-count-metric');
   });
 
+  it('does not read an option list of verbs as supersession', async () => {
+    const root = await makeRoot();
+    await writeMemory(root, 'confidence-prune-lifecycle', 'Confidence controls the prune horizon for low-confidence memories.', {
+      tags: ['confidence', 'prune', 'lifecycle'],
+      created: '2019-01-01T00:00:00.000Z',
+      observed_at: '2019-01-01T00:00:00.000Z',
+    });
+    await writeMemory(
+      root,
+      'elicitation-support',
+      'Possible uses are a near-duplicate save prompt (merge, supersede, or save as new), and confirmation for low-confidence prune decisions.',
+      { tags: ['confidence', 'prune', 'lifecycle'] },
+    );
+
+    const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
+    expect(result.plan.actions.some((action) => action.action_type === 'prose-supersession')).toBe(false);
+  });
+
   it('keeps dots in version-like and dotted tags as hyphens instead of deleting them', async () => {
     const root = await makeRoot();
     await writeMemory(root, 'dotted-tags', 'A memory with dotted tags.', { tags: ['3.0.0', 'example.js'] });
