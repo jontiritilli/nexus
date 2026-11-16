@@ -152,6 +152,11 @@ export async function injectClaudeHooks(opts?: {
     },
     {
       event: 'SessionStart',
+      command: `${nexusBin} session-start`,
+      label: 'SessionStart → resend memories after /clear or compaction',
+    },
+    {
+      event: 'SessionStart',
       command: `${nexusBin} dream --if-due --background`,
       label: 'SessionStart → background dream pass when idle and due',
     },

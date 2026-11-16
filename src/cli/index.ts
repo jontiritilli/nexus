@@ -736,6 +736,27 @@ export function runCli() {
     });
 
   program
+    .command('session-start')
+    .description('SessionStart hook: forget what a session was already sent when its context was dropped')
+    .action(async () => {
+      // Silent on purpose: SessionStart output is injected as context.
+      let input: { session_id?: unknown; source?: unknown } = {};
+      try {
+        input = JSON.parse(await readStdin());
+      } catch {
+        // No usable payload; nothing to reset.
+      }
+      // Resuming, starting, or forking keeps the conversation that already
+      // holds earlier injections. Anything else (clear, compact, or a source
+      // we do not know) may have dropped them, so send everything again.
+      const keeps = ['resume', 'startup', 'fork'];
+      if (typeof input.session_id === 'string' && !(typeof input.source === 'string' && keeps.includes(input.source))) {
+        await resetSessionInjections(input.session_id).catch(() => {});
+      }
+      await pruneSessionInjections().catch(() => {});
+    });
+
+  program
     .command('similar <query>')
     .description('Semantic similarity search using LanceDB vector index')
     .option('-t, --type <type>', 'Filter by type')
