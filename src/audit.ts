@@ -1114,25 +1114,43 @@ function addHeuristicReviewActions(actions: AuditAction[], records: ScannedMemor
       !record.memory.supersedes.length
     ) {
       const predecessor = findPlausiblePredecessor(record, records);
-      if (predecessor) {
+      // A predecessor that is already archived or linked leaves nothing to do,
+      // so it is not reported.
+      if (
+        predecessor &&
+        ['active', 'contested'].includes(predecessor.memory.status) &&
+        !hasLineage(record.memory, predecessor.memory)
+      ) {
+        const refs = ['audit:prose-supersession'];
+        const predecessorAfter = patchAuditState(predecessor.state, {
+          status: 'superseded',
+          evidence_refs: [...new Set([...predecessor.state.evidence_refs, ...refs])],
+        } as MemoryUpdatePatch);
+        const successorAfter = {
+          ...record.state,
+          supersedes: [...new Set([...record.state.supersedes, predecessor.memory.id])],
+          evidence_refs: [...new Set([...record.state.evidence_refs, ...refs])],
+        };
         actions.push(makeAction({
           action_type: 'prose-supersession',
-          memory_ids: [record.memory.id],
-          before: { [record.memory.id]: record.state },
-          after: { [record.memory.id]: record.state },
+          memory_ids: [record.memory.id, predecessor.memory.id],
+          before: { [record.memory.id]: record.state, [predecessor.memory.id]: predecessor.state },
+          after: { [record.memory.id]: successorAfter, [predecessor.memory.id]: predecessorAfter },
           confidence: 0.65,
           evidence: [
             record.state.file_path,
             'temporal-change language detected',
             `candidate_predecessor=${predecessor.memory.id}`,
           ],
-          explanation: 'The prose describes a change over time but does not yet encode a structured predecessor/successor link.',
+          explanation: `${record.memory.id} describes a change over time and names ${predecessor.memory.id}. If it replaced that memory, supersede it so the older one stops being injected.`,
           risk: 'high',
           review_required: true,
           source: 'deterministic',
           mutation: {
-            kind: 'manual',
-            instructions: `Confirm whether ${predecessor.memory.id} is the predecessor, then approve a structured supersession.`,
+            kind: 'supersede',
+            predecessor_id: predecessor.memory.id,
+            successor_id: record.memory.id,
+            evidence_refs: refs,
           },
         }));
       }

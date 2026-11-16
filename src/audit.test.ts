@@ -489,8 +489,15 @@ describe('analyzeVault', () => {
     const result = await analyzeVault(root, { semantic: false, generatedAt: '2026-09-09T00:00:00.000Z' });
     const action = result.plan.actions.find((item) => item.action_type === 'prose-supersession');
 
-    expect(action?.memory_ids).toEqual(['deployment-pipeline-actions']);
+    expect(action?.memory_ids).toEqual(['deployment-pipeline-actions', 'deployment-pipeline-jenkins']);
     expect(action?.evidence).toContain('candidate_predecessor=deployment-pipeline-jenkins');
+    // An action the tool can carry out, so approving it means something.
+    expect(action?.mutation).toMatchObject({
+      kind: 'supersede',
+      predecessor_id: 'deployment-pipeline-jenkins',
+      successor_id: 'deployment-pipeline-actions',
+    });
+    expect(action?.review_required).toBe(true);
   });
 
   it('does not re-propose supersession once the link is already encoded', async () => {
