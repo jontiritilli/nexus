@@ -105,6 +105,8 @@ nexus audit plan ./audit.json                    # list findings and decision st
 nexus audit plan ./audit.json --pending          # unresolved findings only
 nexus audit plan                                 # no path: list plans and choose one (also review, apply)
 nexus audit apply --all                          # no path: include applied and empty plans in the list
+nexus audit review                               # step through a fresh plan, one finding at a time
+nexus audit review ./audit.json                  # step through an existing plan
 nexus audit review ./audit.json --approve <id>   # approve selected actions
 nexus audit review ./audit.json --reject <id>    # reject selected actions
 nexus audit review ./audit.json --approve-safe   # deterministic low-risk actions only

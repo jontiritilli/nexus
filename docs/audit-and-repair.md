@@ -114,6 +114,42 @@ All actions start as `pending`. The decision vocabulary is exactly:
 pending | approved | rejected
 ```
 
+### Stepping through a plan
+
+Run `nexus audit review` with no flags in a terminal. It analyzes the vault
+(without the slow semantic pass), then walks you through the pending actions:
+
+```
+[1/1] audit-f1d7667a  prose-supersession  high risk  confidence 0.65  review required
+  Why: 6428fbca names 4d319e65. If it replaced that memory, supersede it.
+  Memories:
+    older 4d319e65  project/exampleapp pattern: TransportClient string bodies without content-type ...
+    newer 6428fbca  project/exampleapp context: ryuu.js can replace the toolkit's TransportClient ...
+  If approved:
+    4d319e65  status: "active" -> "superseded"
+    6428fbca  supersedes: [] -> ["4d319e65-06d3-5a31-8ca0-1c9e7147a2e4"]
+
+[a]pprove  [r]eject  [s]kip  [q]uit:
+```
+
+- Low-risk actions that need no review come first as one batch with their exact
+  changes: approve all, review them one by one, or skip.
+- Every other action is shown on its own with the memories involved and what
+  approving it would change.
+- A finding that needs a change by hand is listed at the end and never offered,
+  because the tool cannot carry it out. `review --approve` refuses it too, and
+  prints what to do instead.
+- When you finish, it asks whether to apply the approved actions now. Applying
+  takes the usual snapshot, so `audit rollback` still works.
+- Pass a plan path to step through an existing plan instead of a fresh one.
+
+`nexus audit plan` prints the same detail for every action. The flag forms
+(`--approve`, `--reject`, `--approve-safe`) still work for scripts, and the
+walkthrough needs a terminal.
+
+A rejection lasts only for that plan. The next `analyze` proposes the finding
+again.
+
 ### Choosing a plan
 
 `audit analyze` saves its plan to `_migrations/plans/` in the vault, named by

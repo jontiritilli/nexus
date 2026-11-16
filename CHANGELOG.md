@@ -28,6 +28,7 @@
 
 ### Audit workflow
 - `nexus audit plan`, `review`, and `apply` list the known plans and ask you to choose one when no path is given. `audit analyze` now saves its plan to the vault's `_migrations/plans/` instead of the current directory.
+- `nexus audit review` with no flags steps through the pending actions one at a time, showing the memories involved and the exact change, then offers to apply. `audit plan` shows the same detail. A prose-supersession finding is now a real supersede action you can approve, and `review --approve` refuses findings that need a change by hand instead of accepting them and failing at apply.
 - `nexus audit clean` deletes plans and run plans older than a given age (default 7 days), with `--dry-run`. It never touches reports, journals, or snapshots, so rollback keeps working.
 
 ### Fixes
