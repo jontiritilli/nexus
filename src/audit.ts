@@ -274,7 +274,7 @@ function buildRepair(
     ? data.summary.trim()
     : deriveMemorySummary(memory.content);
   if (!isSchemaV2 && data.summary !== summary) note('materialize concise summary');
-  const status = MEMORY_STATUSES.includes(data.status as any) ? data.status as Memory['status'] : memory.status;
+  const status = (MEMORY_STATUSES as readonly unknown[]).includes(data.status) ? data.status as Memory['status'] : memory.status;
   if (data.status !== status) note('materialize lifecycle status', data.status !== undefined);
   const supersedes = Array.isArray(data.supersedes)
     ? [...new Set(data.supersedes.filter((id): id is string => typeof id === 'string' && !!id.trim()).map((id) => id.trim()))]
@@ -294,11 +294,11 @@ function buildRepair(
     ? [...new Set(data.evidence_refs.filter((ref): ref is string => typeof ref === 'string' && !!ref.trim()).map((ref) => ref.trim()))]
     : [];
   if (stableJsonForComparison(data.evidence_refs) !== stableJsonForComparison(evidenceRefs)) note('materialize evidence references', data.evidence_refs !== undefined);
-  const sensitivity = MEMORY_SENSITIVITIES.includes(data.sensitivity as any)
+  const sensitivity = (MEMORY_SENSITIVITIES as readonly unknown[]).includes(data.sensitivity)
     ? data.sensitivity as Memory['sensitivity']
     : memory.sensitivity;
   if (data.sensitivity !== sensitivity) note('materialize sensitivity', data.sensitivity !== undefined);
-  const injectionPolicy = MEMORY_INJECTION_POLICIES.includes(data.injection_policy as any)
+  const injectionPolicy = (MEMORY_INJECTION_POLICIES as readonly unknown[]).includes(data.injection_policy)
     ? data.injection_policy as Memory['injection_policy']
     : memory.injection_policy;
   if (data.injection_policy !== injectionPolicy) note('materialize injection policy', data.injection_policy !== undefined);
