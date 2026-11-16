@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import matter from 'gray-matter';
 import { analyzeVault } from './audit.js';
 import { auditArtifactPaths } from './audit-apply.js';
-import { auditPlansDir, choosePlanPath, formatPlanListing, listAuditPlans } from './audit-plans.js';
+import { auditPlansDir, choosePlanPath, cleanAuditPlans, formatPlanListing, listAuditPlans, parseAge } from './audit-plans.js';
 import { writeAuditPlan } from './audit-plan.js';
 
 const roots: string[] = [];
@@ -132,5 +132,104 @@ describe('choosePlanPath', () => {
       else delete (process.stdin as { isTTY?: boolean }).isTTY;
     }
     expect(log.mock.calls.flat().join('\n')).toContain('only.json');
+  });
+});
+
+const DAY = 86_400_000;
+
+async function age(path: string, days: number): Promise<void> {
+  const when = new Date(Date.now() - days * DAY);
+  await utimes(path, when, when);
+}
+
+async function present(path: string): Promise<boolean> {
+  return access(path).then(() => true, () => false);
+}
+
+describe('parseAge', () => {
+  it('reads days, hours, and minutes', () => {
+    expect(parseAge('7d')).toBe(7 * DAY);
+    expect(parseAge('12h')).toBe(12 * 3_600_000);
+    expect(parseAge('30m')).toBe(30 * 60_000);
+  });
+
+  it('rejects anything else', () => {
+    for (const bad of ['', '7', 'd', '-1d', '1.5d', '7 days', '7w']) {
+      expect(() => parseAge(bad)).toThrow(/Invalid age/);
+    }
+  });
+});
+
+describe('cleanAuditPlans', () => {
+  async function seed(root: string) {
+    const oldPlan = join(auditPlansDir(root), 'old.json');
+    const newPlan = join(auditPlansDir(root), 'new.json');
+    const oldRun = join(root, '_migrations', 'runs', 'dream-old');
+    const newRun = join(root, '_migrations', 'runs', 'dream-new');
+    const untouched = [
+      join(root, '_migrations', 'reports', 'abc.json'),
+      join(root, '_migrations', 'journals', 'abc.json'),
+      join(root, '_migrations', 'snapshots', 'abc', 'manifest.json'),
+    ];
+    for (const path of [oldPlan, newPlan, join(oldRun, 'pass-1.json'), join(newRun, 'pass-1.json'), ...untouched]) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '{}', 'utf-8');
+    }
+    await age(oldPlan, 10);
+    await age(join(oldRun, 'pass-1.json'), 10);
+    await age(oldRun, 10);
+    for (const path of untouched) await age(path, 100);
+    return { oldPlan, newPlan, oldRun, newRun, untouched };
+  }
+
+  it('deletes old plans and old run folders, keeps recent ones, and never touches rollback artifacts', async () => {
+    const root = await makeRoot();
+    const files = await seed(root);
+
+    const removed = await cleanAuditPlans(root, { olderThanMs: 7 * DAY });
+
+    expect(removed.map((item) => [item.kind, item.path]).sort()).toEqual([
+      ['plan', files.oldPlan],
+      ['run', files.oldRun],
+    ]);
+    expect(await present(files.oldPlan)).toBe(false);
+    expect(await present(files.oldRun)).toBe(false);
+    expect(await present(files.newPlan)).toBe(true);
+    expect(await present(files.newRun)).toBe(true);
+    for (const path of files.untouched) expect(await present(path)).toBe(true);
+  });
+
+  it('removes nothing on a dry run but reports the same list', async () => {
+    const root = await makeRoot();
+    const files = await seed(root);
+
+    const preview = await cleanAuditPlans(root, { olderThanMs: 7 * DAY, dryRun: true });
+
+    expect(preview).toHaveLength(2);
+    expect(await present(files.oldPlan)).toBe(true);
+    expect(await present(files.oldRun)).toBe(true);
+  });
+
+  it('keeps a run folder while any file inside it is recent', async () => {
+    const root = await makeRoot();
+    const files = await seed(root);
+    await writeFile(join(files.oldRun, 'pass-2.json'), '{}', 'utf-8');
+
+    const removed = await cleanAuditPlans(root, { olderThanMs: 7 * DAY });
+
+    expect(removed.map((item) => item.path)).not.toContain(files.oldRun);
+    expect(await present(files.oldRun)).toBe(true);
+  });
+
+  it('refuses while a dream run holds its lock', async () => {
+    const root = await makeRoot();
+    await seed(root);
+    await writeFile(join(root, '_migrations', 'dream.lock'), '{}', 'utf-8');
+
+    await expect(cleanAuditPlans(root, { olderThanMs: 7 * DAY })).rejects.toThrow(/dream run is in progress/);
+  });
+
+  it('does nothing when there are no plans', async () => {
+    expect(await cleanAuditPlans(await makeRoot(), { olderThanMs: DAY })).toEqual([]);
   });
 });

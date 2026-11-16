@@ -1,4 +1,4 @@
-import { access, readdir, stat } from 'node:fs/promises';
+import { access, lstat, readdir, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { auditArtifactPaths } from './audit-apply.js';
@@ -176,4 +176,68 @@ export async function choosePlanPath(
   } finally {
     rl.close();
   }
+}
+
+/** `7d`, `12h`, or `30m` as milliseconds. */
+export function parseAge(value: string): number {
+  const match = /^(\d+)([dhm])$/.exec(value.trim());
+  if (!match) throw new Error(`Invalid age "${value}". Use a number and a unit, such as 7d, 12h, or 30m.`);
+  const unit = { d: 86_400_000, h: 3_600_000, m: 60_000 }[match[2] as 'd' | 'h' | 'm'];
+  return Number(match[1]) * unit;
+}
+
+export interface CleanedPlan {
+  path: string;
+  kind: 'plan' | 'run';
+  bytes: number;
+}
+
+async function treeStats(path: string): Promise<{ newestMs: number; bytes: number }> {
+  const info = await lstat(path);
+  let newestMs = info.mtimeMs;
+  let bytes = info.isFile() ? info.size : 0;
+  if (info.isDirectory()) {
+    for (const name of await readdir(path)) {
+      const child = await treeStats(join(path, name));
+      newestMs = Math.max(newestMs, child.newestMs);
+      bytes += child.bytes;
+    }
+  }
+  return { newestMs, bytes };
+}
+
+/**
+ * Delete plans saved by `audit analyze` and the per-run plan folders left by
+ * `audit run` and dreaming once they are older than `olderThanMs`. Reports,
+ * journals, and snapshots are never touched: rollback depends on them. Refuses
+ * while a dream run holds its lock, since that run is writing into the same
+ * folders.
+ */
+export async function cleanAuditPlans(
+  vaultPath: string,
+  opts: { olderThanMs: number; dryRun?: boolean; nowMs?: number },
+): Promise<CleanedPlan[]> {
+  if (await exists(join(vaultPath, '_migrations', 'dream.lock'))) {
+    throw new Error('A dream run is in progress. Try again when it finishes.');
+  }
+  const cutoff = (opts.nowMs ?? Date.now()) - opts.olderThanMs;
+  const targets: Array<{ path: string; kind: CleanedPlan['kind'] }> = [];
+  for (const path of await jsonFiles(auditPlansDir(vaultPath))) targets.push({ path, kind: 'plan' });
+  const runsDir = join(vaultPath, '_migrations', 'runs');
+  try {
+    for (const entry of await readdir(runsDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) targets.push({ path: join(runsDir, entry.name), kind: 'run' });
+    }
+  } catch {
+    // No runs yet.
+  }
+
+  const removed: CleanedPlan[] = [];
+  for (const target of targets) {
+    const { newestMs, bytes } = await treeStats(target.path);
+    if (newestMs >= cutoff) continue;
+    if (!opts.dryRun) await rm(target.path, { recursive: true, force: true });
+    removed.push({ ...target, bytes });
+  }
+  return removed.sort((left, right) => left.path.localeCompare(right.path));
 }

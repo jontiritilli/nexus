@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander';
 import { spawn, spawnSync } from 'child_process';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { resolveAuth } from '../auth.js';
 import { registerAuthCommands } from './auth-commands.js';
 import {
@@ -62,7 +62,7 @@ import { requestLlmAuditSuggestions } from '../audit-llm.js';
 import { verifyHistoricalRetrieval } from '../audit-verify.js';
 import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import { runAudit } from '../audit-run.js';
-import { auditPlansDir, choosePlanPath } from '../audit-plans.js';
+import { auditPlansDir, choosePlanPath, cleanAuditPlans, parseAge } from '../audit-plans.js';
 import {
   applyAuditPlan,
   auditArtifactPaths,
@@ -890,6 +890,24 @@ export function runCli() {
           console.log(`Historical episode hit rate @${verification.top_k}: ${verification.episode_hit_rate === null ? 'n/a' : `${(verification.episode_hit_rate * 100).toFixed(1)}%`}`);
         }
       }
+    });
+
+  audit
+    .command('clean')
+    .description('Delete old audit plans and run plans (never reports, journals, or snapshots)')
+    .option('--older-than <age>', 'Delete plans older than this, such as 7d, 12h, or 30m', '7d')
+    .option('--dry-run', 'List what would be deleted without deleting anything')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      const removed = await cleanAuditPlans(vaultPath, {
+        olderThanMs: parseAge(opts.olderThan),
+        dryRun: opts.dryRun,
+      });
+      const verb = opts.dryRun ? 'Would delete' : 'Deleted';
+      for (const item of removed) console.log(`  ${item.kind.padEnd(4)} ${relative(vaultPath, item.path)}`);
+      const kilobytes = removed.reduce((sum, item) => sum + item.bytes, 0) / 1024;
+      console.log(`${verb} ${removed.length} plan${removed.length === 1 ? '' : 's'} older than ${opts.olderThan} (${kilobytes.toFixed(1)} KB).`);
+      console.log('Reports, journals, and snapshots were not touched, so rollback still works.');
     });
 
   audit
