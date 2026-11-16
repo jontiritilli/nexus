@@ -39,7 +39,9 @@ export function ptyAvailable(): boolean {
 /** Strip bracketed-paste markers and control characters from terminal output. */
 export function sanitize(input: string): string {
   return input
+    // eslint-disable-next-line no-control-regex -- stripping control characters is the intent
     .replace(/\u001b\[20[01]~/g, '')
+    // eslint-disable-next-line no-control-regex -- stripping control characters is the intent
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .trim();
 }

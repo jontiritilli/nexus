@@ -16,7 +16,6 @@ import matter from 'gray-matter';
 import {
   upsertMemoryEmbeddings,
   removeEmbedding,
-  searchSimilar,
   lookupById,
 } from './embeddings.js';
 import {

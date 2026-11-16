@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { mkdtemp, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -6,8 +6,10 @@ import { writeFile, mkdir } from 'fs/promises';
 import matter from 'gray-matter';
 
 // We need to mock the vault path before importing vault functions
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 let tempVault: string;
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 async function setupVault(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'nexus-test-'));
   // Write a config that points to this temp dir

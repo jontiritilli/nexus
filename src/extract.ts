@@ -64,6 +64,7 @@ function resolveExtractModel(): string {
 }
 
 // The Stop event payload Claude Code writes to stdin
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- documents the payload shape
 interface StopEvent {
   transcript_path?: string;
   session_id?: string;

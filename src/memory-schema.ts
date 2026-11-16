@@ -140,7 +140,7 @@ export interface ResolvedMemorySchema {
   injection_policy: MemoryInjectionPolicy;
 }
 
-export interface MemoryLifecycleView extends ResolvedMemorySchema {}
+export type MemoryLifecycleView = ResolvedMemorySchema;
 
 function enumValue<T extends string>(
   value: unknown,

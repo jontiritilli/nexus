@@ -1,5 +1,5 @@
 import { readFile, writeFile, mkdir, readdir, copyFile } from 'fs/promises';
-import { join, basename, relative, resolve } from 'path';
+import { join, relative, resolve } from 'path';
 import { existsSync } from 'fs';
 import { getVaultPath, ensureVaultStructure, listMemories } from './vault.js';
 import { listEpisodes } from './episodes.js';
@@ -136,6 +136,8 @@ async function scanMdFiles(root: string, dir: string): Promise<string[]> {
         results.push(relative(root, full));
       }
     }
-  } catch {}
+  } catch {
+    // unreadable directory: return what was collected
+  }
   return results;
 }
