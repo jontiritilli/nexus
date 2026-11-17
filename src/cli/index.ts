@@ -51,6 +51,7 @@ import {
   DEFAULT_CONTEXT_BUDGET_TOKENS,
   applyRelevanceFloor,
   buildContextBlock,
+  estimateTokens,
   filterByCitations,
   mergeSemanticHits,
   relevanceFloorFromEnv,
@@ -58,6 +59,7 @@ import {
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
 import { activeCards, cardPath, readCard, seedCard, writeCard } from '../cards.js';
+import { formatInspection, type InspectionResult } from './inspect-injection.js';
 import { checkDreamGate, readDreamRuns, resolveDreamConfig, runDream, type DreamRun } from '../dream.js';
 import { BUILD_INFO, RUNTIME_VERSION } from '../version.js';
 import { analyzeVault } from '../audit.js';
@@ -701,6 +703,159 @@ export function runCli() {
         ...(searchMs !== undefined ? { searchMs } : {}),
         semantic: semanticRan,
       }).catch(() => {});
+    });
+
+  program
+    .command('inspect-injection <query>')
+    .description('Show what would be injected for a query without actually injecting')
+    .option('--semantic', 'Include vector similarity search')
+    .option('--project <project>', 'Include project-scoped memories')
+    .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
+    .option('--budget <tokens>', `Token budget (default ${DEFAULT_CONTEXT_BUDGET_TOKENS})`)
+    .action(async (query: string, opts) => {
+      const resolvedQuery = query.trim();
+      const activeProject = opts.project
+        ? normalizeProjectId(opts.project)
+        : deriveProjectFromCwd(process.cwd()).project;
+
+      const limit = parseInt(opts.limit);
+      const budgetTokens = parsePositiveInt(
+        opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
+      );
+
+      const sources = new Map<string, ContextSection>();
+      const allMemories: Array<Memory & { score: number }> = [];
+      const seen = new Set<string>();
+      const filtered: Array<{ id: string; summary: string; reason: string; details?: string }> = [];
+
+      // Keyword search
+      let kwResults: Array<Memory & { score: number }> = [];
+      if (resolvedQuery.length >= 3) {
+        kwResults = await searchMemories(resolvedQuery, {
+          limit,
+          scopeProject: activeProject,
+          visibility: 'automatic',
+        });
+
+        const floor = relevanceFloorFromEnv();
+        const beforeFloor = kwResults.length;
+        const afterFloorResults = applyRelevanceFloor(kwResults, floor);
+        const droppedByFloor = beforeFloor - afterFloorResults.length;
+
+        for (let i = 0; i < beforeFloor; i++) {
+          const m = kwResults[i];
+          if (i >= afterFloorResults.length) {
+            filtered.push({
+              id: m.id,
+              summary: m.summary,
+              reason: 'relevance floor',
+              details: `score ${m.score.toFixed(1)} below threshold`,
+            });
+          } else {
+            allMemories.push(m);
+            seen.add(m.id);
+            sources.set(m.id, 'keyword');
+          }
+        }
+      }
+
+      // Semantic search
+      let semanticResults: Array<{ id: string; score: number }> = [];
+      if (opts.semantic && resolvedQuery.length >= 3) {
+        const vaultPath = await getVaultPath();
+        const allMems = await listMemories({
+          scopeProject: activeProject,
+          visibility: 'automatic',
+        });
+
+        const queryVec = await embed(resolvedQuery);
+        const hits = await searchSimilar(vaultPath, queryVec, {
+          limit: Math.max(limit * 10, 50),
+          scopeProject: activeProject,
+          visibility: 'automatic',
+        });
+
+        const memMap = new Map(allMems.map((m) => [m.id, m]));
+        const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'automatic');
+
+        for (const hit of hits) {
+          if (hit.score < 0.5) {
+            const m = memMap.get(hit.id);
+            if (m && !seen.has(hit.id)) {
+              filtered.push({
+                id: hit.id,
+                summary: m.summary,
+                reason: 'semantic score too low',
+                details: `score ${hit.score.toFixed(3)} < 0.5`,
+              });
+            }
+          }
+        }
+
+        for (const m of semanticHits) {
+          const hit = hits.find((h) => h.id === m.id);
+          allMemories.push({ ...m, score: hit?.score ?? 0 });
+          sources.set(m.id, 'semantic');
+        }
+      }
+
+      // Core cards
+      const cards = await activeCards(await getVaultPath(), activeProject);
+      const cardLines = cards.flatMap((card) => card.lines);
+
+      // Citation check
+      const {
+        kept,
+        blocked: citationBlocked,
+      } = filterByCitations(allMemories as Memory[], createCitationChecker());
+
+      for (const id of citationBlocked) {
+        const m = allMemories.find((mem) => mem.id === id);
+        if (m) {
+          filtered.push({
+            id,
+            summary: m.summary,
+            reason: 'all citations failed',
+            details: 'cited code no longer exists',
+          });
+        }
+      }
+
+      // Build block
+      const block = buildContextBlock(kept, {
+        budgetTokens,
+        sources,
+        card: cardLines,
+      });
+
+      // Format output
+      const result: InspectionResult = {
+        query: resolvedQuery,
+        budgetTokens,
+        actualTokens: block.tokens,
+        cardLines: block.cardLines,
+        cardTokens: block.sectionTokens.card ?? 0,
+        keywordMatches: kwResults.map((m) => ({
+          id: m.id,
+          summary: m.summary,
+          score: m.score,
+          tokens: estimateTokens(m.content),
+          included: block.included.includes(m.id),
+        })),
+        semanticMatches: allMemories
+          .filter((m) => sources.get(m.id) === 'semantic')
+          .map((m) => ({
+            id: m.id,
+            summary: m.summary,
+            score: m.score,
+            tokens: estimateTokens(m.content),
+            included: block.included.includes(m.id),
+          })),
+        filtered,
+        sectionTokens: block.sectionTokens,
+      };
+
+      console.log(formatInspection(result));
     });
 
   program
