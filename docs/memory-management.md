@@ -197,9 +197,9 @@ The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injecti
 `--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits. Long memories are represented by deterministic overlapping chunks, each carrying the same summary and scope identity; the best matching chunk retrieves the canonical memory only once.
 
 Injection flow:
-1. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`, then to a relevance floor (see below)
-2. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
-3. **High-weight always-on pool** — top 3 memories with `weight >= 0.7`, not already in keyword or semantic results
+1. **Core cards** — standing directives (up to 40% of budget), injected first
+2. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`, then to a relevance floor (see below)
+3. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
 4. **Deduplication** — same memory never appears twice
 5. **Citation check** — memories with `citations` are checked against the working tree (see below)
 6. **Token budget** — the ranked list is rendered within a budget (default **1,500 tokens**,
@@ -207,7 +207,7 @@ Injection flow:
    memory goes in as its full body when it fits and uses at most 40% of the budget, otherwise as
    its `summary`, otherwise it is omitted. Nothing is cut mid-sentence. Only memories that make it
    into the block count as accessed. Metrics record the budget, tokens spent per source
-   (`keyword`, `semantic`, `always-on`), and which memories were summarized or omitted.
+   (`card`, `keyword`, `semantic`), and which memories were summarized or omitted.
 
 ### Once per session
 
@@ -252,8 +252,7 @@ updated: 2026-11-13T00:00:00.000Z
 ```
 
 Only lines prefixed `INSTRUCTION:`, `PREFERENCE:`, or `TRAIT:` count, up to 40, each at most 200
-characters. The card uses at most 40% of the injection budget. When a scope has an active card,
-it replaces the "top high-weight memories" always-on pool for that scope.
+characters. The card uses at most 40% of the injection budget, leaving room for query-relevant memories from keyword or semantic search.
 
 ```sh
 nexus card seed [--project <id>]          # preview a draft from the strongest directive memories

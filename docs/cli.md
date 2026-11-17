@@ -73,10 +73,9 @@ nexus context --hook --semantic            # used by UserPromptSubmit hook (read
 nexus context --semantic                   # run keyword + vector similarity search
 nexus context --project riskonnect         # include project-scoped memories
 nexus context -n 10                        # override keyword/semantic result limit (default: 5)
-nexus context --high-weight-cap 5          # override always-on pool size (default: 3)
 ```
 
-The hook injects up to 5 keyword-relevant memories + up to 5 vector-similarity memories + 3 top-weight always-on memories, all deduplicated and filtered to `confidence >= 0.5`. Total injection is typically 6–10 items.
+The hook injects core cards (standing directives) plus up to 5 keyword-relevant memories (optionally + 5 vector-similarity memories), all deduplicated and filtered to `confidence >= 0.5`. Weight boosts ranking within search results.
 
 ---
 

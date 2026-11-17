@@ -518,7 +518,6 @@ export function runCli() {
       'Include project-scoped memories alongside global',
     )
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
-    .option('--high-weight-cap <n>', 'Max always-on high-weight memories to inject', '3')
     .option('--budget <tokens>', `Token budget for injected context (default ${DEFAULT_CONTEXT_BUDGET_TOKENS}, or NEXUS_CONTEXT_BUDGET)`)
     .option('--no-dedupe', 'Send every memory each turn, even ones this session already received (or NEXUS_INJECT_DEDUPE=off)')
     .action(async (query: string | undefined, opts) => {
@@ -542,7 +541,6 @@ export function runCli() {
       }
 
       const limit = parseInt(opts.limit);
-      const highWeightCap = parseInt(opts.highWeightCap || '3');
       const budgetTokens = parsePositiveInt(
         opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
       );
@@ -599,38 +597,8 @@ export function runCli() {
         }
       }
 
-      // An approved core card replaces the high-weight heuristic for its scope.
+      // Core cards provide always-injected directives; weight boosts relevance in search.
       const cards = await activeCards(await getVaultPath(), activeProject);
-      const hasGlobalCard = cards.some((card) => !card.scope);
-      const hasProjectCard = cards.some((card) => Boolean(card.scope));
-
-      // Always include top N high-weight memories not surfaced by search
-      // listMemories() returns sorted by weight DESC, so first N >= threshold = highest weight
-      const topMems = await listMemories({
-        scopeProject: activeProject,
-        visibility: 'automatic',
-      });
-      const globalTopMems = topMems.filter((memory) => memory.tier === 'global');
-      let hwCount = 0;
-      for (const m of hasGlobalCard ? [] : globalTopMems) {
-        if (hwCount >= highWeightCap) break;
-        if (m.weight >= 0.7 && !seen.has(m.id)) {
-          allMemories.push(m);
-          seen.add(m.id);
-          hwCount++;
-        }
-      }
-      if (activeProject && !hasProjectCard) {
-        const projectTopMems = topMems.filter(
-          (memory) => memory.tier === 'project',
-        );
-        for (const m of projectTopMems.slice(0, highWeightCap)) {
-          if (!seen.has(m.id)) {
-            allMemories.push(m);
-            seen.add(m.id);
-          }
-        }
-      }
 
       // Memories whose cited code is entirely gone no longer describe the
       // repository; withhold them. Partial drift is injected with a marker.

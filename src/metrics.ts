@@ -17,8 +17,8 @@ export interface InjectionRecord {
   /** Memories withheld because every cited file, line, or symbol was gone. */
   citationBlocked?: string[];
   budgetTokens?: number;
-  /** Tokens spent per retrieval source (keyword, semantic, always-on). */
-  sectionTokens?: Partial<Record<'card' | 'keyword' | 'semantic' | 'always-on', number>>;
+  /** Tokens spent per retrieval source (card, keyword, semantic, other). */
+  sectionTokens?: Partial<Record<'card' | 'keyword' | 'semantic' | 'other', number>>;
   cardLines?: number;
   /** Injected as their summary because the full body did not fit the budget. */
   summarized?: string[];

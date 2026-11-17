@@ -66,7 +66,7 @@ describe('buildContextBlock', () => {
     });
     expect(block.summarized).toEqual(['wide']);
     expect(block.text).toContain('- Keyword hit. (cited code changed; verify)');
-    expect(Object.keys(block.sectionTokens).sort()).toEqual(['always-on', 'keyword']);
+    expect(Object.keys(block.sectionTokens).sort()).toEqual(['keyword', 'other']);
   });
 
   it('unwraps legacy JSON message bodies', () => {

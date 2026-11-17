@@ -5,7 +5,7 @@ import type { CitationCheck } from './citations.js';
 /**
  * Merges vector-similarity hits into the results set.
  * Iterates hits in order (highest similarity first), skipping:
- *   - ids already in `seen` (keyword results or high-weight pool)
+ *   - ids already in `seen` (keyword results)
  *   - memories with confidence < 0.5
  * Mutates `seen` with every id it accepts.
  */
@@ -116,7 +116,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-export type ContextSection = 'card' | 'keyword' | 'semantic' | 'always-on';
+export type ContextSection = 'card' | 'keyword' | 'semantic' | 'other';
 
 export interface ContextBlockOptions {
   budgetTokens?: number;
@@ -217,7 +217,7 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
     }
     remaining -= cost;
     included.push(memory.id);
-    const section = opts.sources?.get(memory.id) ?? 'always-on';
+    const section = opts.sources?.get(memory.id) ?? 'other';
     sectionTokens[section] = (sectionTokens[section] ?? 0) + cost;
     const group = entries.get(memory.type) ?? [];
     group.push(entry);

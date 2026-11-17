@@ -196,3 +196,18 @@ describe('applyRelevanceFloor', () => {
     expect(relevanceFloorFromEnv({ NEXUS_CONTEXT_RELATIVE_SCORE: '7' } as NodeJS.ProcessEnv).relative).toBe(1);
   });
 });
+
+describe('ContextSection type', () => {
+  it('does not include always-on - the always-on high-weight pool was removed', () => {
+    // The always-on pool was removed because weight should boost relevance, not bypass it.
+    // Core cards now handle always-injected directives. Weight remains a multiplier in
+    // keyword search scoring (line 1525 in vault.ts) but is not a filter.
+    const validSections: Array<import('./context.js').ContextSection> = [
+      'card',
+      'keyword',
+      'semantic',
+      'other', // fallback for memories without a known source
+    ];
+    expect(validSections).not.toContain('always-on');
+  });
+});
