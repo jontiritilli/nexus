@@ -1,24 +1,22 @@
 # Installation
 
+For a CLI-only trial, follow the [quick start](../README.md#quick-start).
+The `init` command below also configures Claude Code.
+
 ## Requirements
 
-| Requirement | Version | Notes |
-|---|---|---|
-| **Node.js** | >= 18.0.0 | Install via [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm) |
-| **pnpm** | any | `npm install -g pnpm`. npm/yarn also work. |
-| **Claude Code** | any | `npm install -g @anthropic-ai/claude-code` |
-| **Obsidian** | any | Optional — for vault Graph View and editing |
-
-LanceDB ships with prebuilt native binaries for macOS (arm64/x86_64), Linux (x86_64), and Windows. No native compilation needed on supported platforms.
-
----
+- Git access to the private repository, Node.js, and pnpm. The CLI declares
+  Node 18 or later. Use Node 22.12 or later for the development toolchain.
+- Claude Code for automatic Claude hooks or subscription login. Other MCP
+  clients can run the server directly.
+- Optional Obsidian for browsing the Markdown vault.
 
 ## Clone and build
 
-This is a **private repository**. Verify SSH access first:
+This is a **private repository**. Verify SSH access before cloning it.
 
 ```sh
-ssh -T git@github.com   # should print: Hi jontiritilli! You've successfully authenticated...
+ssh -T git@github.com   # check the authenticated account
 ```
 
 If that fails, [add your SSH key to GitHub](https://docs.github.com/en/authentication/connecting-to-your-account-with-ssh/adding-a-new-ssh-key-to-your-github-account).
@@ -28,10 +26,10 @@ git clone git@github.com:jontiritilli/nexus.git
 cd nexus
 pnpm install
 pnpm build
-pnpm link --global        # puts `nexus` on PATH
+pnpm add --global link:./  # link the current checkout into pnpm's global bin
 ```
 
-Verify:
+Check the installed version and command path.
 
 ```sh
 nexus --version   # 1.1.0-rc.3+g<source-revision>[.dirty]
@@ -51,45 +49,74 @@ pnpm install
 pnpm build
 ```
 
-`pnpm link --global` points directly into `dist/`, so the rebuilt output is live immediately.
+The global link uses this checkout's `dist/` directory. New CLI processes
+use the rebuilt output immediately. Restart running MCP clients to load it.
 
 ---
 
-## Initialize the vault
+## Contributor setup
+
+To rebuild `dist/` after Git merges and checkouts, run this once from the
+Nexus repository root after installing dependencies.
 
 ```sh
-nexus init                          # creates vault at ~/obsidian/nexus, injects hooks
-nexus init --vault ~/path/to/vault  # custom vault path
+pnpm setup:hooks
 ```
 
-`init` creates the vault directory structure, writes `~/.nexus/config.json`, and injects three hooks into `~/.claude/settings.json`:
+This opts the checkout into `.githooks`. The command checks the repository
+and reports any conflicting `core.hooksPath`, including inherited settings.
+Inspect an existing path with `git config --show-origin --get core.hooksPath`.
+Only enable these hooks if you want automatic rebuilds of this checkout.
 
-| Hook | Command | What it does |
+## Initialize the vault
+
+Choose one command for the default or a custom persistent vault.
+
+```sh
+nexus init                          # configured path, initially ~/obsidian/nexus
+nexus init --vault ~/path/to/vault  # save a different path
+```
+
+Nexus creates the vault directories, initializes `~/.nexus/config.json`, and
+installs `~/.claude/hooks/nexus-stop.sh`. It registers five commands across
+three events in `~/.claude/settings.json`.
+
+| Event | Command | Effect |
 |---|---|---|
-| `UserPromptSubmit` | `nexus context --hook --semantic` | Injects relevant memories into every prompt (keyword + vector search) |
-| `Stop` | `nexus-stop.sh` | Runs decay inline; extracts memories from transcript in background |
-| `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Surfaces recent episodes at session start |
+| `UserPromptSubmit` | `nexus context --hook --semantic` | Selects [context](memory-management.md#context-injection) for the prompt using keyword and local vector search |
+| `Stop` | `nexus-stop.sh` | Runs decay inline and starts transcript extraction in the background |
+| `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Adds up to three recent episodes from the active project and global scope |
+| `SessionStart` | `nexus session-start` | Resets deduplication after clear or compaction so later prompts can receive prior memories again |
+| `SessionStart` | `nexus dream --if-due --background` | Starts [background repairs](dreaming.md#when-it-runs) when enabled and due |
 
-The Stop hook runs `nexus decay` (fast, inline) then `nexus extract --hook` (calls Claude, background). Extract reads the session transcript, identifies new memories and episodes worth saving, deduplicates via vector similarity before writing, and logs results to `~/.nexus/extract.log`.
+Restart Claude Code to load the hooks. Repeating `init` repairs recognized
+legacy commands while preserving unrelated commands and matchers. Check
+`nexus status` for extraction health and `nexus dream status` for the
+maintenance conditions.
 
-All hooks are idempotent — re-running `init` skips hooks that are already present.
+If setup fails, correct the reported JSON, directory, or permission problem
+and rerun the same command. Nexus stages changes to the Stop script, Claude
+settings, and vault configuration before replacing files. If a replacement
+fails, Nexus attempts to restore the previous files. Follow any recovery
+paths in the error message before retrying. Empty vault directories created
+during setup may remain.
 
 ---
 
 ## Authenticate
 
-Nexus calls Claude for two things: extracting memories from transcripts (the Stop hook) and
-consolidating them (`nexus reflect`). Both need credentials. **Without this step extraction
-silently does nothing** — the Stop hook still runs, but every extraction fails and logs to
-`~/.nexus/extract.log`.
+Use `nexus auth status` to check the [active source](#resolution-order)
+first. Nexus can reuse a Claude Code [gateway helper](#option-c--claude-code-gateway-apikeyhelper).
+When no credential is available, background extraction logs a failure in
+`~/.nexus/extract.log`. You can still save and recall memories locally.
 
-If Claude Code already reaches Claude through a gateway with an `apiKeyHelper` (for example
-Snowflake Cortex), there is nothing to configure: Nexus reuses that helper. See
-[Option C](#option-c--claude-code-gateway-apikeyhelper). Otherwise pick one of the options below.
+Extraction sends transcript material to the configured model. Reflection
+and model-assisted audit also use that provider. Review [what data each
+operation sends](privacy.md).
 
-### Option A — Claude subscription (recommended)
+### Option A — Claude subscription
 
-Uses your existing Claude Pro/Max plan. No API key, no API billing.
+Stores a subscription token in `~/.nexus/auth.json`.
 
 **Prerequisite:** the `claude` CLI must be installed and signed in (`claude auth status`).
 
@@ -129,10 +156,6 @@ in CI, over SSH, or from Claude Code's `!` prompt:
 nexus auth login --token <token>
 ```
 
-> Anthropic subscription plans are scoped to interactive Claude Code use. Driving automated
-> background extraction with a subscription token works, but it is a grayer area than an API
-> key. Use Option B if that matters for your setup.
-
 ### Option B — API key
 
 Billed as normal API usage. Get a key from [console.anthropic.com](https://console.anthropic.com).
@@ -167,26 +190,15 @@ Sent as:       Authorization: Bearer
 Credentials:   configured
 ```
 
-Exits non-zero when nothing is configured, so it works in a health check. Note it reports what is
-**configured** — it makes no network call, so it cannot distinguish a valid token from a revoked
-one. To actually test the credential:
+The command exits with status 1 if credentials are missing. To verify that
+the endpoint accepts a minimal model request, run the following check.
 
 ```sh
 nexus auth status --verify
 ```
 
-```
-Verifying against the API... accepted.
-```
-
-`status` reports what is **configured**, not what the API accepts — it makes no network call. For
-an end-to-end check, run an extraction against any transcript and confirm it saves rather than
-logging an error:
-
-```sh
-nexus extract --transcript ~/.claude/projects/<project>/<session>.jsonl --session-id test
-tail -3 ~/.nexus/extract.log
-```
+Look for `Verifying against the API... accepted.` After a Claude session,
+check `nexus status` and `~/.nexus/extract.log` for extraction failures.
 
 ### Rotating or removing credentials
 
@@ -195,8 +207,8 @@ nexus auth login      # replaces the stored token
 nexus auth logout     # deletes ~/.nexus/auth.json
 ```
 
-`logout` only removes the stored token. If `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set
-in your environment, that credential still applies — `logout` says so when it detects one.
+`logout` removes the stored token. Environment credentials and a configured
+`apiKeyHelper` can still provide access. Check `nexus auth status` again.
 
 ### Resolution order
 
@@ -231,13 +243,12 @@ redirect billing away from a key you deliberately configured.
 
 ## Register the MCP server
 
+Configure a stdio MCP client with command `nexus` and argument `--mcp`.
+The [MCP reference](mcp-tools.md) lists the tools and supported fields.
+For Claude Code, register the server in the desired project and verify the connection.
+
 ```sh
 claude mcp add nexus -- nexus --mcp
-```
-
-Verify:
-
-```sh
 claude mcp list   # nexus should show ✔ Connected
 ```
 
@@ -258,6 +269,9 @@ The harness describes a file-based memory system at `.claude/projects/.../memory
 |---|---|
 | Save a memory | `mcp__nexus__save_memory` |
 | Update a memory | `mcp__nexus__update_memory` |
+| Move a memory between scopes | `mcp__nexus__move_memory` |
+| Replace a memory with a successor | `mcp__nexus__supersede_memory` |
+| Report helpful, wrong, or stale information | `mcp__nexus__feedback_memory` |
 | Search by keyword | `mcp__nexus__search_memories` |
 | Semantic search | `mcp__nexus__similar_memories` |
 | Get by ID | `mcp__nexus__get_memory` |

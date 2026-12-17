@@ -4,42 +4,20 @@
 
 ```mermaid
 flowchart LR
-    subgraph Claude Code
-        H1[UserPromptSubmit hook\ninjects top memories]
-        H2[Stop hook\nruns decay]
-        HS[SessionStart hook\ninjects recent episodes]
-    end
-
-    subgraph Nexus
-        CLI[CLI\nnexus add / search / context]
-        MCP[MCP Server\nmid-conversation tools]
-        VAULT[Vault\ntier resolution + aging]
-        EMB[Embeddings\nall-MiniLM-L6-v2]
-        AUDIT[Audit migration\nplan + review + rollback]
-    end
-
-    subgraph Storage
-        MD[Markdown files\n~/obsidian/nexus]
-        VEC[(LanceDB\nvector index)]
-    end
-
-    OBS[Obsidian\ngraph + editor]
-    NVIZ[nexus viz\nbrowser dashboard]
-
-    H1 -->|30s budget| CLI
-    H2 --> CLI
-    HS --> CLI
-    Claude -->|tool call| MCP
-    CLI --> VAULT
-    CLI --> AUDIT
-    AUDIT --> VAULT
-    MCP --> VAULT
-    VAULT --> MD
-    VAULT --> EMB
-    EMB --> VEC
-    MD --> OBS
-    VAULT --> NVIZ
-    VEC --> NVIZ
+    Hooks[Claude Code hooks] --> CLI[Nexus CLI]
+    Owner[Vault owner] --> CLI
+    Clients[MCP clients] --> MCP[Nexus MCP server]
+    CLI --> Vault[Memory operations]
+    MCP --> Vault
+    CLI --> Audit[Audit and background repair]
+    Audit --> Vault
+    Vault --> MD[Markdown memories and episodes]
+    Vault --> Embed[Local embeddings]
+    Embed --> Index[(LanceDB)]
+    CLI -->|Extract and reflect| Provider[Configured Claude endpoint]
+    Audit -->|Optional model review| Provider
+    MD --> Viz[Local dashboard]
+    Index --> Viz
 ```
 
 ## Tiers
@@ -49,7 +27,14 @@ flowchart LR
 | `global` | Applies everywhere | `~/obsidian/nexus/global/` |
 | `project` | Scoped to a repo | `~/obsidian/nexus/projects/{slug}/` |
 
-**Conflict rule:** project > global. The more specific tier always wins.
+Prompt injection selects global memories and those for the active project.
+Nexus derives the project from the repository name in the Git remote URL,
+preferring `origin`. Without a remote, it uses the first directory under
+`~/dev` or falls back to global scope outside that tree. The vault's
+`_config/project-aliases.json` can map old project names to current IDs.
+
+Matching project memories receive a [keyword ranking boost](memory-management.md#how-search-ranks-results).
+A global memory can still outrank a project match.
 
 ## Vault structure
 
@@ -70,9 +55,11 @@ flowchart LR
 │       └── decisions/
 ├── episodes/
 │   └── YYYY-MM/
+├── _cards/              # global and project directives
+├── _config/             # project aliases
 ├── _lancedb/            # LanceDB vector index (binary, rebuildable cache)
 ├── _provenance/         # append-only semantic event logs
-└── _migrations/         # P2 snapshots, journals, and apply reports
+└── _migrations/         # audit snapshots, journals, and apply reports
 ```
 
 Underscore-prefixed entries (`_lancedb/`, and any future internal store) are skipped by the vault scan: `walkMarkdownFiles` and `listMarkdownFiles` ignore names starting with `_`, so they are never parsed as memories.
@@ -110,15 +97,13 @@ Prefers concise responses with no trailing summaries.
 
 ## Hook wiring
 
-| Hook | Command | Purpose |
-|---|---|---|
-| `UserPromptSubmit` | `nexus context --hook --semantic` | Injects up to 8 relevant memories before each prompt (keyword + vector) |
-| `Stop` | `nexus-stop.sh` | Decay weights + extract memories from transcript (background) |
-| `SessionStart` | `nexus episode list -n 3 --verbose --hook` | Injects recent work episodes at session start |
-
-All hooks fail silently — a Nexus error never blocks Claude.
-
-The default UserPromptSubmit timeout is 30s with a 10,000 character output cap (per Claude Code hook documentation). Semantic search fits comfortably within this budget; p95 injection latency including vector search is tracked in `~/.nexus/metrics.jsonl`.
+Claude Code dispatches five commands on three events. Session start loads
+recent episodes, maintains session deduplication, and checks whether
+[background repair](dreaming.md) is due. Prompt submission selects
+[budgeted context](memory-management.md#context-injection). The Stop hook
+runs weight decay inline and starts transcript extraction in the background.
+The [installation guide](installation.md#initialize-the-vault) lists the
+commands and settings paths.
 
 ## Memory types
 
@@ -158,24 +143,20 @@ and normalizes a memory's chunk vectors so each memory remains one graph node.
 
 ## Portability and rebuild
 
-The vector store is a rebuildable cache, never a source of truth. Every vector
-is recomputed from the Markdown memory's structured identity plus deterministic
-body chunks. `rebuildIndex()` and `nexus index --force` drop the LanceDB table
-and rebuild every chunk vector from the Markdown files. The `_lancedb/`
-directory can be deleted and reconstructed at any time.
+For a full backup, copy the vault while writers are idle. Include memories,
+episodes, core cards, project aliases, provenance, and migration history.
+Nexus keeps machine settings and credentials separately under `~/.nexus/`.
+You can regenerate `_lancedb/` from Markdown with `nexus index --force`.
 
-The portable, durable layer is all plain text:
-
-| Layer | Format | Role |
-|---|---|---|
-| Memories | Markdown + YAML frontmatter | Source of truth (content and intrinsic provenance) |
-| LanceDB | Binary vector store | Rebuildable cache, safe to discard |
-
-To move or back up the system, copy the text and let `nexus index --force` regenerate the vectors on the far side. `nexus export` / `nexus import` wrap this. Nothing about a memory's meaning is ever trapped inside LanceDB.
+For a transfer of memories and episodes, `nexus export ./backup` writes
+those files and a manifest. On the destination, preview conflicts with
+`nexus import ./backup --dry-run`, run `nexus import ./backup` to copy
+the files, then rebuild the index. Existing files are skipped by default.
+Transfer cards, aliases, and history separately when you need them.
 
 ## Audit migration pipeline
 
-P2 uses four explicit phases: analyze, review, apply, and rollback. Analysis
+The [audit workflow](audit-and-repair.md) supports analysis, review, apply, and rollback. Analysis
 fingerprints canonical Markdown before and after scanning and refuses to emit a
 plan if anything changed. Plan and independently verified action hashes make
 review artifacts tamper-evident; body content is represented by a hash and
@@ -191,14 +172,13 @@ guard over both memory and provenance state. It also measures whether active,
 in-scope memories explicitly linked from recent historical episodes remain
 discoverable from those episodes' title and summary; misses are reported, not
 silently rewritten. Rollback verifies the report, guard, snapshot path, and
-every stored checksum before atomically restoring files. Any post-apply change
-causes rollback to fail closed.
+every stored checksum before atomically restoring files. A change to the guarded state after apply blocks rollback.
 
 ## Visualizer
 
 `nexus viz [--port 7842] [--threshold 0.72]` starts a local HTTP server (`src/viz/`) and opens a browser dashboard for exploring the vault. It reads the same Markdown and LanceDB data the rest of Nexus uses; it adds no new store. The server binds to `127.0.0.1`, enforces a `Host`-header check to block DNS-rebinding attacks, and serves no CORS headers — all access is same-origin by design.
 
-- **Network Graph:** D3 force-directed graph. Nodes colored by type, sized by degree centrality in the cosine-similarity graph; edges connect memories with similarity at or above the threshold.
+- **Network graph** uses type for color, and mean cosine similarity and access count for node size. The similarity threshold controls vector edges. Supersession edges come from the vault and stay visible independently.
 - **Semantic Map:** PCA scatter of the 384-dimensional embeddings, projected to 2D in-process (Gram-matrix power iteration, no added dependency).
 - **KPIs:** complete memory table (sortable, click-to-inspect); token-usage stats (total injections, avg tokens/turn, 14-day sparkline) from `~/.nexus/metrics.jsonl` via `readMetrics`/`summarize`; distribution histograms (weight, access count, created-over-time, type/tier); expandable health flags (stale, low-confidence < 0.5, orphaned, never-accessed). The stale flag mirrors `pruneMemories` exactly. The tab is read-only with respect to the vault; the existing mark-for-deletion button on each table row routes through the same deletion queue as the graph views.
 - **Episodes:** read-only reverse-chronological timeline of session episodes from `listEpisodes`. Episodes are grouped by month. Linked-memory chips (from `memory_ids` frontmatter) route to the memory's node in the graph. The delete endpoint is deliberately not exposed here; episode management stays in the CLI and MCP.

@@ -2,25 +2,28 @@
 
 ## Weight lifecycle
 
-Weight is a float between 0.0 and 1.0. It controls how strongly a memory surfaces in search results and whether it auto-injects into every session.
+Weight ranges from 0.0 to 1.0. It affects keyword ranking and eligibility
+for pruning. Use a [core card](#core-card) for standing instructions.
 
 ### 1. Initial weight
 
 Set at save time. Default is `0.5`.
 
 ```sh
-nexus add "Always use integration tests" --type pattern --weight 0.9   # nearly permanent
-nexus add "Considering switching to Bun" --type context --weight 0.3   # tentative, prune-eligible
+nexus add "Always use integration tests" --type pattern --weight 0.9   # stronger keyword ranking
+nexus add "Considering switching to Bun" --type context --weight 0.3   # lower starting weight
 ```
 
 ### 2. Decay (automatic, passive)
 
-The Stop hook runs `nexus decay` after every Claude turn. Rate: **0.995 per day** compounded. Skips memories touched within the past 20 hours, so most turns are no-ops — only idle periods produce real decay.
+The Stop hook runs `nexus decay` after each Claude turn. For each eligible
+memory, it multiplies the weight by `0.995 ^ elapsed_days`, with a floor of
+0.1. It skips a memory for 20 hours after the last decay or creation.
 
-| Starting weight | Days to fall below 0.5 (no access) |
+| Starting weight | Approximate days to reach 0.5 without reinforcement |
 |---|---|
-| 0.9 | ~80 days |
-| 0.7 | ~40 days |
+| 0.9 | 117 days |
+| 0.7 | 67 days |
 | 0.5 | Already there |
 
 `decision` memories are exempt from decay and never age out.
@@ -77,8 +80,7 @@ Injections recorded before this change carry no session ID and are never judged.
 
 ### 5. Retroactive audit and migration
 
-P2 adds a proposal-first workflow for cleaning memories already in the vault.
-Analysis is read-only: it creates a JSON plan but cannot change a memory.
+Audit analysis creates a JSON plan for reviewing changes before applying them to the vault.
 
 [Audit and Repair](audit-and-repair.md) covers what each detector looks for,
 why a finding fired, and how to carry out the repairs the engine refuses to
@@ -141,8 +143,7 @@ its lifecycle-adjusted age horizon has passed and it is not protected:
 | `contested` | Protected from pruning |
 | `decision` type | Protected from pruning |
 
-The base horizon is 90 days multiplied by confidence. Evidence extends it by
-50%. Age is measured from `last_validated`, the last confirmed use (helpful
+The base horizon is 90 days multiplied by confidence (minimum 0.1). Evidence references extend it by 50%. Nexus rounds down after applying all multipliers. Age is measured from `last_validated`, the last confirmed use (helpful
 feedback or a fully validated citation check), so a memory that keeps being
 injected without ever being confirmed still ages out. Legacy memories without
 `last_validated` keep aging from `last_accessed`, falling back to `created`;
@@ -159,7 +160,10 @@ expose the same read-only explanation alongside lifecycle and provenance data.
 
 ## How search ranks results
 
-Keyword search builds a `termScore` from additive boosts across fields, then multiplies by three factors:
+Keyword search removes common stop words and excludes memories below
+0.5 confidence. It adds field scores for each remaining term. A match needs
+a structured field hit or enough body matches to score at least two points
+(one point for a single-term query). Three multipliers then determine rank.
 
 **Additive field boosts (per matching search term)**
 
@@ -168,7 +172,7 @@ Keyword search builds a `termScore` from additive boosts across fields, then mul
 | Tag (exact match) | +12 | Highest signal — intent is explicit |
 | Tag (substring match) | +4 | |
 | ID or title | +4 | |
-| Type (`type:decision` etc.) | +2 | Only when term matches the type name exactly |
+| Type (for example `decision`) | +2 | Only when term matches the type name exactly |
 | Body content | +1 per occurrence, cap 3 | Prevents body-stuffing |
 
 **Score multipliers applied to `termScore`**
@@ -176,7 +180,7 @@ Keyword search builds a `termScore` from additive boosts across fields, then mul
 | Multiplier | Formula | Effect |
 |---|---|---|
 | Weight | `0.5 + weight` | Range 0.5–1.5× |
-| Tier | 1.5× for `project`-tier memories, 1.0× for `global` | Always applied — not conditional on filters |
+| Tier | 1.5× for project memories matching the active scope, otherwise 1.0× | Applied during scoped retrieval. A standalone `--project` filter alone does not add the boost. |
 | Recency | `1 + 1/(days_since_access + 1)` | ~2.0× just accessed, ~1.0× after a year |
 
 **Relevance floor**
@@ -187,34 +191,42 @@ After ranking, any result whose `termScore` is below 25% of the top result's `te
 
 ## Context injection
 
-The `UserPromptSubmit` hook runs `nexus context --hook` on every prompt. Injection logic:
+The `UserPromptSubmit` hook runs `nexus context --hook --semantic`.
+It selects eligible memories in global and active project scope using the
+first 400 characters of the prompt. Prompts under three characters skip
+both searches. Core cards can still appear.
 
-1. **Keyword search** — up to 5 results matching the prompt text
-2. **Always-on pool** — top 3 memories by weight (≥ 0.7), not already in keyword results
-3. **Deduplication** — same memory never appears twice
-4. **Total** — typically 6–8 items
+1. **Keyword search** retrieves up to five matches by default. Nexus applies
+   the [prompt relevance floor](#relevance-floor) after keyword ranking.
+2. **Semantic search** adds distinct matches in similarity order after
+   keyword matches. It requests up to `max(10 × limit, 50)` candidates
+   and requires similarity and confidence of at least 0.5. Multiple chunks
+   of a memory collapse to one result. The keyword limit does not cap
+   the final number of semantic matches.
+3. **Citation and session checks** withhold records whose resolvable
+   citations all fail, annotate partial drift, and skip IDs already sent
+   to this session.
+4. **Rendering** gives active core cards first priority, then processes
+   eligible memories in order. The default budget is **1,500 estimated
+   tokens** at roughly four characters per token. Override it with
+   `--budget <tokens>` or `NEXUS_CONTEXT_BUDGET`. Core cards share up to
+   40% of the budget. A full memory can use up to 40% if space permits.
+   Otherwise Nexus uses its summary if it fits, then skips the record if needed.
 
-`--semantic` adds vector similarity search (enabled by default in the UserPromptSubmit hook). The embed model cold-loads in ~1s on first use and is cached for the process lifetime. The UserPromptSubmit hook has a 30s default timeout with a 10,000 character output cap — semantic injection fits within both limits. Long memories are represented by deterministic overlapping chunks, each carrying the same summary and scope identity; the best matching chunk retrieves the canonical memory only once.
-
-Injection flow:
-1. **Core cards** — standing directives (up to 40% of budget), injected first
-2. **Keyword pool** — up to 5 memories matching the prompt text, scored by term frequency × weight × tier × recency; filtered to `confidence >= 0.5`, then to a relevance floor (see below)
-3. **Semantic pool** — up to 5 canonical vector-similarity hits, deduplicated against keyword results and across chunks, filtered before ranking to the active lifecycle/time window and active project plus global scope, then filtered to `confidence >= 0.5` and ordered by similarity score
-4. **Deduplication** — same memory never appears twice
-5. **Citation check** — memories with `citations` are checked against the working tree (see below)
-6. **Token budget** — the ranked list is rendered within a budget (default **1,500 tokens**,
-   about 6,000 characters; `--budget <tokens>` or `NEXUS_CONTEXT_BUDGET`). In rank order, each
-   memory goes in as its full body when it fits and uses at most 40% of the budget, otherwise as
-   its `summary`, otherwise it is omitted. Nothing is cut mid-sentence. Only memories that make it
-   into the block count as accessed. Metrics record the budget, tokens spent per source
-   (`card`, `keyword`, `semantic`), and which memories were summarized or omitted.
+Only memories rendered into the context block count as accesses in this
+flow. Metrics in `~/.nexus/metrics.jsonl` record estimated tokens by source,
+summarized and omitted IDs, and skipped repeats. For a read-only preview,
+run `nexus inspect-injection "orchard" --semantic`. The preview does not
+apply existing session history or add partial citation warnings, so a live
+hook can return a different selection.
 
 ### Once per session
 
-Everything a hook injects stays in the conversation, so resending the same memory or core card on
-every turn only grows the context. Nexus remembers what each session has already received, in
-`~/.nexus/sessions/<session id>.json`, and sends only what is new. The core card is sent once and
-again only if it changes. A vague prompt such as "yes" that finds nothing new injects nothing.
+Nexus stores the IDs sent to each session in `~/.nexus/sessions/<session id>.json`.
+An in-place edit keeps its ID and can stay suppressed until the session resets.
+Nexus resends a fully delivered core card when its content changes and retries
+a partial card on the next prompt. A prompt with no new matches or directives
+adds nothing.
 
 - A session's record is cleared when its context is dropped. The SessionStart hook
   `nexus session-start` clears it on `clear`, `compact`, or any source it does not recognise. It keeps
@@ -222,7 +234,7 @@ again only if it changes. A vague prompt such as "yes" that finds nothing new in
 - Memories a session holds but did not receive again are recorded in the injection metrics as
   `carriedIds`, so extraction still judges them on later turns.
 - A memory counts as accessed once per session, when it is actually sent.
-- `nexus context --no-dedupe` or `NEXUS_INJECT_DEDUPE=off` sends every memory each turn. Manual
+- `nexus context --no-dedupe` or `NEXUS_INJECT_DEDUPE=off` disables repeat suppression. Manual
   `nexus context "query"` calls have no session and are never deduplicated.
 - Records of sessions untouched for 14 days are deleted.
 
@@ -303,7 +315,7 @@ output, dependencies, logs, archives, and `.env` files are never cited automatic
 |---|---|---|
 | `nexus decay` | Reduces weight by 0.995^days for idle memories | Automatic via Stop hook |
 | `nexus extract` | Extracts new memories and episodes from session transcript | Automatic via Stop hook (background) |
-| `nexus prune` | Deletes memories below all three thresholds | Manually, every few months |
+| `nexus prune` | Permanently deletes eligible memories | After checking [retention decisions](#6-prune-floor) |
 | `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite stale | Manually, when vault feels noisy |
 
 ### Reflect batching
@@ -314,7 +326,7 @@ One Claude call runs per batch. The resulting plans are concatenated into a sing
 
 **Truncation handling:** if a batch response ends with `stop_reason: max_tokens`, that batch's plan is discarded and a warning is printed. Other batches still apply. Use `nexus reflect --type <type>` to narrow scope and avoid oversized batches.
 
-**Model:** `nexus reflect` uses `claude-sonnet-4-6` by default. Override with `NEXUS_REFLECT_MODEL=<model>` or `reflectModel` in `~/.nexus/config.json`.
+Reflection uses `NEXUS_REFLECT_MODEL`, then the configured `ANTHROPIC_DEFAULT_SONNET_MODEL`, then `claude-sonnet-4-6`.
 
 ---
 
@@ -403,7 +415,7 @@ nexus add "Considering switching to Bun" --type context --weight 0.3 --confidenc
 
 Use low confidence for tentative beliefs. Manual feedback (`helpful`, `wrong`, `stale`) adjusts confidence over time.
 
-Confidence also controls the prune horizon: `horizon = floor(90 * confidence)`. A memory saved with confidence 0.6 ages out in 54 days instead of 90. `decision` memories are exempt.
+Confidence affects [prune eligibility](#6-prune-floor). An active memory with confidence 0.6 and no evidence references has a default horizon of 54 days. Its weight must also be below 0.4 to qualify.
 
 Auto-extracted memories (`source: extract`) receive confidence scores based on signal strength:
 

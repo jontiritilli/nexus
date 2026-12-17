@@ -144,7 +144,7 @@ There is no `nexus config set`. Edit `~/.nexus/config.json` in an editor, then r
 ### Cautions
 
 - **`nexus init --vault <path>` keeps your `dream` block.** It changes only `vaultPath`. Earlier versions replaced the whole file, so a config edited before this fix may need the block re-added.
-- **A bad JSON file falls back to defaults.** If `config.json` fails to parse, Nexus uses the default vault path and default dream settings without an error. Run `nexus config` after editing to check it parses.
+- **Check the configuration after editing.** Background reads fall back to the default vault path and dream settings when `config.json` fails to parse. Run `nexus config` to check the effective values. `nexus init` reports invalid JSON and asks you to repair the file before retrying.
 - **The environment variable only turns dreaming off.** Any other value of `NEXUS_DREAM` is ignored. You cannot turn it on with the variable.
 
 ### The hook
