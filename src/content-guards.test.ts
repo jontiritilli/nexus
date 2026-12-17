@@ -58,7 +58,10 @@ describe('assertStorableContent', () => {
 });
 
 describe('findNearDuplicates', () => {
-  const memory = { id: 'existing', type: 'preference', summary: 'Use pnpm.', status: 'active' } as Memory;
+  const memory = {
+    id: 'existing', type: 'preference', summary: 'Use pnpm.', status: 'active',
+    tier: 'project', project: 'nexus', injection_policy: 'on_request',
+  } as Memory;
 
   it('returns same-scope matches at or above the threshold', async () => {
     const searchSimilar = vi.fn(async () => [{ id: 'existing', score: 0.95 }, { id: 'weak', score: 0.7 }]);
@@ -69,7 +72,7 @@ describe('findNearDuplicates', () => {
       getVaultPath: vi.fn(async () => '/vault'),
     });
     expect(matches).toEqual([{ memory, score: 0.95 }]);
-    expect(searchSimilar).toHaveBeenCalledWith('/vault', [1, 0], { limit: 3, scopeProject: 'nexus', visibility: 'request' });
+    expect(searchSimilar).toHaveBeenCalledWith('/vault', [1, 0], { limit: 6, scopeProject: 'nexus', visibility: 'request' });
   });
 
   it('reports none when the index is unavailable', async () => {

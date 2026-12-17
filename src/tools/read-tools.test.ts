@@ -317,6 +317,22 @@ describe.sequential('MCP read tools', () => {
       expect(ids(responseText(await listTool.handler({ project: 'nexus' })))).toEqual(scoped);
     });
 
+    it('rechecks duplicate suggestions after Markdown edits leave the index stale', async () => {
+      await setupVault();
+      for (const id of ['archived', 'expired', 'moved', 'valid']) {
+        await writeMemory(id, NOW, {}, 'shared probe');
+      }
+      await indexAll();
+      await writeMemory('archived', NOW, { status: 'archived' }, 'shared probe');
+      await writeMemory('expired', NOW, { expires_at: NOW }, 'shared probe');
+      await writeMemory('moved', NOW, {
+        tier: 'project', project: 'other', canonical_project_id: 'other',
+      }, 'shared probe');
+
+      const matches = await findNearDuplicates({ content: 'shared probe' }, 'nexus');
+      expect(matches.map(({ memory }) => memory.id)).toEqual(['valid']);
+    });
+
     it('keeps memory bodies out of logs and error paths', async () => {
       await seedPersonalVault();
       await indexAll();
