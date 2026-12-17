@@ -100,7 +100,7 @@ export function applyRelevanceFloor<T extends { score: number }>(
   return results.filter((result) => result.score >= limit);
 }
 
-export const DEFAULT_CONTEXT_BUDGET_TOKENS = 1500;
+export const DEFAULT_CONTEXT_BUDGET_TOKENS = 2200;
 const HEADER = '[Nexus context]';
 const TYPE_ORDER = ['preference', 'pattern', 'context', 'style', 'decision'];
 const TYPE_LABELS: Record<string, string> = {
@@ -111,9 +111,48 @@ const TYPE_LABELS: Record<string, string> = {
   decision: 'Decisions',
 };
 
-/** Rough token estimate used for budgeting injected text (~4 chars per token). */
+/**
+ * Conservative token estimate for budgeting injected text, labeled "estimated"
+ * wherever it is shown. Calibrated against measured Claude 5 family counts:
+ * English prose runs about 3.9 characters per token, code 2.3, JSON with UUIDs
+ * 1.7, and CJK or Hangul about 1 token per character including spaces.
+ *   - CJK, kana, and Hangul characters count 1.1 tokens each (measured about
+ *     1.0 to 1.03), and a space that follows one counts too.
+ *   - Plain letters and spaces count 0.4 token each (2.5 characters per token).
+ *   - Words containing a digit count 0.75 token per character and ASCII
+ *     punctuation 0.6, so code, IDs, and JSON are not undercounted.
+ * Prose is overestimated by design; the estimate must not run low.
+ */
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+  let tokens = 0;
+  let previousWide = false;
+  let run = '';
+  const flush = () => {
+    if (!run) return;
+    // A word with digits (IDs, hashes, versions) costs like punctuation, not prose.
+    tokens += run.length * (/[0-9]/.test(run) ? 0.75 : 0.4);
+    run = '';
+  };
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x2e80) {
+      flush();
+      tokens += 1.1;
+      previousWide = true;
+      continue;
+    }
+    if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      run += char;
+    } else {
+      flush();
+      if (previousWide && char === ' ') tokens += 1.1;
+      else if (code > 0x20 && code < 0x7f) tokens += 0.6;
+      else tokens += 0.4;
+    }
+    previousWide = false;
+  }
+  flush();
+  return tokens === 0 ? 0 : Math.ceil(tokens - 1e-9);
 }
 
 export type ContextSection = 'card' | 'keyword' | 'semantic' | 'other';

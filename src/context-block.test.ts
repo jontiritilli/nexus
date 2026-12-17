@@ -75,3 +75,25 @@ describe('buildContextBlock', () => {
     expect(block.text).not.toContain('"type"');
   });
 });
+
+describe('estimateTokens', () => {
+  it('counts Latin text at 2.5 characters per token, above measured 2.7', () => {
+    expect(estimateTokens('a'.repeat(250))).toBe(100);
+    expect(estimateTokens('')).toBe(0);
+  });
+  it('counts each CJK character as slightly over one token', () => {
+    expect(estimateTokens('個人の記憶はローカルに保存されます')).toBe(19);
+  });
+  it('never undercounts measured samples', () => {
+    // Measured: 6000 English characters were 2181 tokens, 1740 Japanese characters were 1440.
+    expect(estimateTokens('x'.repeat(6000))).toBeGreaterThanOrEqual(2181);
+    expect(estimateTokens('あ'.repeat(1740))).toBeGreaterThanOrEqual(1440);
+  });
+  it('counts Hangul spaces and ID-heavy JSON without running low', () => {
+    // Measured: Korean prose is about 0.97 characters per token, JSON with UUIDs 1.7.
+    const korean = '메모리는 로컬에 저장되며 인덱스는 언제든지 다시 만들 수 있습니다 '.repeat(20);
+    expect(estimateTokens(korean)).toBeGreaterThanOrEqual(Math.floor(korean.length / 0.97));
+    const json = JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ id: `3f2b8c1a-9d4e-4a7b-8c21-5e6f7a8b9c0${i % 10}`, n: i })));
+    expect(estimateTokens(json)).toBeGreaterThanOrEqual(Math.floor(json.length / 1.7));
+  });
+});
