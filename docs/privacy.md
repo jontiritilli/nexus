@@ -33,6 +33,7 @@ vault, including inactive records and every injection policy.
 | Path | Data flow |
 |---|---|
 | Prompt hook | Nexus ranks locally and sends active card lines, selected bodies or summaries, and any citation warnings to the client. |
+| Prompt hook with `NEXUS_CONTEXT_SELECTOR=llm` | Opt-in. The configured provider also receives the query and each candidate's ID, type, summary, match signals, and token costs, never bodies. The call times out after 3 seconds and falls back to local ranking, recording the reason. |
 | Session start | The episode hook sends titles, dates, projects, tags, and complete summaries for recent unscoped and matching project episodes. |
 | Stop hook or `nexus extract` | The configured Claude endpoint receives new conversation turns, selected automatic memory excerpts with metadata, and feedback targets from the session. The feedback lookup reads previously injected IDs directly, so later policy changes may still leave their text in a feedback request. |
 | `nexus reflect` | Claude receives batches of automatic memories grouped by type and scope. `--dry-run` still calls the model. `--verbose` prints the model's replies. |
@@ -50,7 +51,7 @@ can also reach extraction as conversation text.
 - **Authentication.** Nexus can execute Claude Code's configured `apiKeyHelper` during credential lookup. Check the source and gateway with `nexus auth status`. [Credential resolution](installation.md#resolution-order)
 - **Dashboard.** `nexus viz` serves vault data on loopback and loads the D3 JavaScript library from jsDelivr. The local dashboard supports edits and deletions.
 - **Exports and history.** `nexus export` copies memory and episode Markdown, including inactive and restricted records. Snapshots, existing exports, transcripts, and Git history can retain earlier values after a live record changes.
-- **Operations.** The vault's `_migrations/` and `_provenance/` directories contain plans, snapshots, journals, reports, or change history. Injection metrics under `~/.nexus/` can include session and memory IDs. Review these artifacts before sharing diagnostics.
+- **Operations.** The vault's `_migrations/` and `_provenance/` directories contain plans, snapshots, journals, reports, or change history. Injection metrics under `~/.nexus/` can include session and memory IDs. `~/.nexus/selections.jsonl` (mode 600) keeps the newest 200 delivery records with the prompt query, memory IDs, revisions, and token counts, but no memory bodies. Review these artifacts before sharing diagnostics.
 
 See [MCP tools](mcp-tools.md) for exact inputs and
 [context injection](memory-management.md#context-injection) for ranking and session behavior.

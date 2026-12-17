@@ -207,11 +207,32 @@ both searches. Core cards can still appear.
    citations all fail, annotate partial drift, and skip IDs already sent
    to this session.
 4. **Rendering** gives active core cards first priority, then processes
-   eligible memories in order. The default budget is **1,500 estimated
-   tokens** at roughly four characters per token. Override it with
+   eligible memories in order. The default budget is **2,200 estimated
+   tokens**. Nexus estimates conservatively: plain Latin text at 2.5
+   characters per token, words with digits (IDs, hashes, versions) at
+   about 1.3 and punctuation at about 1.7, and CJK or Hangul at slightly over one token per
+   character. Measured against Claude 5 counts, the estimate runs 14 to 19%
+   high on English prose and code and never low on the samples tested. Counts
+   are labeled as estimates, not model-reported usage. Override it with
    `--budget <tokens>` or `NEXUS_CONTEXT_BUDGET`. Core cards share up to
    40% of the budget. A full memory can use up to 40% if space permits.
    Otherwise Nexus uses its summary if it fits, then skips the record if needed.
+
+### Optional model selection
+
+By default Nexus ranks locally. Set `NEXUS_CONTEXT_SELECTOR=llm` to let the
+configured provider choose which eligible memories to include and whether each
+appears in full or as its summary, within the same budget. This is opt-in.
+
+The provider receives the query and, for each candidate, the ID, type,
+summary, keyword and semantic signals, and the estimated token cost of the
+full and summary forms. It never receives memory bodies. The call has a 3
+second timeout. On timeout, provider failure, or unusable output, Nexus falls
+back to local ranking and records the reason. Every delivery writes a record
+to `~/.nexus/selections.jsonl` (newest 200 kept, mode 600) with the query,
+offered IDs and revisions, delivered forms, and token counts. Metrics carry
+the selection ID, mode, fallback reason, selector latency and tokens, and
+unused budget.
 
 Only memories rendered into the context block count as accesses in this
 flow. Metrics in `~/.nexus/metrics.jsonl` record estimated tokens by source,

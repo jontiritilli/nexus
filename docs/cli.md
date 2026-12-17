@@ -113,7 +113,7 @@ nexus session-start                  # SessionStart event on stdin
 ```
 
 Both query commands accept `--project`, `--semantic`, `-n, --limit` (default 5),
-and `--budget` (default 1,500 estimated tokens, configurable via
+and `--budget` (default 2,200 estimated tokens, configurable via
 `NEXUS_CONTEXT_BUDGET`). The limit bounds keyword candidates and influences
 how many vector candidates Nexus retrieves. The final number of semantic
 matches can exceed that limit.
