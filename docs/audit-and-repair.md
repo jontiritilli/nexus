@@ -44,7 +44,8 @@ whether it is `manual` — a proposal for a human, which apply will never execut
 | `tag-normalization` | tags need dedupe, case/spacing normalization, or sorting | `update` | low⁴ | only if dropping tags |
 | `missing-summary` | `summary` frontmatter is absent or blank | `update` | low | no |
 | `stale-memory` | past its lifecycle-adjusted horizon despite historical accesses | `update` | medium | always |
-| `sensitive-content` | credential-like content detected locally | `update` | high | always |
+| `sensitive-content` | credential-like content detected locally. Sets `restricted` and `on_request`, and says the body is agent-retrievable | `update` | high | always |
+| `policy-migration` | a record holds the retired `never` policy (see [below](#migrating-legacy-never-policies)) | `update` | medium | always |
 | `prose-supersession` | prose describes a change over time **and** names a plausible predecessor | `manual` | high | always |
 | `compound-memory` | ≥ 5500 characters **and** (≥ 2 section markers or ≥ 4 substantial paragraphs) | `manual` | high | always |
 | `citation-backfill` | an active, uncited memory names stable code paths (`path`, `path:line`) that exist today | `update` | low | no |
@@ -234,6 +235,39 @@ deliberate:
 
 Do not add a blanket "skip inactive" filter; it would break the empty-memory
 escalation path and blind the integrity checks.
+
+## Migrating legacy `never` policies
+
+The `never` injection policy is retired. Records that still hold it read as
+`on_request` without any change on disk. The `policy-migration` action makes
+that permanent. It follows the normal analyze, review, apply, and rollback flow.
+
+- One action per `never` record. The patch is `injection_policy: on_request`.
+  Before and after state are recorded.
+- Every `never` record maps to `on_request`, `restricted` included. This widens
+  what an agent can read. No extra confirmation gate exists beyond review.
+- The preview prints counts by sensitivity and lists `restricted` records
+  separately. It shows no bodies.
+- Review is always required. Neither `audit run`, `audit review --approve-safe`, nor `dream` auto-approves it.
+- A repeat run finds nothing to do. An interrupted apply resumes from its journal.
+- Apply records provenance with source `backfill:N4`.
+- Rollback restores the snapshot bytes, so `never` comes back exactly as stored.
+  No write path accepts `never`.
+- A missing policy means a legacy record, not an invalid one.
+- Apply rebuilds the affected index rows.
+
+```sh
+nexus audit policy-migration -o ./policy-migration.json   # preview, writes only the plan
+nexus audit policy-migration --rehearse                   # full cycle on a temporary copy of the vault
+nexus audit review ./policy-migration.json --approve-type policy-migration
+nexus audit apply ./policy-migration.json --dry-run
+nexus audit apply ./policy-migration.json
+nexus audit rollback <apply-report-path>
+```
+
+Rehearse on a copy of the vault first with `--rehearse` (add `--keep-rehearsal`
+to keep the copy for inspection). A full `audit analyze` also emits these
+actions. Records are never hard deleted.
 
 ## Applying
 

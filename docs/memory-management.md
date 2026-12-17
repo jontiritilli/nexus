@@ -123,10 +123,15 @@ Apply safety is deliberately strict:
 - reapplying a completed plan is a no-op;
 - rollback refuses to overwrite any memory or provenance changes made after apply.
 
+Records that still hold the retired `never` policy are handled by the
+`policy-migration` action. See
+[migrating legacy `never` policies](audit-and-repair.md#migrating-legacy-never-policies).
+Neither `audit run` nor `dream` applies it.
+
 Semantic analysis runs locally with the Nexus embedding model. `--no-semantic`
 produces a faster deterministic-only plan. `--llm` additionally sends bounded
 memory content to the configured Claude model; a local privacy preflight first
-excludes non-automatic/non-normal memories and detected credential-like
+excludes non-automatic or non-normal memories and detected credential-like
 content. Model suggestions are always manual and review-only.
 
 ### 6. Prune floor
@@ -159,6 +164,9 @@ expose the same read-only explanation alongside lifecycle and provenance data.
 ---
 
 ## How search ranks results
+
+Ranking decides order. MCP search tools then return compact hits by default.
+See [compact-first search](mcp-tools.md#compact-first-search).
 
 Keyword search removes common stop words and excludes memories below
 0.5 confidence. It adds field scores for each remaining term. A match needs
@@ -372,7 +380,9 @@ A rejected save writes nothing and returns `Memory content rejected: contains â€
 value instead of including it ("the PAT is in the keychain item X"); markers can be named without
 their delimiters. Extraction skips a rejected memory and continues; import reports it as an error
 and copies the rest. The audit's `sensitive-content` detector uses the same patterns to find
-anything stored before the guards existed.
+anything stored before the guards existed. It marks a hit `restricted` with
+`on_request`, so the body stays agent-retrievable until you remove the credential.
+See [privacy](privacy.md#legacy-never-and-fail-closed-behavior).
 
 ### Near-duplicate check on `save_memory`
 

@@ -9,8 +9,13 @@ access. A client that receives text can include it in its own model requests.
 | `injection_policy` | Default for `sensitivity` | Automatic prompt context | MCP search, list, or get | Local CLI owner reads |
 |---|---|---|---|---|
 | `automatic` | `normal` | Eligible | Eligible | Eligible |
-| `on_request` | `personal` | Excluded | Eligible | Eligible |
-| `never` | `confidential`, `restricted` | Excluded | Excluded | Eligible |
+| `on_request` | `personal`, `confidential`, `restricted` | Excluded | Eligible | Eligible |
+
+There are two policies. The old `never` policy is retired. An agent can
+deliberately retrieve any active record without asking the user first. Only
+`automatic` records enter prompts on their own. Sensitivity is a label.
+It does not hide a record from an agent. Choose `automatic` or `on_request`
+by whether a fact should appear without being asked for.
 
 A caller can supply a policy explicitly. That value takes precedence over
 the sensitivity default. Changing `sensitivity` on an existing record can
@@ -21,12 +26,36 @@ Automatic injection, MCP reads, and ordinary CLI searches require active
 records within their validity window. The hook uses global records and the
 current project. An unfiltered MCP search can span projects. A call from the
 agent itself counts as a request, so an `on_request` memory can appear without
-a separate user prompt. Keyword and semantic MCP searches return full bodies.
-List results include summaries, tags, and evidence references.
+a separate user prompt, and Nexus does not ask for confirmation. Keyword and
+semantic MCP searches return compact hits by default: ID, title, summary,
+metadata, and match signals. Pass `include_content: true` or call `get_memory`
+to read a body. List results include summaries, tags, and evidence references.
 
 Use `nexus list --all` for an inventory including inactive records. Use
 `nexus get <id>` for the original body. The visualizer reads the entire
 vault, including inactive records and every injection policy.
+
+### Legacy `never` and fail-closed behavior
+
+- A record that still holds `never` reads as `on_request`. Nexus does not
+  rewrite the file on read. [Migrate](audit-and-repair.md#migrating-legacy-never-policies)
+  to make the change permanent.
+- An unreadable or unknown policy value also reads as `on_request`. It never
+  enters automatic prompts. Before this change a malformed policy hid a
+  record from agents. Now an agent can read it.
+- An unknown `sensitivity` still resolves to `restricted`.
+- Writes that pass `never` are rejected. The error names `on_request`.
+- Extraction and dream cannot move a record from `on_request` to `automatic`.
+  Only an explicit update or a reviewed audit action can.
+
+The migration maps every `never` record to `on_request`, `restricted` records
+included. This widens what an agent can read. The preview lists `restricted`
+records separately so you can review them before applying.
+
+The credential audit (`sensitive-content`) sets `restricted` and `on_request`.
+It stays review-required. Its text states that the body is agent-retrievable,
+because a flagged record is no longer hidden from agents. Removing or redacting
+the credential is the fix, not the policy.
 
 ## What reaches a model?
 

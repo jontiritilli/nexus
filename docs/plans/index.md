@@ -6,6 +6,7 @@ Plans retain the assumptions and evidence from the time they were written.
 ## Active work
 
 - [Local-first enhancements](local-first-enhancements.md#delivery-order) tracks setup safety, documentation, retrieval, memory maintenance, and client integrations.
+- [N4 work plan](n4-work-plan.md) holds the settled decisions and work packages for personal recall and injection policies.
 - [Tooling and graph enhancements](tooling-and-graph-enhancements.md) records the approved order for domain tags, tool-triggered recall, and procedure extraction. Revisit the order after the retrieval changes.
 
 ## Deferred decisions and measurements

@@ -54,7 +54,7 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 | N1 | Protect existing setup | None | Small | Landed |
 | N2 | Correct the documentation and navigation | None | Small | Landed |
 | N3 | Select and inspect context under one budget | None | Large | Landed (recall follow-up open) |
-| N4 | Focus personal recall on relevant facts | N3 | Medium | Proposed |
+| N4 | Focus personal recall on relevant facts | N3 | Medium | In review |
 | N5 | Resend corrected facts once | N3 | Small | Proposed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
 | N7 | Autonomous memory lifecycle | N4, N5 | Large | Direction agreed |
@@ -111,13 +111,15 @@ First correct the existing pages in place. Keep published paths working while na
 
 ## N4. Focus personal recall on relevant facts
 
-**Agreed.** Agents may store and retrieve personal information as needed for the task without asking for permission each time. Keep two policies for active memories. An agent can deliberately retrieve either one. Only `automatic` records qualify for prompt injection. Use `on_request` for deliberate retrieval only. Retire `never`. Apply the autonomous removal rules in N7.
+Status: implemented, in review. The [work plan](n4-work-plan.md) holds the settled decisions and work packages. The [decision record](../decisions/n4-injection-policies.md) gives the rationale.
 
-**Proposed migration.** Preview affected records and map legacy `never` values to `on_request`. This expands deliberate agent access while keeping those records out of automatic prompts. Preserve IDs and sensitivity labels. Update default policies, schema, index filters, clients, and reference docs together. Test old vaults, imports, repeat migration, and index rebuilds against both retrieval paths.
+**Agreed.** Agents store and retrieve personal information as needed for the task. There is no confirmation step. Two policies remain: `automatic` and `on_request`. An agent can deliberately retrieve either one. Only `automatic` records qualify for prompt injection. `never` is retired. Apply the autonomous removal rules in N7.
 
-**Proposed behavior.** Keep automatic prompt injection separate from deliberate agent searches. Treat an agent lookup as a request for purposes of `on_request`. Let keyword and semantic searches return compact matches first. The agent can fetch relevant bodies immediately without interrupting the user. Apply scope and lifecycle checks consistently across discovery, exact reads, and duplicate suggestions. Keep diagnostic logs free of personal content.
+**Migration.** Map every legacy `never` record to `on_request`, `restricted` included. The preview lists `restricted` records separately and shows no bodies. A legacy or unreadable policy reads as `on_request` without a rewrite. Migration is an audit action with snapshot and rollback, and neither `audit run` nor `dream` applies it. Preserve IDs and sensitivity labels. Defaults for `confidential` and `restricted` become `on_request`. Test old vaults, repeat migration, rollback, and index rebuilds against both retrieval paths.
 
-**Acceptance.** Save and recall a personal fact through MCP without a confirmation step. A title lookup should answer from the role record without loading unrelated healthcare or compensation bodies. A benefits comparison should let the agent retrieve the relevant personal details directly. Compare response size and recall against baseline.
+**Behavior.** Automatic prompt injection stays separate from deliberate agent searches. `search_memories` and `similar_memories` return compact hits by default, and `include_content` restores bodies. The agent fetches the bodies it needs with `get_memory`. Apply scope and lifecycle checks the same way across search, similar, list, get, and near-duplicate suggestions. Keep diagnostic logs free of personal content.
+
+**Acceptance.** Save and recall a personal fact through MCP without a confirmation step. A title lookup answers from the role record without loading unrelated healthcare or compensation bodies. A benefits comparison lets the agent retrieve the relevant personal details directly. Compare response size and recall against baseline.
 
 ## N5. Detect edits within a session
 

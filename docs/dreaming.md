@@ -176,6 +176,6 @@ To remove the hook, delete that entry from `~/.claude/settings.json`. Running `n
 - Idle time is the newest timestamp in the injection metrics (`readMetrics`), not an OS-level idle signal.
 - Run directory: `_migrations/runs/<run id>`, where the run ID is `dream-<start time>`. Snapshots, journals, and reports use the same layout as `nexus audit apply`.
 - The run applies whatever the audit runner approves as safe. `dream.ts` does not check the risk level itself. An action marked low risk with no review required would be applied.
-- A reviewed action type never runs here. `project-id-migration`, `scope-normalization`, `citation-invalid`, and the duplicate and stale detectors all require review.
+- A reviewed action type never runs here. `project-id-migration`, `policy-migration`, `scope-normalization`, `citation-invalid`, and the duplicate and stale detectors all require review.
 - Hook registration: `src/setup.ts` adds the SessionStart command. The setup routine backs up the settings file before changing it.
 - Tests: `src/dream.test.ts` covers the gates, the lock, and a real run against a temporary vault.

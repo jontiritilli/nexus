@@ -44,7 +44,7 @@ nexus add "Auth rewrite is driven by compliance req" --type context \
 | `--tier`, `--project` | Default `global`. For `project` tier supply the project name. |
 | `--title`, `--summary`, `--tags` | Display title, short retrieval summary, and comma-separated tags |
 | `--weight`, `--confidence` | Numbers from 0 to 1. Defaults are 0.5 and 1. Invalid values fail before writing. |
-| `--sensitivity`, `--injection-policy` | [Classification and visibility defaults](privacy.md#who-can-read-a-memory) |
+| `--sensitivity`, `--injection-policy` | [Classification and visibility defaults](privacy.md#who-can-read-a-memory). Policy is `automatic` or `on_request`. `never` is retired and rejected. |
 | `--observed-at`, `--valid-from`, `--expires-at` | Timestamp strings for observation and validity |
 | `--evidence` | Comma-separated evidence references |
 
