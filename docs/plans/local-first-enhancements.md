@@ -1,6 +1,6 @@
 # Nexus enhancement plan
 
-Draft for review · December 17, 2026 · Baseline `main` at `7ac9b74`
+Draft for review · December 17, 2026 · Baseline `main` at `7ac9b74` · N1 and N2 landed at `383358a`
 
 ## Product direction
 
@@ -51,9 +51,9 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 
 | ID | Deliverable | Depends on | Effort | Status |
 |---|---|---|---|---|
-| N1 | Protect existing setup | None | Small | Implemented locally, pending review |
-| N2 | Correct the documentation and navigation | None | Small | Implemented locally, pending review |
-| N3 | Select and inspect context under one budget | None | Large | Direction agreed |
+| N1 | Protect existing setup | None | Small | Landed |
+| N2 | Correct the documentation and navigation | None | Small | Landed |
+| N3 | Select and inspect context under one budget | None | Large | In progress |
 | N4 | Focus personal recall on relevant facts | N3 | Medium | Proposed |
 | N5 | Resend corrected facts once | N3 | Small | Proposed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
@@ -94,6 +94,8 @@ First correct the existing pages in place. Keep published paths working while na
 
 **Agreed.** Combine keyword and semantic matches. Let the LLM decide which facts are worth including and how much detail each needs. Stop when another item adds little value, even when space remains. A single source may supply every selected memory. There is no required result count or quota per source.
 
+**Slice progress (2026-12-17).** Delivery wiring landed in the n3-delivery branch: `context` runs through `runSelection`, writes `~/.nexus/selections.jsonl`, and records selector metrics. Default budget is 2,200 estimated tokens.
+
 **Proposed implementation**
 
 1. Extract one selection path from `context` and `inspect-injection`. Capture the baseline first. Apply scope, lifecycle, visibility, relevance, citation, and session checks before model selection. Deduplicate by canonical ID and retain both match signals. Bound internal search work independently of the output budget. Preserve explicit result limits for standalone search callers.
@@ -119,11 +121,12 @@ First correct the existing pages in place. Keep published paths working while na
 
 Session state stores memory IDs. An in-place correction retains its ID and can be suppressed for the rest of that session.
 
-- Track the last delivered revision per ID using a deterministic digest of meaningful content and summary. Exclude access counters, timestamps, and decay. Recheck visibility on every selection.
+- Track the last delivered revision per ID using a deterministic digest of meaningful content and summary. Exclude access counters, timestamps, and decay. Recheck visibility on every selection. N3 already stores a `revision` for each offered memory in the selection log (`revisionOf` in `src/context-selector.ts`); reuse it.
+- Track the delivered form (`full` or `summary`) per ID. A summary-only delivery currently suppresses the full body for the rest of the session. Observed live during N3 verification: a title-and-employer request received only the summary "Job title: ...", which omitted the employer, and the full text was then suppressed. Allow a later selection to upgrade a summary to the full text once, and never downgrade a delivered full body.
 - Read existing ID-only sessions. Treat unknown revisions as eligible for one refresh. Record revisions only for delivered items. Merge concurrent updates without losing other delivered IDs.
 - Preserve card hashing and reset behavior. Explain that earlier text remains in the conversation and mark a replacement clearly.
 
-**Acceptance.** Deliver a record, update its employer, and repeat the query twice. Deliver the correction exactly once. Repeat with a summary-only edit, a metadata-only touch, a budget omission, a policy restriction, a session reset, and an old state file.
+**Acceptance.** Deliver a record, update its employer, and repeat the query twice. Deliver the correction exactly once. Deliver a summary, then request detail the summary lacks and receive the full text once. Repeat with a summary-only edit, a metadata-only touch, a budget omission, a policy restriction, a session reset, and an old state file.
 
 ## N6. Keep references synchronized
 
