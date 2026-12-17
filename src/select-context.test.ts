@@ -52,6 +52,43 @@ describe('gatherCandidates relaxed thresholds', () => {
     expect(set.filtered.some((f) => f.reason === 'candidate cap')).toBe(true);
   });
 
+  describe('paraphrase rescue slots', () => {
+    const weak = Array.from({ length: 6 }, (_, i) => mem(`w${i}`));
+    beforeEach(() => {
+      vi.mocked(vault.searchMemories).mockResolvedValue([]);
+      vi.mocked(vault.listMemories).mockResolvedValue(weak);
+      vi.mocked(embeddings.searchSimilar).mockResolvedValue([
+        { id: 'w0', score: 0.22 },
+        { id: 'w1', score: 0.18 },
+        { id: 'w2', score: 0.15 },
+        { id: 'w3', score: 0.14 },
+        { id: 'w4', score: 0.09 },
+        { id: 'w5', score: 0.05 },
+      ] as never);
+    });
+
+    it('offers the top three semantic hits below the cutoff in selector mode', async () => {
+      const set = await gatherCandidates({ query: 'stay fit', project: undefined, limit: 20, semantic: true, relaxed: true });
+      expect(set.memories.map(m => m.id)).toEqual(['w0', 'w1', 'w2']);
+      expect(signalsFor(set).get('w0')).toEqual({ semantic: 0.22 });
+      expect(set.filtered.map(f => f.id)).toEqual(['w3', 'w4', 'w5']);
+    });
+
+    it('never rescues below the hard floor', async () => {
+      vi.mocked(embeddings.searchSimilar).mockResolvedValue([
+        { id: 'w0', score: 0.09 },
+        { id: 'w1', score: 0.05 },
+      ] as never);
+      const set = await gatherCandidates({ query: 'stay fit', project: undefined, limit: 20, semantic: true, relaxed: true });
+      expect(set.memories).toHaveLength(0);
+    });
+
+    it('does not rescue outside selector mode', async () => {
+      const set = await gatherCandidates({ query: 'stay fit', project: undefined, limit: 20, semantic: true });
+      expect(set.memories).toHaveLength(0);
+    });
+  });
+
   it('keeps the strongest semantic hit even when its keyword rank falls outside the reserved share', async () => {
     const keyword = Array.from({ length: 13 }, (_, i) => mem(`k${i}`, 30 - i));
     const semantic = Array.from({ length: 10 }, (_, i) => mem(`s${i}`));

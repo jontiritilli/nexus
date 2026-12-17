@@ -14,6 +14,13 @@ const SEMANTIC_MIN_SCORE = 0.5;
  * so the selector's input cost stays bounded.
  */
 const RELAXED_SEMANTIC_MIN_SCORE = 0.3;
+/**
+ * No local model separates paraphrased matches from noise by score, but the
+ * right record ranks near the top. In selector mode the best few semantic hits
+ * are offered even below the cutoff, above a hard floor, and the selector decides.
+ */
+const RESCUE_SLOTS = 3;
+const RESCUE_MIN_SCORE = 0.1;
 const RELAXED_FLOOR = { minScore: 3, relative: 0.15 };
 /** Share of the candidate cap reserved for keyword matches when both signals compete. */
 const KEYWORD_SHARE = 0.6;
@@ -116,10 +123,15 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
   const scores = new Map(hits.map((hit) => [hit.id, hit.score]));
   // Deduplicate within the semantic ranking first. A lower-ranked keyword
   // match may still win a place on the strength of its semantic score.
-  const semanticHits = mergeSemanticHits(hits, byId, new Set(), semanticMin, 'automatic');
+  const rescueOn = Boolean(opts.relaxed);
+  const ranked = mergeSemanticHits(hits, byId, new Set(), rescueOn ? RESCUE_MIN_SCORE : semanticMin, 'automatic');
+  const rescued = new Set(
+    rescueOn ? ranked.slice(0, RESCUE_SLOTS).filter(m => (scores.get(m.id) ?? 0) < semanticMin).map(m => m.id) : [],
+  );
+  const semanticHits = ranked.filter(m => (scores.get(m.id) ?? 0) >= semanticMin || rescued.has(m.id));
   for (const hit of hits) {
     const memory = byId.get(hit.id);
-    if (hit.score < semanticMin && memory && !keywordIds.has(hit.id)) {
+    if (hit.score < semanticMin && memory && !keywordIds.has(hit.id) && !rescued.has(hit.id)) {
       filtered.push({
         id: hit.id,
         summary: memory.summary,
