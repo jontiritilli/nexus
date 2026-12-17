@@ -38,6 +38,11 @@ export interface InjectionRecord {
   selectorLatencyMs?: number;
   selectorInputTokens?: number;
   selectorOutputTokens?: number;
+  rewriteStatements?: number;
+  rewriteInputTokens?: number;
+  rewriteOutputTokens?: number;
+  rewriteLatencyMs?: number;
+  rewriteFailure?: string;
   /** Budget minus delivered tokens (estimated). */
   unusedTokens?: number;
 }

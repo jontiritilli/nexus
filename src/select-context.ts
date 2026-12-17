@@ -40,6 +40,14 @@ export interface CandidateOptions {
   semantic: boolean;
   /** Loosen search thresholds for the model selector and cap the total offered at `limit`. */
   relaxed?: boolean;
+  /**
+   * Memory-style restatements of the query, or a promise of them. Each is
+   * searched semantically and a memory keeps its best score across all of them.
+   * Bridges paraphrases that embedding distance alone misses. Leave undefined
+   * when no rewrite ran or it failed: rescue slots then cover for it. An empty
+   * list means the rewrite ran and found nothing worth searching for.
+   */
+  expansions?: string[] | Promise<string[] | undefined>;
 }
 
 export interface CandidateSet {
@@ -54,6 +62,8 @@ export interface CandidateSet {
   /** Candidates dropped by a relevance rule, with the reason. */
   filtered: FilteredCandidate[];
   semanticRan: boolean;
+  /** Restatements searched alongside the query. */
+  expansionsUsed?: number;
   embedMs?: number;
   searchMs?: number;
 }
@@ -112,18 +122,29 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
   const searchStart = Date.now();
   // Search wider, then hydrate only IDs from the active scope. This avoids
   // leaking another project's vectors into injected context.
-  const hits = await searchSimilar(vaultPath, queryVec, {
+  const searchOptions = {
     limit: Math.max(opts.limit * 10, 50),
     scopeProject: opts.project,
-    visibility: 'automatic',
-  });
+    visibility: 'automatic' as const,
+  };
+  const best = new Map((await searchSimilar(vaultPath, queryVec, searchOptions)).map(hit => [hit.id, hit.score]));
+  // The keyword search above ran while any rewrite was in flight; wait for it only now.
+  const rewritten = await opts.expansions;
+  const expansions = (rewritten ?? []).filter(text => text.trim());
+  for (const text of expansions) {
+    for (const hit of await searchSimilar(vaultPath, await embed(text), searchOptions)) {
+      if (hit.score > (best.get(hit.id) ?? -1)) best.set(hit.id, hit.score);
+    }
+  }
+  result.expansionsUsed = expansions.length;
+  const hits = [...best].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score);
   result.searchMs = Date.now() - searchStart;
 
   const byId = new Map(scoped.map((memory) => [memory.id, memory]));
   const scores = new Map(hits.map((hit) => [hit.id, hit.score]));
   // Deduplicate within the semantic ranking first. A lower-ranked keyword
   // match may still win a place on the strength of its semantic score.
-  const rescueOn = Boolean(opts.relaxed);
+  const rescueOn = Boolean(opts.relaxed) && rewritten === undefined;
   const ranked = mergeSemanticHits(hits, byId, new Set(), rescueOn ? RESCUE_MIN_SCORE : semanticMin, 'automatic');
   const rescued = new Set(
     rescueOn ? ranked.slice(0, RESCUE_SLOTS).filter(m => (scores.get(m.id) ?? 0) < semanticMin).map(m => m.id) : [],
