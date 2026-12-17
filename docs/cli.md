@@ -119,7 +119,10 @@ how many vector candidates Nexus retrieves. The final number of semantic
 matches can exceed that limit.
 
 `context` records accesses for delivered memories, including manual calls.
-Hook events with a session ID enable deduplication. `session-start` resets
+Hook events with a session ID enable deduplication by revision: a memory is
+resent once after an in-place correction, and once when a summary upgrades to
+full text. Replacements are marked. See
+[once per session](memory-management.md#once-per-session). `session-start` resets
 that record after a clear or compaction, allowing the next prompt to resend
 context. `inspect-injection` shows matches, exclusions, and token estimates
 without recording delivery. Its preview skips session deduplication and the

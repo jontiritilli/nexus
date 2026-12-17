@@ -251,12 +251,32 @@ hook can return a different selection.
 
 ### Once per session
 
-Nexus stores the IDs sent to each session in `~/.nexus/sessions/<session id>.json`.
-An in-place edit keeps its ID and can stay suppressed until the session resets.
-Nexus resends a fully delivered core card when its content changes and retries
-a partial card on the next prompt. A prompt with no new matches or directives
+Nexus stores, for each memory sent to a session, its id, the delivered form (`full`
+or `summary`) and the revision it sent. The state lives in
+`~/.nexus/sessions/<session id>.json`. A memory is sent once per revision. Nexus
+resends a fully delivered core card when its content changes and retries a
+partial card on the next prompt. A prompt with no new matches or directives
 adds nothing.
 
+- **Corrections.** If a delivered memory changes in place, the next selection sends
+  it once more, marked ` (updated; replaces earlier text)`. The revision comes from
+  the memory's type, summary and content. Access counters, timestamps and decay
+  never trigger a resend.
+- **Summary to full.** A memory delivered as a summary is offered again on later
+  turns. When the selection renders it in full, Nexus sends it once, marked
+  ` (full text; replaces earlier summary)`. A delivered full text is never
+  downgraded to a summary.
+- **Earlier text stays.** Nexus cannot remove text already in the conversation. The
+  marker tells the model that the new text replaces the old.
+- **Budget.** Only items that fit in the block count as delivered. An item left out
+  for budget stays eligible on the next turn.
+- **Legacy state.** A state file from an earlier version holds ids only. Each such
+  id is refreshed once under the normal token budget, with no separate cap.
+- **Concurrent hooks.** Each session has a lock file (`<session id>.json.lock`) in the
+  session directory. Saves merge with the file on disk and ids are combined. For the
+  same revision, full text beats a summary. A newer revision replaces the stored
+  entry, even when it was delivered as a summary, so the correction is not sent
+  again. A stale lock is recovered, so a crashed hook does not block the session.
 - A session's record is cleared when its context is dropped. The SessionStart hook
   `nexus session-start` clears it on `clear`, `compact`, or any source it does not recognise. It keeps
   the record on `resume`, `startup`, and `fork`. A wrong guess costs a repeated memory, never a missing one.
