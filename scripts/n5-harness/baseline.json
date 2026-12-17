@@ -1,0 +1,916 @@
+{
+  "meta": {
+    "revision": "c406cf43007d",
+    "fixtureHash": "3bb438367ed5",
+    "memoryCount": 12,
+    "node": "v22.17.0",
+    "ranAt": "2026-12-17T19:32:03.331Z",
+    "note": "Unmodified code (pre-N5). Keyword only, selector off, throwaway HOME and NEXUS_SESSION_DIR. Correction, upgrade, summary-refresh and legacy-state scenarios are expected to fail here."
+  },
+  "results": [
+    {
+      "name": "1-correction-once",
+      "title": "Edited record resent exactly once with the updated marker",
+      "status": "fail",
+      "turns": [
+        {
+          "label": "t1 first delivery",
+          "query": "employer on-call rotation",
+          "bytes": 265,
+          "tokens": 76,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 after employer edit",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers role-title in full",
+          "ok": true,
+          "detail": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null,
+              "line": "- Job title: Staff Reliability Engineer. Employer: Quillfeather Robotics. Rotation detail: the on-call rotation is the second week of each month. (zq01x)"
+            }
+          ]
+        },
+        {
+          "name": "t2 delivers the corrected record exactly once",
+          "ok": false,
+          "detail": []
+        },
+        {
+          "name": "t2 entry carries the updated marker",
+          "ok": false
+        },
+        {
+          "name": "t2 carries the new employer, not the old",
+          "ok": false
+        },
+        {
+          "name": "t3: sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "2-summary-upgrade",
+      "title": "Summary-only delivery upgraded to full text once, never downgraded",
+      "status": "fail",
+      "turns": [
+        {
+          "label": "t1 tight budget",
+          "query": "employer on-call rotation",
+          "budget": 120,
+          "bytes": 185,
+          "tokens": 43,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 bigger budget",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t4 tight budget after full",
+          "query": "employer on-call rotation",
+          "budget": 120,
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers the summary form",
+          "ok": true,
+          "detail": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null,
+              "line": "- Job title: Staff Reliability Engineer at Quillfeather Robotics. (zq01x)"
+            }
+          ]
+        },
+        {
+          "name": "t1 does not carry the body-only detail",
+          "ok": true
+        },
+        {
+          "name": "t2 delivers the full text once",
+          "ok": false,
+          "detail": []
+        },
+        {
+          "name": "t2 entry carries the full-text marker",
+          "ok": false
+        },
+        {
+          "name": "t3: sends nothing",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "t4 (full never downgraded): sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "3-summary-edit-refresh",
+      "title": "Edit of a summary-only delivered record refreshes once",
+      "status": "fail",
+      "turns": [
+        {
+          "label": "t1 tight budget",
+          "query": "employer on-call rotation",
+          "budget": 120,
+          "bytes": 185,
+          "tokens": 43,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 after summary edit",
+          "query": "employer on-call rotation",
+          "budget": 120,
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 repeat",
+          "query": "employer on-call rotation",
+          "budget": 120,
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers the summary form",
+          "ok": true,
+          "detail": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null,
+              "line": "- Job title: Staff Reliability Engineer at Quillfeather Robotics. (zq01x)"
+            }
+          ]
+        },
+        {
+          "name": "t2 delivers the record once",
+          "ok": false,
+          "detail": []
+        },
+        {
+          "name": "t2 carries the updated marker",
+          "ok": false
+        },
+        {
+          "name": "t2 shows the new summary",
+          "ok": false
+        },
+        {
+          "name": "t3: sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "4-metadata-touch",
+      "title": "Metadata-only rewrite sends nothing",
+      "status": "pass",
+      "turns": [
+        {
+          "label": "t1 first delivery",
+          "query": "employer on-call rotation",
+          "bytes": 265,
+          "tokens": 76,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 after frontmatter touch",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers role-title",
+          "ok": true,
+          "detail": [
+            "role-title"
+          ]
+        },
+        {
+          "name": "t2: sends nothing",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "t3: sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "5-budget-omission",
+      "title": "Omitted record is not recorded and arrives when the budget allows",
+      "status": "pass",
+      "turns": [
+        {
+          "label": "t1 one summary fits",
+          "query": "job title",
+          "budget": 100,
+          "bytes": 185,
+          "tokens": 43,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 normal budget",
+          "query": "job title",
+          "bytes": 253,
+          "tokens": 73,
+          "delivered": [
+            {
+              "id": "title-history",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t3 repeat",
+          "query": "job title",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers exactly one of two matching records",
+          "ok": true,
+          "detail": [
+            "role-title"
+          ]
+        },
+        {
+          "name": "t2 delivers the previously omitted record",
+          "ok": true,
+          "detail": [
+            "title-history"
+          ]
+        },
+        {
+          "name": "t2 does not repeat the first record unmarked",
+          "ok": true,
+          "detail": [
+            {
+              "id": "title-history",
+              "form": "full",
+              "marker": null,
+              "line": "- Previous job title: Senior Engineer. Company: Fernwick Systems. History detail: promoted after the 2021 platform migration project. (zq02x)"
+            }
+          ]
+        },
+        {
+          "name": "t3: sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "6-policy-withheld",
+      "title": "Record changed to on_request is not injected and stays out",
+      "status": "pass",
+      "turns": [
+        {
+          "label": "t1 first delivery",
+          "query": "employer on-call rotation",
+          "bytes": 265,
+          "tokens": 76,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 after policy change and edit",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t4 fresh session",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers role-title",
+          "ok": true,
+          "detail": [
+            "role-title"
+          ]
+        },
+        {
+          "name": "t2 does not inject the withheld record",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "t3 does not inject the withheld record",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "t4 fresh session still withholds it",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "7-session-reset",
+      "title": "Session reset resends everything",
+      "status": "pass",
+      "turns": [
+        {
+          "label": "t1 first delivery",
+          "query": "employer on-call rotation",
+          "bytes": 265,
+          "tokens": 76,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t2 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t3 after reset",
+          "query": "employer on-call rotation",
+          "bytes": 265,
+          "tokens": 76,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "t4 repeat",
+          "query": "employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 delivers role-title",
+          "ok": true,
+          "detail": [
+            "role-title"
+          ]
+        },
+        {
+          "name": "t2: sends nothing",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "session-start exits 0",
+          "ok": true,
+          "detail": 0
+        },
+        {
+          "name": "t3 resends role-title once",
+          "ok": true,
+          "detail": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null,
+              "line": "- Job title: Staff Reliability Engineer. Employer: Quillfeather Robotics. Rotation detail: the on-call rotation is the second week of each month. (zq01x)"
+            }
+          ]
+        },
+        {
+          "name": "t3 is a plain delivery, no replace marker",
+          "ok": true,
+          "detail": "- Job title: Staff Reliability Engineer. Employer: Quillfeather Robotics. Rotation detail: the on-call rotation is the second week of each month. (zq01x)"
+        },
+        {
+          "name": "t4: sends nothing",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "8-legacy-state",
+      "title": "Old ID-only state file: each legacy id refreshed once, then silent",
+      "status": "fail",
+      "turns": [
+        {
+          "label": "t1 first turn on legacy state",
+          "query": "job title",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "t2 repeat",
+          "query": "job title",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "t1 refreshes each legacy id exactly once",
+          "ok": false,
+          "detail": []
+        },
+        {
+          "name": "t2: sends nothing",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "state file stays valid JSON and keeps both ids",
+          "ok": true,
+          "detail": [
+            "role-title",
+            "title-history"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "9-concurrent-hooks",
+      "title": "Concurrent hooks on one session keep every delivered id",
+      "status": "fail",
+      "turns": [
+        {
+          "label": "concurrent terraform",
+          "query": "terraform routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-terraform",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent sourdough",
+          "query": "sourdough routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-sourdough",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent guitar",
+          "query": "guitar routine",
+          "bytes": 210,
+          "tokens": 53,
+          "delivered": [
+            {
+              "id": "topic-guitar",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent kayak",
+          "query": "kayak routine",
+          "bytes": 207,
+          "tokens": 52,
+          "delivered": [
+            {
+              "id": "topic-kayak",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent espresso",
+          "query": "espresso routine",
+          "bytes": 216,
+          "tokens": 56,
+          "delivered": [
+            {
+              "id": "topic-espresso",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent origami",
+          "query": "origami routine",
+          "bytes": 213,
+          "tokens": 55,
+          "delivered": [
+            {
+              "id": "topic-origami",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent telescope",
+          "query": "telescope routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-telescope",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "concurrent bonsai",
+          "query": "bonsai routine",
+          "bytes": 210,
+          "tokens": 53,
+          "delivered": [
+            {
+              "id": "topic-bonsai",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat terraform",
+          "query": "terraform routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-terraform",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat sourdough",
+          "query": "sourdough routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-sourdough",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat guitar",
+          "query": "guitar routine",
+          "bytes": 210,
+          "tokens": 53,
+          "delivered": [
+            {
+              "id": "topic-guitar",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat kayak",
+          "query": "kayak routine",
+          "bytes": 207,
+          "tokens": 52,
+          "delivered": [
+            {
+              "id": "topic-kayak",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat espresso",
+          "query": "espresso routine",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "repeat origami",
+          "query": "origami routine",
+          "bytes": 213,
+          "tokens": 55,
+          "delivered": [
+            {
+              "id": "topic-origami",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat telescope",
+          "query": "telescope routine",
+          "bytes": 219,
+          "tokens": 57,
+          "delivered": [
+            {
+              "id": "topic-telescope",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "repeat bonsai",
+          "query": "bonsai routine",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "every concurrent hook exits 0",
+          "ok": true,
+          "detail": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "every hook delivered its own record",
+          "ok": true,
+          "detail": [
+            "topic-terraform",
+            "topic-sourdough",
+            "topic-guitar",
+            "topic-kayak",
+            "topic-espresso",
+            "topic-origami",
+            "topic-telescope",
+            "topic-bonsai"
+          ]
+        },
+        {
+          "name": "state file is valid JSON",
+          "ok": true
+        },
+        {
+          "name": "no delivered id missing from the final state file",
+          "ok": false,
+          "detail": {
+            "lost": [
+              "topic-terraform",
+              "topic-sourdough",
+              "topic-guitar",
+              "topic-kayak",
+              "topic-origami",
+              "topic-telescope"
+            ]
+          }
+        },
+        {
+          "name": "no leftover lock or temp file",
+          "ok": true,
+          "detail": [
+            "race.json"
+          ]
+        },
+        {
+          "name": "a second pass sends nothing",
+          "ok": false,
+          "detail": [
+            "topic-terraform",
+            "topic-sourdough",
+            "topic-guitar",
+            "topic-kayak",
+            "topic-origami",
+            "topic-telescope"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "10-sensitive-sentinels",
+      "title": "Sensitive sentinels never appear where they should not",
+      "status": "pass",
+      "turns": [
+        {
+          "label": "wide query",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "bytes": 408,
+          "tokens": 138,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "full",
+              "marker": null
+            },
+            {
+              "id": "title-history",
+              "form": "full",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "wide repeat",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "wide after correction",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "wide tight budget",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "budget": 120,
+          "bytes": 247,
+          "tokens": 71,
+          "delivered": [
+            {
+              "id": "role-title",
+              "form": "summary",
+              "marker": null
+            },
+            {
+              "id": "title-history",
+              "form": "summary",
+              "marker": null
+            }
+          ]
+        },
+        {
+          "label": "wide after upgrade",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        },
+        {
+          "label": "wide after policy change",
+          "query": "job title health plan medical compensation base pay bonus employer on-call rotation",
+          "bytes": 0,
+          "tokens": 0,
+          "delivered": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "no sentinel string in any hook output",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "on_request sentinel records never injected",
+          "ok": true,
+          "detail": [
+            "role-title",
+            "title-history",
+            "role-title",
+            "title-history"
+          ]
+        },
+        {
+          "name": "summary-only output holds no body-only detail",
+          "ok": true
+        },
+        {
+          "name": "no sentinel or body text in state files, logs or metrics",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    }
+  ]
+}
