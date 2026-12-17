@@ -8,7 +8,7 @@ import {
   reviewAuditPlan,
   type ApplyAuditPlanOptions,
 } from './audit-apply.js';
-import { writeAuditPlan, type AuditActionType } from './audit-plan.js';
+import { isAutoApprovable, writeAuditPlan, type AuditActionType } from './audit-plan.js';
 import { invalidateCache } from './vault.js';
 
 export interface AuditRunOptions {
@@ -111,8 +111,7 @@ async function runPasses(
     finalPlanPath = planPath;
 
     const approvable = analysis.plan.actions.filter((action) => (
-      !action.review_required
-      && action.risk === 'low'
+      isAutoApprovable(action)
       && (!allowedTypes || allowedTypes.has(action.action_type))
     ));
     pending = analysis.plan.actions

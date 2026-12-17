@@ -43,6 +43,7 @@ import {
   type AuditPlan,
   type AuditRisk,
   fingerprintVault,
+  POLICY_MIGRATION_SOURCE,
 } from './audit-plan.js';
 import { BUILD_INFO } from './version.js';
 
@@ -94,6 +95,8 @@ export interface AnalyzeVaultOptions {
   embedder?: (text: string) => Promise<number[]>;
   llmSuggestions?: LlmAuditSuggestion[];
   nowMs?: number;
+  /** Propose only the N4 policy migration, skipping every other analysis. */
+  policyMigrationOnly?: boolean;
   /** Root holding project repositories, for citation checks. Defaults to ~/dev. */
   devRoot?: string;
 }
@@ -340,6 +343,15 @@ function stableJsonForComparison(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** The raw legacy policy as stored, since normal reads fold it into on_request. */
+function isLegacyNever(data: Record<string, unknown>): boolean {
+  return data.injection_policy === LEGACY_NEVER;
+}
+
+function legacyAwareState(state: AuditMemoryState, data: Record<string, unknown>): AuditMemoryState {
+  return isLegacyNever(data) ? { ...state, injection_policy: LEGACY_NEVER } : state;
+}
+
 async function scanVault(vaultPath: string): Promise<{
   records: ScannedMemory[];
   malformed: MalformedAuditRecord[];
@@ -374,7 +386,7 @@ async function scanVault(vaultPath: string): Promise<{
       const modifiedAt = (await stat(filePath)).mtime.toISOString();
       records.push({
         memory,
-        state: memoryToAuditState(vaultPath, memory),
+        state: legacyAwareState(memoryToAuditState(vaultPath, memory), document.data),
         data: document.data,
         physical,
         repair: buildRepair(memory, document.data, physical, modifiedAt),
@@ -1225,6 +1237,36 @@ function addSensitiveActions(
   }
 }
 
+/**
+ * N4: one action per record whose stored policy is the retired `never`. Reads the raw
+ * frontmatter value because normal reads already fold it into on_request. A missing or
+ * unknown value is not legacy and is left alone.
+ */
+function addPolicyMigrationActions(
+  actions: AuditAction[],
+  records: ScannedMemory[],
+  upgradeActionByMemoryId: Map<string, string>,
+): void {
+  for (const record of records) {
+    if (!isLegacyNever(record.data)) continue;
+    const patch: MemoryUpdatePatch = { injection_policy: 'on_request' };
+    actions.push(makeAction({
+      action_type: 'policy-migration',
+      memory_ids: [record.memory.id],
+      before: { [record.memory.id]: record.state },
+      after: { [record.memory.id]: patchAuditState(record.state, patch) },
+      confidence: 1,
+      evidence: [record.state.file_path, 'injection_policy=never', POLICY_MIGRATION_SOURCE],
+      depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
+      explanation: `The retired injection policy "never" is replaced by on_request. ${record.memory.sensitivity === 'restricted' ? 'This restricted record becomes retrievable by agents on request. ' : ''}It still never enters automatic prompts.`,
+      risk: 'medium',
+      review_required: true,
+      source: 'deterministic',
+      mutation: { kind: 'update', id: record.memory.id, patch },
+    }));
+  }
+}
+
 function cosineSimilarity(left: number[], right: number[]): number {
   if (!left.length || left.length !== right.length) return -1;
   let dot = 0;
@@ -1370,41 +1412,46 @@ export async function analyzeVault(
   const exactPairs = new Set<string>();
   const exactLosers = new Set<string>();
 
-  addMalformedActions(actions, malformed);
-  const upgradeActionByMemoryId = addSchemaUpgradeActions(actions, records);
-  addDuplicateIdActions(actions, records);
-  addExactDuplicateActions(actions, records, exactPairs, exactLosers, upgradeActionByMemoryId);
-  addEmptyActions(actions, records, upgradeActionByMemoryId);
-  addScopeActions(actions, records, upgradeActionByMemoryId);
-  const devRoot = options.devRoot ?? (process.env.NEXUS_DEV_ROOT || join(homedir(), 'dev'));
-  addProjectIdActions(actions, records, devRoot, upgradeActionByMemoryId);
-  addStaleAliasActions(actions, vaultPath);
-  addTagActions(actions, records);
-  addSummaryActions(actions, records);
-  addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
-  addHeuristicReviewActions(actions, records);
-  addSensitiveActions(actions, records, upgradeActionByMemoryId);
-  addCitationActions(actions, records, createCitationChecker({ devRoot: options.devRoot }));
-  const lastHelpful = new Map<string, string>();
-  for (const event of await readEvents(vaultPath)) {
-    if (event.event !== 'feedback' || event.outcome !== 'helpful') continue;
-    const previous = lastHelpful.get(event.memory_id);
-    if (!previous || Date.parse(event.ts) > Date.parse(previous)) lastHelpful.set(event.memory_id, event.ts);
+  if (options.policyMigrationOnly) {
+    addPolicyMigrationActions(actions, records, new Map());
+  } else {
+    addMalformedActions(actions, malformed);
+    const upgradeActionByMemoryId = addSchemaUpgradeActions(actions, records);
+    addDuplicateIdActions(actions, records);
+    addExactDuplicateActions(actions, records, exactPairs, exactLosers, upgradeActionByMemoryId);
+    addEmptyActions(actions, records, upgradeActionByMemoryId);
+    addScopeActions(actions, records, upgradeActionByMemoryId);
+    const devRoot = options.devRoot ?? (process.env.NEXUS_DEV_ROOT || join(homedir(), 'dev'));
+    addProjectIdActions(actions, records, devRoot, upgradeActionByMemoryId);
+    addStaleAliasActions(actions, vaultPath);
+    addTagActions(actions, records);
+    addSummaryActions(actions, records);
+    addStaleActions(actions, records, options.nowMs ?? Date.now(), upgradeActionByMemoryId);
+    addHeuristicReviewActions(actions, records);
+    addSensitiveActions(actions, records, upgradeActionByMemoryId);
+    addPolicyMigrationActions(actions, records, upgradeActionByMemoryId);
+    addCitationActions(actions, records, createCitationChecker({ devRoot: options.devRoot }));
+    const lastHelpful = new Map<string, string>();
+    for (const event of await readEvents(vaultPath)) {
+      if (event.event !== 'feedback' || event.outcome !== 'helpful') continue;
+      const previous = lastHelpful.get(event.memory_id);
+      if (!previous || Date.parse(event.ts) > Date.parse(previous)) lastHelpful.set(event.memory_id, event.ts);
+    }
+    addValidationBackfillActions(actions, records, lastHelpful);
+    addDerivationActions(actions, records);
+    if (options.semantic ?? true) {
+      await addSemanticActions(
+        actions,
+        records,
+        exactPairs,
+        exactLosers,
+        options.semanticThreshold ?? 0.88,
+        options.embedder ?? embed,
+        upgradeActionByMemoryId,
+      );
+    }
+    if (options.llmSuggestions?.length) addLlmSuggestions(actions, records, options.llmSuggestions);
   }
-  addValidationBackfillActions(actions, records, lastHelpful);
-  addDerivationActions(actions, records);
-  if (options.semantic ?? true) {
-    await addSemanticActions(
-      actions,
-      records,
-      exactPairs,
-      exactLosers,
-      options.semanticThreshold ?? 0.88,
-      options.embedder ?? embed,
-      upgradeActionByMemoryId,
-    );
-  }
-  if (options.llmSuggestions?.length) addLlmSuggestions(actions, records, options.llmSuggestions);
 
   // Analysis must be read-only. Catch accidental metadata touches immediately.
   const afterFingerprint = await fingerprintVault(vaultPath);

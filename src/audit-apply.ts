@@ -19,8 +19,11 @@ import {
   type HistoricalRetrievalVerification,
 } from './audit-verify.js';
 import {
+  AUDIT_ACTION_TYPES,
   computePlanHash,
   fingerprintVault,
+  isAutoApprovable,
+  POLICY_MIGRATION_SOURCE,
   memoryToAuditState,
   readAuditPlan,
   rewriteAuditPlan,
@@ -48,6 +51,8 @@ export interface ReviewAuditPlanOptions {
   approve?: string[];
   reject?: string[];
   approveSafe?: boolean;
+  /** Approve every pending action of these types (never manual actions). */
+  approveTypes?: string[];
 }
 
 export interface AuditJournal {
@@ -317,14 +322,23 @@ export async function reviewAuditPlan(
       );
     }
   }
-  if (!approve.size && !reject.size && !options.approveSafe) {
+  const approveTypes = new Set(options.approveTypes ?? []);
+  for (const type of approveTypes) {
+    if (!(AUDIT_ACTION_TYPES as readonly string[]).includes(type)) throw new Error(`Unknown audit action type: ${type}`);
+    if (type !== 'policy-migration') {
+      throw new Error(`--approve-type supports only policy-migration. Review "${type}" actions by ID or step through them with audit review.`);
+    }
+  }
+  if (!approve.size && !reject.size && !options.approveSafe && !approveTypes.size) {
     throw new Error('No review decisions were supplied.');
   }
   const actions = plan.actions.map((action) => ({
     ...action,
     decision: reject.has(action.action_id)
       ? 'rejected' as const
-      : approve.has(action.action_id) || (options.approveSafe && !action.review_required && action.risk === 'low')
+      : approve.has(action.action_id)
+        || (options.approveSafe && isAutoApprovable(action))
+        || (approveTypes.has(action.action_type) && action.decision === 'pending' && action.mutation.kind !== 'manual')
         ? 'approved' as const
         : action.decision,
   }));
@@ -479,7 +493,11 @@ async function readVerifiedSnapshot(
 async function applyMutation(action: AuditAction): Promise<void> {
   const mutation = action.mutation;
   if (mutation.kind === 'update') {
-    const result = await updateMemory(mutation.id, mutation.patch, { evidenceRefs: action.evidence, observer: 'nexus:audit' });
+    const result = await updateMemory(mutation.id, mutation.patch, {
+      evidenceRefs: action.evidence,
+      observer: 'nexus:audit',
+      ...(action.action_type === 'policy-migration' ? { source: POLICY_MIGRATION_SOURCE } : {}),
+    });
     if (!result) throw new Error(`Memory not found: ${mutation.id}`);
     return;
   }

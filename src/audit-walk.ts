@@ -1,5 +1,6 @@
 import {
   VOLATILE_MEMORY_FIELDS,
+  isAutoApprovable,
   readAuditPlan,
   rewriteAuditPlan,
   type AuditAction,
@@ -109,7 +110,7 @@ export interface WalkResult {
   quit: boolean;
 }
 
-const isSafe = (action: AuditAction) => !action.review_required && action.risk === 'low';
+const isSafe = isAutoApprovable;
 
 async function choose(io: WalkIo, question: string, allowed: string[]): Promise<string> {
   for (;;) {

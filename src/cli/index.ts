@@ -68,6 +68,12 @@ import { verifyHistoricalRetrieval } from '../audit-verify.js';
 import { AUDIT_ACTION_TYPES, readAuditPlan, writeAuditPlan } from '../audit-plan.js';
 import { runAudit } from '../audit-run.js';
 import {
+  analyzePolicyMigration,
+  formatPolicyMigrationPreview,
+  rehearsePolicyMigration,
+  summarizePolicyMigration,
+} from '../audit-policy-migration.js';
+import {
   hashCard,
   loadSessionInjections,
   pruneSessionInjections,
@@ -1099,6 +1105,36 @@ export function runCli() {
     });
 
   audit
+    .command('policy-migration')
+    .description('Preview the N4 migration of the retired "never" injection policy to on_request (writes a plan, changes no memory)')
+    .option('-o, --out <path>', 'Plan output path')
+    .option('--rehearse', 'Run preview, apply, repeat, and rollback on a temporary copy of the vault')
+    .option('--keep-rehearsal', 'Keep the rehearsal copy for inspection')
+    .action(async (opts) => {
+      const vaultPath = await getVaultPath();
+      if (opts.rehearse) {
+        const result = await rehearsePolicyMigration(vaultPath, { keep: opts.keepRehearsal });
+        for (const line of formatPolicyMigrationPreview(result.preview)) console.log(`[rehearsal] ${line}`);
+        console.log(`[rehearsal] Applied ${result.applied}; a second analysis found ${result.remaining_after_apply}; rollback ${result.rollback_restored ? 'restored the copy exactly' : 'DID NOT restore the copy'}.`);
+        if (result.rehearsal_path) console.log(`Rehearsal vault kept at ${result.rehearsal_path}`);
+        console.log('The live vault was not changed.');
+        return;
+      }
+      const plan = await analyzePolicyMigration(vaultPath);
+      for (const line of formatPolicyMigrationPreview(summarizePolicyMigration(plan))) console.log(line);
+      if (!plan.actions.length) return;
+      const outputPath = resolve(
+        opts.out ?? join(auditPlansDir(vaultPath), `policy-migration-${new Date().toISOString().replace(/[:.]/g, '-')}.json`),
+      );
+      await writeAuditPlan(outputPath, plan);
+      console.log(`\nPlan: ${outputPath}`);
+      console.log('No vault files were changed. Approve and apply with:');
+      console.log(`  nexus audit review ${outputPath} --approve-type policy-migration`);
+      console.log(`  nexus audit apply ${outputPath}`);
+      console.log('Undo with: nexus audit rollback <report printed by apply>');
+    });
+
+  audit
     .command('plan [plan]')
     .description('Show action IDs and review state for an audit plan (lists plans to choose from when none is given)')
     .option('--pending', 'Show only pending actions')
@@ -1124,9 +1160,10 @@ export function runCli() {
     .option('--approve <ids>', 'Comma-separated action IDs to approve')
     .option('--reject <ids>', 'Comma-separated action IDs to reject')
     .option('--approve-safe', 'Approve all low-risk actions that do not require review')
+    .option('--approve-type <types>', 'Approve every pending action of a type. Only policy-migration is supported')
     .option('--all', 'When choosing a plan, include applied plans')
     .action(async (planPathArg, opts) => {
-      if (!opts.approve && !opts.reject && !opts.approveSafe) {
+      if (!opts.approve && !opts.reject && !opts.approveSafe && !opts.approveType) {
         await walkReview(planPathArg);
         return;
       }
@@ -1138,6 +1175,7 @@ export function runCli() {
         approve: ids(opts.approve),
         reject: ids(opts.reject),
         approveSafe: opts.approveSafe,
+        approveTypes: ids(opts.approveType),
       });
       const counts = updated.actions.reduce<Record<string, number>>((result, action) => {
         result[action.decision] = (result[action.decision] ?? 0) + 1;

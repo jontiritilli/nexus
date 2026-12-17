@@ -5,7 +5,7 @@ export interface ProvenanceEvent {
   ts: string;
   memory_id: string;
   event: 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'moved' | 'superseded' | 'deleted' | 'pruned';
-  source?: 'manual' | 'extract';
+  source?: 'manual' | 'extract' | `backfill:${string}`;
   session_id?: string;
   fields?: string[];
   outcome?: 'helpful' | 'wrong' | 'stale';

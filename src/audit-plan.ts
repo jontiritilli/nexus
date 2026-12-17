@@ -12,6 +12,7 @@ import {
   type Tier,
 } from './vault.js';
 import {
+  LEGACY_NEVER,
   MEMORY_INJECTION_POLICIES,
   MEMORY_SCHEMA_VERSION,
   cleanCitations,
@@ -50,9 +51,26 @@ export const AUDIT_ACTION_TYPES = [
   'citation-invalid',
   'validation-backfill',
   'derivation-orphan',
+  'policy-migration',
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
+
+// Plans may record the retired `never` value in before state, so state carries it.
+export type AuditInjectionPolicy = MemoryInjectionPolicy | typeof LEGACY_NEVER;
+
+/** Provenance source and evidence tag for the N4 injection policy backfill. */
+export const POLICY_MIGRATION_SOURCE = 'backfill:N4' as const;
+
+/** Action types that only a person may approve, never `audit run`, dream, or approve-safe. */
+const REVIEW_ONLY_ACTION_TYPES: readonly AuditActionType[] = ['policy-migration'];
+
+/** True when automation may approve this action without a person looking at it. */
+export function isAutoApprovable(action: Pick<AuditAction, 'action_type' | 'review_required' | 'risk'>): boolean {
+  return !action.review_required
+    && action.risk === 'low'
+    && !REVIEW_ONLY_ACTION_TYPES.includes(action.action_type);
+}
 
 // Access and decay bookkeeping that retrieval hooks and maintenance rewrite on
 // ordinary use. Change detection ignores these so a plan survives normal
@@ -92,7 +110,7 @@ export interface AuditMemoryState {
   citations?: MemoryCitation[];
   last_validated?: string;
   sensitivity: MemorySensitivity;
-  injection_policy: MemoryInjectionPolicy;
+  injection_policy: AuditInjectionPolicy;
   weight: number;
   confidence: number;
   created: string;
@@ -268,6 +286,9 @@ export function stableAuditState(
 ): Omit<AuditMemoryState, VolatileMemoryField> {
   const stable: Partial<AuditMemoryState> = { ...state };
   for (const field of VOLATILE_MEMORY_FIELDS) delete stable[field];
+  // Normal reads fold the legacy policy into on_request, so a plan that recorded
+  // the raw value must still match the live state.
+  if (stable.injection_policy === LEGACY_NEVER) stable.injection_policy = 'on_request';
   return stable as Omit<AuditMemoryState, VolatileMemoryField>;
 }
 
@@ -446,6 +467,19 @@ function validateMutation(action: AuditAction): void {
   throw new Error(`${label} has an invalid kind.`);
 }
 
+function validatePolicyMigration(action: AuditAction): void {
+  const mutation = action.mutation;
+  if (
+    mutation.kind !== 'update'
+    || stableJson(mutation.patch) !== stableJson({ injection_policy: 'on_request' })
+  ) {
+    throw new Error(`Action ${action.action_id} policy-migration may only set injection_policy to on_request.`);
+  }
+  if (action.review_required !== true) {
+    throw new Error(`Action ${action.action_id} policy-migration must require human review.`);
+  }
+}
+
 /** Validate structure, dependencies, review safety, and artifact integrity. */
 export function validateAuditPlan(value: unknown): AuditPlan {
   assertObject(value, 'Audit plan');
@@ -500,6 +534,7 @@ export function validateAuditPlan(value: unknown): AuditPlan {
     assertObject(action.after, `Action ${action.action_id} after state`);
     assertObject(action.mutation, `Action ${action.action_id} mutation`);
     validateMutation(action);
+    if (action.action_type === 'policy-migration') validatePolicyMigration(action);
     const memoryIds = new Set(action.memory_ids);
     for (const stateId of [...Object.keys(action.before), ...Object.keys(action.after)]) {
       if (!memoryIds.has(stateId)) throw new Error(`Action ${action.action_id} has state for an undeclared memory: ${stateId}`);

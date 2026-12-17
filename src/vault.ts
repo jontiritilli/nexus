@@ -24,6 +24,7 @@ import {
   logMaintenanceEvent,
   readMaintenanceEvents,
   type MaintenanceEvent,
+  type ProvenanceEvent,
 } from './provenance.js';
 import { loadProjectAliases, normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
@@ -929,7 +930,7 @@ export async function repairMemoryMetadata(
 export async function updateMemory(
   id: string,
   patch: MemoryUpdatePatch,
-  opts: { source?: 'manual' | 'extract'; sessionId?: string; evidenceRefs?: string[]; observer?: string } = {},
+  opts: { source?: ProvenanceEvent['source']; sessionId?: string; evidenceRefs?: string[]; observer?: string } = {},
 ): Promise<Memory | null> {
   if (patch.content !== undefined) assertStorableContent(patch.content);
   if (opts.observer !== undefined && !isObserver(opts.observer)) throw new Error('Invalid observer.');
