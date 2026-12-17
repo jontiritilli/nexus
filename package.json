@@ -15,6 +15,7 @@
     "harness:n3": "node scripts/n3-harness/run.mjs",
     "harness:n4": "node scripts/n4-harness/run.mjs",
     "harness:n5": "node scripts/n5-harness/run.mjs",
+    "harness:paraphrase": "node scripts/paraphrase-harness/run.mjs",
     "clean": "rm -rf dist",
     "prebuild": "rm -rf dist",
     "postbuild": "node scripts/write-build-info.mjs && chmod +x dist/index.js",
