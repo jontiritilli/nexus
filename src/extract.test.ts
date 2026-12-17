@@ -4,6 +4,13 @@ import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import type { Memory } from './vault.js';
 
+// The fixtures assume the project is 'nexus'. Without this, the project comes from the
+// checkout's git remote, so the suite failed in any clone whose remote was not named nexus.
+vi.mock('./project.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./project.js')>()),
+  deriveProjectFromCwd: () => ({ project: 'nexus', tier: 'project' as const }),
+}));
+
 function memoryRecord(id: string, overrides: Partial<Memory> = {}): Memory {
   return {
     id,
