@@ -100,3 +100,12 @@ describe('replaySelection', () => {
     expect(await readdir(dir)).toEqual(before);
   });
 });
+
+describe('selection records with delivery fields', () => {
+  it('replays a record that carries refreshed and upgraded ids', async () => {
+    const a = memory('a', 'context', 'alpha');
+    const record = { ...recordFor([a], { a: 'full' }), refreshed: ['a'], upgraded: [] };
+    const replay = await replaySelection(record, { memories: new Map([['a', a]]) });
+    expect(replay.delivered).toEqual([{ id: 'a', form: 'full' }]);
+  });
+});

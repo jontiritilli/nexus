@@ -54,7 +54,8 @@ import {
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
 import { gatherCandidates, signalsFor } from '../select-context.js';
-import { runSelection } from '../context-selector.js';
+import { revisionOf, runSelection } from '../context-selector.js';
+import { REFRESH_MARK, UPGRADE_MARK, deliveryMark, planDelivery, recordDelivery, withoutFailedUpgrades } from '../session-delivery.js';
 import { appendSelection, newSelectionId, readSelection } from '../selection-log.js';
 import { replaySelection } from '../selection-replay.js';
 import { SELECTOR_CANDIDATE_LIMIT, SELECTOR_ENV, type SelectionRecord } from '../selection-types.js';
@@ -576,11 +577,12 @@ export function runCli() {
       const dedupe = Boolean(sessionId) && opts.dedupe !== false && process.env.NEXUS_INJECT_DEDUPE !== 'off';
       const prior = dedupe && sessionId ? await loadSessionInjections(sessionId) : undefined;
       const alreadySent = new Set(prior?.memoryIds ?? []);
+      const plan = planDelivery(allMemories as Memory[], prior?.delivered ?? {}, revisionOf);
       const cardLines = cards.flatMap((card) => card.lines);
       const fullCardHash = cardLines.length ? hashCard(cardLines) : undefined;
       const cardAlreadySent = Boolean(prior && fullCardHash && prior.cardHash === fullCardHash);
-      const fresh = (allMemories as Memory[]).filter((memory) => !alreadySent.has(memory.id));
-      const repeatsSkipped = allMemories.length - fresh.length;
+      const fresh = plan.eligible;
+      const repeatsSkipped = plan.skipped.length;
       // Memories still in this session's context, so extraction can judge them on later turns.
       const carriedIds = [...alreadySent].slice(-30);
 
@@ -602,17 +604,20 @@ export function runCli() {
         return;
       }
 
-      const selection = await runSelection({
+      const selectionInput = {
         query: resolvedQuery,
         memories: fresh,
         signals: signalsFor(candidates),
         sources,
         card: cardAlreadySent ? [] : cardLines,
-        annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
+        annotate: (memory: Memory) =>
+          deliveryMark(plan.actions.get(memory.id)) + (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
         budgetTokens,
         enabled: process.env[SELECTOR_ENV] === 'llm',
-      });
+      };
+      const selection = await withoutFailedUpgrades(selectionInput, await runSelection(selectionInput), plan.actions);
       const { block } = selection;
+      const outcomeDelivery = recordDelivery(block, plan.actions, fresh, revisionOf);
       // An empty model decision still costs a call, so it is logged for cost and replay.
       const empty = !block.included.length && !block.cardLines;
       if (empty && !selection.outcome) return;
@@ -668,7 +673,9 @@ export function runCli() {
             return { id: pick.id, form, tokens: (form === 'summary' ? offered?.summaryTokens : offered?.fullTokens) ?? 0 };
           }),
         dropped: selection.fitted.dropped,
-        repeatsSkipped: (allMemories as Memory[]).filter((m) => alreadySent.has(m.id)).map((m) => m.id),
+        repeatsSkipped: plan.skipped,
+        ...(outcomeDelivery.refreshed.length ? { refreshed: outcomeDelivery.refreshed } : {}),
+        ...(outcomeDelivery.upgraded.length ? { upgraded: outcomeDelivery.upgraded } : {}),
         tokens: block.tokens,
         unusedTokens,
         estimated: true,
@@ -680,7 +687,7 @@ export function runCli() {
 
       if (dedupe && sessionId && !empty) {
         await saveSessionInjections(sessionId, {
-          memoryIds: [...alreadySent, ...block.included],
+          delivered: outcomeDelivery.delivered,
           // A card cut short by the budget is retried next turn.
           cardHash: cardAlreadySent || block.cardLines === cardLines.length ? fullCardHash : prior?.cardHash,
         }).catch(() => {});
@@ -747,7 +754,9 @@ export function runCli() {
         const replay = await replaySelection(record, {
           memories: current,
           card: cards.flatMap((card) => card.lines),
-          annotate: (memory) => (checker(memory).status === 'partial' ? ' (cited code changed; verify)' : ''),
+          annotate: (memory) =>
+            (record.refreshed?.includes(memory.id) ? REFRESH_MARK : record.upgraded?.includes(memory.id) ? UPGRADE_MARK : '') +
+            (checker(memory).status === 'partial' ? ' (cited code changed; verify)' : ''),
           ...(opts.budget ? { budgetTokens: parsePositiveInt(opts.budget) } : {}),
         });
         const changedIds = new Set(replay.changed);

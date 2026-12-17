@@ -89,6 +89,10 @@ export interface SelectionRecord {
   dropped: FittedSelection['dropped'];
   /** IDs this session already held and were skipped as repeats. */
   repeatsSkipped: string[];
+  /** Delivered again this turn because the memory was edited since the session got it. */
+  refreshed?: string[];
+  /** Delivered in full this turn after an earlier summary. */
+  upgraded?: string[];
   tokens: number;
   /** budgetTokens minus delivered tokens (estimated). */
   unusedTokens: number;
