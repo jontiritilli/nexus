@@ -58,7 +58,6 @@ import { revisionOf, runSelection } from '../context-selector.js';
 import { REFRESH_MARK, UPGRADE_MARK, deliveryMark, planDelivery, recordDelivery, withoutFailedUpgrades } from '../session-delivery.js';
 import { appendSelection, newSelectionId, readSelection } from '../selection-log.js';
 import { replaySelection } from '../selection-replay.js';
-import { rewriteQuery, REWRITE_ENV, rewriteFields } from '../query-rewrite.js';
 import { SELECTOR_CANDIDATE_LIMIT, SELECTOR_ENV, type SelectionRecord } from '../selection-types.js';
 import { activeCards, cardPath, readCard, seedCard, writeCard } from '../cards.js';
 import { formatInspection, type InspectionResult } from './inspect-injection.js';
@@ -549,13 +548,6 @@ export function runCli() {
       const budgetTokens = parsePositiveInt(
         opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
       );
-      // Paraphrases defeat embedding distance at real vault sizes. With the selector on,
-      // restate the prompt as memory-style facts while keyword search runs. Failure or a
-      // timeout leaves the original query alone.
-      const rewrite =
-        process.env[SELECTOR_ENV] === 'llm' && opts.semantic && process.env[REWRITE_ENV] !== 'off'
-          ? rewriteQuery(resolvedQuery)
-          : undefined;
       const candidates = await gatherCandidates({
         query: resolvedQuery,
         project: activeProject,
@@ -563,9 +555,7 @@ export function runCli() {
         limit: process.env[SELECTOR_ENV] === 'llm' ? Math.max(limit, SELECTOR_CANDIDATE_LIMIT) : limit,
         semantic: Boolean(opts.semantic),
         relaxed: process.env[SELECTOR_ENV] === 'llm',
-        ...(rewrite ? { expansions: rewrite.then(outcome => (outcome.failureReason ? undefined : outcome.statements)) } : {}),
       });
-      const rewriteOutcome = rewrite ? await rewrite : undefined;
       const { sources, embedMs, searchMs, semanticRan } = candidates;
       const allMemories: any[] = [...candidates.memories];
 
@@ -692,7 +682,6 @@ export function runCli() {
         ...(selection.outcome?.inputTokens !== undefined ? { selectorInputTokens: selection.outcome.inputTokens } : {}),
         ...(selection.outcome?.outputTokens !== undefined ? { selectorOutputTokens: selection.outcome.outputTokens } : {}),
         ...(selection.outcome ? { selectorLatencyMs: selection.outcome.latencyMs } : {}),
-        ...rewriteFields(rewriteOutcome),
       };
       appendSelection(record).catch(() => {});
 
@@ -728,7 +717,6 @@ export function runCli() {
         ...(selection.outcome ? { selectorLatencyMs: selection.outcome.latencyMs } : {}),
         ...(selection.outcome?.inputTokens !== undefined ? { selectorInputTokens: selection.outcome.inputTokens } : {}),
         ...(selection.outcome?.outputTokens !== undefined ? { selectorOutputTokens: selection.outcome.outputTokens } : {}),
-        ...rewriteFields(rewriteOutcome),
         unusedTokens,
       }).catch(() => {});
     });

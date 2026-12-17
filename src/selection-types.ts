@@ -100,11 +100,6 @@ export interface SelectionRecord {
   selectorInputTokens?: number;
   selectorOutputTokens?: number;
   selectorLatencyMs?: number;
-  rewriteStatements?: number;
-  rewriteInputTokens?: number;
-  rewriteOutputTokens?: number;
-  rewriteLatencyMs?: number;
-  rewriteFailure?: string;
 }
 
 /** Environment switch. `llm` enables the model selector. Anything else keeps local ranking. */

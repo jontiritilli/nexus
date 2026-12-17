@@ -52,52 +52,6 @@ describe('gatherCandidates relaxed thresholds', () => {
     expect(set.filtered.some((f) => f.reason === 'candidate cap')).toBe(true);
   });
 
-  describe('query expansions', () => {
-    const pool = Array.from({ length: 4 }, (_, i) => mem(`e${i}`));
-    beforeEach(() => {
-      vi.mocked(vault.searchMemories).mockResolvedValue([]);
-      vi.mocked(vault.listMemories).mockResolvedValue(pool);
-      vi.mocked(embeddings.embed).mockImplementation(async (text: string) => [text.length]);
-      // The original query (length 4) finds nothing useful. The restatement (length 9) finds e3 strongly.
-      vi.mocked(embeddings.searchSimilar).mockImplementation((async (_v: string, vec: number[]) =>
-        vec[0] === 9
-          ? [{ id: 'e3', score: 0.62 }, { id: 'e0', score: 0.05 }]
-          : [{ id: 'e0', score: 0.2 }, { id: 'e1', score: 0.18 }, { id: 'e2', score: 0.15 }, { id: 'e3', score: 0.12 }]) as never);
-    });
-
-    it('keeps each memory best score across the query and its restatements', async () => {
-      const set = await gatherCandidates({ query: 'stay', project: undefined, limit: 20, semantic: true, relaxed: true, expansions: ['fits well'] });
-      expect(set.semanticScores.get('e3')).toBe(0.62);
-      // The rewrite replaces rescue: a weak hit from the original query is no longer offered.
-      expect(set.semanticScores.has('e0')).toBe(false);
-      expect(set.expansionsUsed).toBe(1);
-      expect(set.memories[0].id).toBe('e3');
-    });
-
-    it('accepts a promise and ignores blank restatements', async () => {
-      const set = await gatherCandidates({ query: 'stay', project: undefined, limit: 20, semantic: true, relaxed: true, expansions: Promise.resolve(['fits well', '  ']) });
-      expect(set.expansionsUsed).toBe(1);
-      expect(set.semanticScores.get('e3')).toBe(0.62);
-    });
-
-    it('turns rescue off when a rewrite ran, even with nothing to add', async () => {
-      const set = await gatherCandidates({ query: 'stay', project: undefined, limit: 20, semantic: true, relaxed: true, expansions: [] });
-      expect(set.memories).toHaveLength(0);
-    });
-
-    it('keeps rescue on when the rewrite failed and left expansions undefined', async () => {
-      const set = await gatherCandidates({ query: 'stay', project: undefined, limit: 20, semantic: true, relaxed: true, expansions: Promise.resolve(undefined) });
-      expect(set.memories.map(m => m.id)).toEqual(['e0', 'e1', 'e2']);
-    });
-
-    it('behaves as before with no restatements', async () => {
-      const set = await gatherCandidates({ query: 'stay', project: undefined, limit: 20, semantic: true, relaxed: true });
-      expect(set.expansionsUsed).toBe(0);
-      // Fourth by similarity and below the cutoff: outside the three rescue slots.
-      expect(set.semanticScores.has('e3')).toBe(false);
-    });
-  });
-
   describe('paraphrase rescue slots', () => {
     const weak = Array.from({ length: 6 }, (_, i) => mem(`w${i}`));
     beforeEach(() => {
