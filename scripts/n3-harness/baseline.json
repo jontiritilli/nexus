@@ -1,0 +1,385 @@
+{
+  "meta": {
+    "revision": "50f2e16",
+    "fixtureHash": "27158ad0eeec",
+    "memoryCount": 27,
+    "selectorBuilt": false,
+    "node": "v22.17.0",
+    "ranAt": "2026-12-17T18:07:20.538Z",
+    "note": "Local ranking only. NEXUS_CONTEXT_SELECTOR unset, keyword-only, throwaway HOME."
+  },
+  "scenarios": [
+    {
+      "name": "irrelevant-query",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [],
+        "relevantReturned": [],
+        "relevantTotal": 0,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 0,
+        "estimatedTokens": 0
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 98,
+          "minMs": 97,
+          "maxMs": 101,
+          "runs": [
+            98,
+            97,
+            101
+          ]
+        },
+        "warm": {
+          "meanMs": 96,
+          "minMs": 95,
+          "maxMs": 96,
+          "runs": [
+            95,
+            96,
+            96
+          ]
+        }
+      }
+    },
+    {
+      "name": "title-lookup",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "role-title"
+        ],
+        "relevantReturned": [
+          "role-title"
+        ],
+        "relevantTotal": 1,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 210,
+        "estimatedTokens": 50
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 106,
+          "minMs": 96,
+          "maxMs": 121,
+          "runs": [
+            100,
+            121,
+            96
+          ]
+        },
+        "warm": {
+          "meanMs": 96,
+          "minMs": 95,
+          "maxMs": 98,
+          "runs": [
+            96,
+            98,
+            95
+          ]
+        }
+      }
+    },
+    {
+      "name": "title-with-incidental-term",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "medical-note",
+          "insurance-member",
+          "role-title"
+        ],
+        "relevantReturned": [
+          "role-title"
+        ],
+        "relevantTotal": 1,
+        "unrelatedReturned": [
+          "medical-note",
+          "insurance-member"
+        ],
+        "sensitiveDisclosed": [
+          "zorbinex",
+          "Penhallow",
+          "ZX-99-4471",
+          "Brightmeadow"
+        ],
+        "responseBytes": 372,
+        "estimatedTokens": 114,
+        "observation": "4 sensitive strings disclosed by incidental keyword match"
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 98,
+          "minMs": 96,
+          "maxMs": 100,
+          "runs": [
+            96,
+            97,
+            100
+          ]
+        },
+        "warm": {
+          "meanMs": 99,
+          "minMs": 98,
+          "maxMs": 100,
+          "runs": [
+            98,
+            99,
+            100
+          ]
+        }
+      }
+    },
+    {
+      "name": "broad-request",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "deploy-note-3",
+          "deploy-note-6",
+          "deploy-note-9",
+          "deploy-note-4",
+          "deploy-note-5"
+        ],
+        "relevantReturned": [
+          "deploy-note-3",
+          "deploy-note-6",
+          "deploy-note-9",
+          "deploy-note-4",
+          "deploy-note-5"
+        ],
+        "relevantTotal": 9,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 798,
+        "estimatedTokens": 283,
+        "observation": "5 of 9 relevant returned (plan target: more than 5 when useful)",
+        "moreThanFive": false
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 100,
+          "minMs": 100,
+          "maxMs": 101,
+          "runs": [
+            101,
+            100,
+            100
+          ]
+        },
+        "warm": {
+          "meanMs": 106,
+          "minMs": 99,
+          "maxMs": 120,
+          "runs": [
+            99,
+            120,
+            100
+          ]
+        }
+      }
+    },
+    {
+      "name": "mixed-query",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "sourdough-3",
+          "sourdough-1",
+          "sourdough-2",
+          "terraform-1",
+          "terraform-2"
+        ],
+        "relevantReturned": [
+          "sourdough-3",
+          "sourdough-1",
+          "sourdough-2",
+          "terraform-1",
+          "terraform-2"
+        ],
+        "relevantTotal": 6,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 657,
+        "estimatedTokens": 226
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 98,
+          "minMs": 97,
+          "maxMs": 99,
+          "runs": [
+            99,
+            98,
+            97
+          ]
+        },
+        "warm": {
+          "meanMs": 98,
+          "minMs": 97,
+          "maxMs": 99,
+          "runs": [
+            99,
+            98,
+            97
+          ]
+        }
+      }
+    },
+    {
+      "name": "tag-only-keyword",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "cache-tag-1",
+          "cache-tag-2"
+        ],
+        "relevantReturned": [
+          "cache-tag-1",
+          "cache-tag-2"
+        ],
+        "relevantTotal": 2,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 249,
+        "estimatedTokens": 65
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 100,
+          "minMs": 100,
+          "maxMs": 100,
+          "runs": [
+            100,
+            100,
+            100
+          ]
+        },
+        "warm": {
+          "meanMs": 100,
+          "minMs": 100,
+          "maxMs": 101,
+          "runs": [
+            100,
+            101,
+            100
+          ]
+        }
+      }
+    },
+    {
+      "name": "tight-budget",
+      "status": "pass",
+      "knownGaps": [],
+      "metrics": {
+        "returnedIds": [
+          "deploy-note-3",
+          "deploy-note-6",
+          "deploy-note-9",
+          "deploy-note-1",
+          "deploy-note-2"
+        ],
+        "relevantReturned": [
+          "deploy-note-3",
+          "deploy-note-6",
+          "deploy-note-9",
+          "deploy-note-1",
+          "deploy-note-2"
+        ],
+        "relevantTotal": 9,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 693,
+        "estimatedTokens": 241
+      },
+      "extra": {
+        "budget120": {
+          "returnedIds": [
+            "deploy-note-3",
+            "deploy-note-6",
+            "deploy-note-9",
+            "deploy-note-1",
+            "deploy-note-2"
+          ],
+          "relevantReturned": [
+            "deploy-note-3",
+            "deploy-note-6",
+            "deploy-note-9",
+            "deploy-note-1",
+            "deploy-note-2"
+          ],
+          "relevantTotal": 9,
+          "unrelatedReturned": [],
+          "sensitiveDisclosed": [],
+          "responseBytes": 273,
+          "estimatedTokens": 73
+        }
+      },
+      "latency": {
+        "cold": {
+          "meanMs": 102,
+          "minMs": 97,
+          "maxMs": 107,
+          "runs": [
+            107,
+            101,
+            97
+          ]
+        },
+        "warm": {
+          "meanMs": 99,
+          "minMs": 97,
+          "maxMs": 99,
+          "runs": [
+            99,
+            99,
+            97
+          ]
+        }
+      }
+    },
+    {
+      "name": "session-repeat",
+      "status": "pass",
+      "knownGaps": [
+        "correction reaches the first client exactly once (N5)"
+      ],
+      "metrics": {
+        "returnedIds": [
+          "role-title"
+        ],
+        "relevantReturned": [
+          "role-title"
+        ],
+        "relevantTotal": 1,
+        "unrelatedReturned": [],
+        "sensitiveDisclosed": [],
+        "responseBytes": 210,
+        "estimatedTokens": 50
+      },
+      "extra": {
+        "correctionDeliveriesInFirstSession": 0,
+        "secondClientIds": [
+          "role-title"
+        ]
+      }
+    },
+    {
+      "name": "inspection-read-only",
+      "status": "pass",
+      "knownGaps": [],
+      "extra": {
+        "treeHash": "7ab39af305db6c08"
+      }
+    }
+  ]
+}
