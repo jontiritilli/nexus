@@ -1,6 +1,6 @@
 # Decision: Two injection policies and compact-first search
 
-Date: 2026-12-18
+Landed on `main` on December 17, 2026. The [work package history](../plans/n4-work-plan.md#delivery-and-verification) lists the commits and acceptance results.
 
 Parent: [N4 work plan](../plans/n4-work-plan.md) and [N4 in the tracker](../plans/local-first-enhancements.md#n4-focus-personal-recall-on-relevant-facts).
 
@@ -43,4 +43,6 @@ Retire the `never` injection policy. Keep `automatic` and `on_request`. Agents r
 
 ## Verification
 
-A functional harness compares response size and returned IDs against a baseline captured before the change. A title lookup returns the role summary and no unrelated body. An old vault migrates, repeats as a no-op, and rolls back.
+All 11 [functional scenarios](../../scripts/n4-harness/README.md) passed at `acba776`. Compact search retained the role summary and omitted unrelated bodies. A benefits comparison fetched both plans individually. These two follow-up reads increased the total response from 1,468 bytes for one full search to 2,392 bytes for compact search plus both reads. The extra cost buys control over which bodies enter the conversation.
+
+The migration rehearsal used a disposable synthetic vault. The [owner workflow](../audit-and-repair.md#migrating-legacy-never-policies) remains a separate reviewed action.

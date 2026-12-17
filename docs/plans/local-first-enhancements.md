@@ -1,6 +1,6 @@
 # Nexus enhancement plan
 
-Draft for review · December 17, 2026 · Baseline `main` at `7ac9b74` · N1 and N2 landed at `383358a`
+Delivery tracker · December 17, 2026 · Baseline `7ac9b74` · Reviewed through `acba776`
 
 ## Product direction
 
@@ -53,15 +53,15 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 |---|---|---|---|---|
 | N1 | Protect existing setup | None | Small | Landed |
 | N2 | Correct the documentation and navigation | None | Small | Landed |
-| N3 | Select and inspect context under one budget | None | Large | Landed (recall follow-up open) |
-| N4 | Focus personal recall on relevant facts | N3 | Medium | In review |
+| N3 | Select and inspect context under one budget | None | Large | Landed, paraphrase recall open |
+| N4 | Focus personal recall on relevant facts | N3 | Medium | Landed |
 | N5 | Resend corrected facts once | N3 | Small | Landed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
 | N7 | Autonomous memory lifecycle | N4, N5 | Large | Direction agreed |
 | N8 | Interactive setup, diagnosis, and maintenance | N1, N6 | Medium | Setup direction agreed |
 | N9 | Add GitHub Copilot for LLM tasks | Shared configuration with N8 | Medium | Capability agreed |
 
-Start with N1 because setup can discard existing configuration. N2 can proceed alongside it. Capture the N3 baseline before introducing model selection. Use the existing provider first and extend the same interface in N9. N4 and N5 can then proceed independently. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) after N5, especially features that add injection triggers.
+N1 through N5 have landed. N6 can start independently. The [N3 evaluation](#candidate-coverage) identifies a recall gap to address before N7 relies on search to resolve conflicting facts. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) before adding more injection triggers.
 
 ## N1. Protect existing setup
 
@@ -94,24 +94,32 @@ First correct the existing pages in place. Keep published paths working while na
 
 **Agreed.** Combine keyword and semantic matches. Let the LLM decide which facts are worth including and how much detail each needs. Stop when another item adds little value, even when space remains. A single source may supply every selected memory. There is no required result count or quota per source.
 
-**Delivered (2026-12-17).** Shared candidate gathering, `runSelection` with the model selector behind `NEXUS_CONTEXT_SELECTOR=llm` (3 second abort, no retries, short handles, local fallback with a recorded reason), the `~/.nexus/selections.jsonl` log, `inspect-injection --replay` and `--simulate` (read-only), the recalibrated token estimator, and a 2,200 token default budget. The functional harness (`pnpm harness:n3`) runs 21 scenarios. On the 30-query synthetic eval, llm plus semantic reached precision 0.92, recall 0.47 and 1.00 on irrelevant queries, against 0.48, 0.45 and 0.20 for local ranking.
+**Landed.** Shared selection and local fallback shipped in `97f50f4`. The hook and inspection paths use it as of `5034bd5`. Model selection is opt-in with `NEXUS_CONTEXT_SELECTOR=llm`. The default delivery budget is 2,200 estimated tokens. The provider gets short handles and summaries, with a three-second timeout. Use `inspect-injection --replay` to review a recorded delivery or `--simulate` for a fresh model selection. All 21 [N3 harness scenarios](../../scripts/n3-harness/README.md) passed in local QA.
 
-**Open follow-up.** Recall is bound by candidate generation: 42 of 68 gold memories were never offered, because of the hard-coded 0.5 semantic cutoff and the keyword relevance floor. Decision needed: relax both when the selector is on. Tradeoff: more summaries, including sensitive ones, reach the provider. Summary-to-full upgrade and correction resend move to N5.
+### Candidate coverage
 
-**Proposed implementation**
+The earlier 42 misses came from applying local thresholds to a pool of 20. The opt-in selector already lowers the semantic cutoff from 0.50 to 0.30 and the weighted keyword floor from the greater of 8 or 40% of the best score to the greater of 3 or 15%. Both paths retain the earlier raw keyword filter. See [context injection](../memory-management.md#optional-model-selection).
 
-1. Extract one selection path from `context` and `inspect-injection`. Capture the baseline first. Apply scope, lifecycle, visibility, relevance, citation, and session checks before model selection. Deduplicate by canonical ID and retain both match signals. Bound internal search work independently of the output budget. Preserve explicit result limits for standalone search callers.
-2. Account for standing instructions, headings, and citation warnings within the same injection budget. Give the selector the remaining allowance and a compact list of eligible IDs, summaries, relevance signals, and costs for brief and full versions. Keep the candidate list out of the user conversation.
-3. Ask the configured LLM for ordered IDs and a choice of full text, stored summary, or omission. Accept an empty selection. Render only validated vault content. Reject unknown, duplicate, stale, or ineligible IDs. Recount the final block and downgrade or drop lower-priority items until it fits. Never add weak matches to fill remaining space.
-4. Use the target tokenizer where available. Label estimates when exact counting is unavailable. The current four-characters-per-token approximation can undercount code and multilingual text. Test a conservative fallback against representative tokenizers.
-5. If the provider is unavailable, times out, or returns unusable output, use local ranking with the same relevance checks and budget. Record the fallback reason. Measure model input cost and added latency separately from delivered tokens. Document which query and candidate details reach the configured provider.
-6. Let inspection replay a recorded selection against matching revisions and session state. Label fresh simulations separately because model choices may vary. Report included and omitted IDs, representation, token use, and unused allowance. Keep inspection read-only. Record access and session updates only for delivered items.
+Local replay used the same 30 synthetic queries, 50 fictional records, MiniLM embeddings, semantic search, and a search limit of 20 for both runs. The 68 expected matches count query and memory pairs. Candidate coverage measures which pairs reached selection, before the model chose what to deliver.
 
-**Acceptance.** Exercise the CLI and hook with a deterministic model fixture. An irrelevant query selects zero memories. A title lookup selects one despite spare capacity. A broad request can select more than five useful hits from a single source. A mixed query emits each ID once. Test tight budgets, oversized model selections, malformed responses, provider failure, partial citation warnings, and session repeats. Verify the final rendered block fits, replay matches delivery, and inspection leaves access and session state untouched.
+| Search settings | Expected matches offered | Missed | Total candidates | Unrelated confidential candidates |
+|---|---:|---:|---:|---:|
+| Local thresholds at depth 20 | 26/68 | 42 | 82 | 8 |
+| Current model thresholds | 41/68 | 27 | 124 | 11 |
+
+All nine confidential fixtures explicitly allowed automatic injection. The last column counts offers outside both expected and acceptable matches. The replay used local scoring only. Two saved model runs on the same fixture delivered 39 and 40 expected matches, respectively. Those historical results predate the local follow-up below.
+
+**Local follow-up, pending review.** The 30 queries never filled the candidate pool. A separate 25-record test reproduced a lost match ranked first by semantic similarity and 13th by keyword. The fix lets that record compete for a semantic slot and carries both scores once. It preserves the 20-candidate default, the eligibility checks, and the shared output budget.
+
+**Still open.** The model path offered 8/8 narrow, 21/35 broad, 12/18 mixed, and 0/7 paraphrased matches. All 27 misses scored below 0.30 semantically. Simulating 0.25 recovered only three more expected pairs while increasing offers from 124 to 140. Keep the current cutoff for this fix. Evaluate paraphrase retrieval separately and measure both delivered recall and the extra summaries sent to the provider.
+
+**Paraphrase spike, pending review.** No local model separates paraphrased matches from noise by score. On the 50-record fixture, MiniLM, bge-small, gte-small, e5-small and mpnet all gave irrelevant queries a top score as high as the paraphrase matches, and an MS MARCO cross-encoder ranked them worse than MiniLM. Rank is the usable signal: MiniLM puts every paraphrase match in the top 5 of 50, and mpnet in the top 3 at about 18 times the model size. In selector mode, the top 3 semantic hits above a 0.10 floor are now offered even below the 0.30 cutoff, and the selector decides. Local-only injection is unchanged. A full selector replay delivered 5/7 paraphrase matches (was 0/7), lifted macro recall from 0.58 to 0.79, and kept precision at 0.88. Irrelevant queries still delivered nothing and the mean offered stayed near 5.5. One new confidential delivery appeared: a salary record for "Where do I earn my living?". The two remaining misses, p03 and p05, were offered but not picked or ranked outside the top 3. The window does not hold as the vault grows. `pnpm harness:paraphrase` pads the fixture with distractors: rescue offers 5/7 paraphrase matches at 50 records and 2/7 at 200 and 500, because the missed matches rank 40 to 99 by semantic similarity. Offline, mpnet, bge-small and gte-small also lose most matches at 500 records (mpnet is best, with matches at ranks 1, 1, 2, 9, 10 and 49). Rescue slots are a small-vault gain, not a fix.
+
+**Prompt rewrite, pending review.** In selector mode with `--semantic`, a small model call restates the prompt as up to four memory-style facts, and each is searched alongside the prompt. A memory keeps its best score. When the rewrite succeeds it replaces the rescue slots, which stay as the fallback. On the 500-record synthetic vault with the real selector, paraphrase delivery rose from 0.17 to 1.00 and macro recall from 0.63 to 0.86, with precision steady at 0.80 to 0.82. Cost per prompt: the rewrite used 210 input and 68 output tokens, and selector input grew from 740 to 1,070 because the pool averaged 14.2 candidates instead of 8.8. Net about 540 more input and 76 more output tokens, and about 1.1 seconds more wall time (1.6 to 2.8 seconds). `pnpm harness:paraphrase` replays recorded rewrites offline: 6/7 paraphrase matches at 50, 200 and 500 records (2/7 at 200 and 500 without it).
 
 ## N4. Focus personal recall on relevant facts
 
-Status: implemented, in review. The [work plan](n4-work-plan.md) holds the settled decisions and work packages. The [decision record](../decisions/n4-injection-policies.md) gives the rationale.
+**Landed.** N4 shipped on `main` through `ff96818`. All 11 functional scenarios passed, including migration, repeat apply checks, and rollback in a synthetic vault. See [delivery and verification](n4-work-plan.md#delivery-and-verification) and the [decision record](../decisions/n4-injection-policies.md).
 
 **Agreed.** Agents store and retrieve personal information as needed for the task. There is no confirmation step. Two policies remain: `automatic` and `on_request`. An agent can deliberately retrieve either one. Only `automatic` records qualify for prompt injection. `never` is retired. Apply the autonomous removal rules in N7.
 

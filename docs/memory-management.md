@@ -204,11 +204,12 @@ It selects eligible memories in global and active project scope using the
 first 400 characters of the prompt. Prompts under three characters skip
 both searches. Core cards can still appear.
 
-1. **Keyword search** retrieves up to five matches by default. Nexus applies
+1. **Keyword search** retrieves up to five matches by default in local mode. Nexus applies
    the [prompt relevance floor](#relevance-floor) after keyword ranking.
 2. **Semantic search** adds distinct matches in similarity order after
    keyword matches. It requests up to `max(10 × limit, 50)` candidates
-   and requires similarity and confidence of at least 0.5. Multiple chunks
+   and requires similarity of at least 0.5 in local mode. Both modes require
+   confidence of at least 0.5. Multiple chunks
    of a memory collapse to one result. The keyword limit does not cap
    the final number of semantic matches.
 3. **Citation and session checks** withhold records whose resolvable
@@ -232,11 +233,30 @@ By default Nexus ranks locally. Set `NEXUS_CONTEXT_SELECTOR=llm` to let the
 configured provider choose which eligible memories to include and whether each
 appears in full or as its summary, within the same budget. This is opt-in.
 
-The provider receives the query and, for each candidate, the ID, type,
-summary, keyword and semantic signals, and the estimated token cost of the
-full and summary forms. It never receives memory bodies. The call has a 3
-second timeout. On timeout, provider failure, or unusable output, Nexus falls
-back to local ranking and records the reason. Every delivery writes a record
+Model selection and `--simulate` gather a wider pool. The candidate limit is
+the greater of 20 and `--limit`. The weighted keyword floor is the greater
+of 3 and 15% of the best score. Semantic matches need a score of at least
+0.30. The earlier raw keyword filter, visibility rules, and confidence
+checks still apply. If the pool overflows, Nexus reserves 60% of the slots
+for keyword hits, fills from semantic rank, then uses spare slots for
+remaining keyword hits. A record matching both searches occupies one slot
+and carries both scores. The token budget governs final delivery.
+
+With the selector and `--semantic` on, a second small call first restates the
+prompt as up to four short memory-style facts (for example, "The user has food
+allergies" for "which foods should I avoid"). Nexus searches each restatement
+and keeps every memory's best score. This finds paraphrases that embedding
+distance misses once a vault holds a few hundred records. The call has a
+two-second timeout and sees only the prompt, never vault content. If it fails,
+the original query runs alone with up to three below-cutoff semantic hits
+offered as a fallback. Set `NEXUS_QUERY_REWRITE=off` to skip it. On a 500-record
+synthetic vault it added about 280 tokens and 1.3 seconds per prompt, and
+raised selector input by about 330 tokens because more candidates were offered.
+
+The provider receives the query and each candidate's short handle, type,
+summary, match signals, and estimated cost for each rendering. The call has
+a three-second timeout. On failure, Nexus ranks the wider pool locally and
+records the reason. Every delivery writes a record
 to `~/.nexus/selections.jsonl` (newest 200 kept, mode 600) with the query,
 offered IDs and revisions, delivered forms, and token counts. Metrics carry
 the selection ID, mode, fallback reason, selector latency and tokens, and
@@ -289,7 +309,7 @@ adds nothing.
 
 ### Relevance floor
 
-Keyword matches are dropped when they score below 8, or below 40% of the best match for that prompt,
+In local mode, keyword matches are dropped when they score below 8, or below 40% of the best match for that prompt,
 whichever is higher. On the live vault a precise prompt scores its best matches 40 to 60 and a vague
 one 3 to 20, so the floor removes the weak tail and leaves the strong head. Override with
 `NEXUS_CONTEXT_MIN_SCORE` and `NEXUS_CONTEXT_RELATIVE_SCORE` (a number from 0 to 1).

@@ -114,9 +114,10 @@ nexus session-start                  # SessionStart event on stdin
 
 Both query commands accept `--project`, `--semantic`, `-n, --limit` (default 5),
 and `--budget` (default 2,200 estimated tokens, configurable via
-`NEXUS_CONTEXT_BUDGET`). The limit bounds keyword candidates and influences
+`NEXUS_CONTEXT_BUDGET`). In local mode the limit bounds keyword candidates and influences
 how many vector candidates Nexus retrieves. The final number of semantic
-matches can exceed that limit.
+matches can exceed that limit. [Model selection](memory-management.md#optional-model-selection)
+and `--simulate` use the greater of 20 and `--limit` as a combined candidate cap.
 
 `context` records accesses for delivered memories, including manual calls.
 Hook events with a session ID enable deduplication by revision: a memory is

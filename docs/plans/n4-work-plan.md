@@ -1,10 +1,26 @@
 # N4 work plan: focus personal recall on relevant facts
 
-Status 2026-12-18: implemented and merged into the working tree, in review, not committed. Approved with the decisions below. Parent: [N4 in the local-first tracker](local-first-enhancements.md#n4-focus-personal-recall-on-relevant-facts).
+N4 landed on `main` on December 17, 2026. See [N4 in the local-first tracker](local-first-enhancements.md#n4-focus-personal-recall-on-relevant-facts) and the [decision record](../decisions/n4-injection-policies.md).
+
+## Delivery and verification
+
+| Work package | Commit |
+|---|---|
+| WP-E, functional harness and baseline | `be769ca` |
+| WP-A, policies and compatibility | `3a17946` |
+| WP-B, reviewed migration | `c9d5a4e` |
+| WP-C, compact MCP search | `84b24fd` |
+| WP-D, reference and migration documentation | `ff96818` |
+
+At `acba776`, all 11 [functional scenarios](../../scripts/n4-harness/README.md) passed with zero skips. The synthetic vault contained 14 records, including five with the legacy policy. A reviewed apply migrated all five. A second preview found no work, and rollback restored the original bytes. The [migration walkthrough](../audit-and-repair.md#migrating-legacy-never-policies) covers running this workflow on a separate vault.
+
+The title query retained the role ID in both searches. Compared with the pre-N4 fixture baseline, the keyword response fell from 355 to 252 bytes and the semantic response from 1,424 to 807 bytes. The semantic response included zero of the three sensitive body markers previously returned. Unrelated summaries can still appear.
+
+**Local follow-up, pending review.** Editing a record after indexing could leave its archived summary in a duplicate suggestion. The guard now checks the current Markdown record for visibility and project scope. Regression coverage includes archived, expired, moved, and valid matches. A compiled MCP test confirmed that an active duplicate blocks a save and an archived one permits it without disclosing its summary.
 
 ## What the code did before N4
 
-| Area | Current behavior | Where |
+| Area | Pre-N4 behavior | Where |
 |---|---|---|
 | Policies | `automatic`, `on_request`, `never` | `src/memory-schema.ts` |
 | Defaults | `normal` gives `automatic`, `personal` gives `on_request`, `confidential` and `restricted` give `never` | `defaultInjectionPolicy` |
@@ -15,13 +31,13 @@ Status 2026-12-18: implemented and merged into the working tree, in review, not 
 | Credential audit | `sensitive-content` action sets `restricted` plus `never` | `src/audit.ts` |
 | Extraction | Prompt and validator forbid making `injection_policy` less restrictive | `src/extract.ts`, `src/extraction-actions.ts` |
 
-So agents can already read `on_request` personal records without a prompt. The real N4 work is three things:
+Agents could already read `on_request` personal records without a prompt. N4 had three goals.
 
 1. Retire `never` and migrate existing records.
 2. Make deliberate search compact first, so a title lookup does not load unrelated bodies.
 3. Prove both with a baseline comparison and a functional harness.
 
-## Decisions (settled 2026-12-18)
+## Settled decisions
 
 | # | Decision |
 |---|---|
@@ -35,9 +51,7 @@ So agents can already read `on_request` personal records without a prompt. The r
 
 Backfill rules from the memory-enhancements plan apply to WP-B: provenance source `backfill:N4`, snapshot and rollback, rehearse on a copied vault, never hard delete, and a missing policy means legacy, not invalid.
 
-## Work packages
-
-Run in separate worktrees, then one advisor merges, runs the full suite, and reviews scope. No commits before your review.
+## Original work packages
 
 **Shared contract (fixed now so packages can run in parallel).** `src/memory-schema.ts` exports `MEMORY_INJECTION_POLICIES = ['automatic', 'on_request']`, `LEGACY_NEVER = 'never'`, and `normalizeInjectionPolicy(value)` which maps `never` to `on_request`. WP-A owns this file. Other packages import from it and must not edit it.
 
@@ -84,7 +98,7 @@ Run in separate worktrees, then one advisor merges, runs the full suite, and rev
 - Scenarios: save and recall a personal fact with no confirmation step. Title lookup returns the role summary and no unrelated body. Benefits comparison fetches the needed bodies through `get_memory`. Old vault migration preview, apply, repeat, rollback. Index rebuild matches Markdown scanning for both retrieval paths. Sentinel strings for sensitive fixtures never appear in output they should not.
 - Add `pnpm harness:n4` and a README like the N3 one. Report size and recall deltas against baseline.
 
-## Order and risk
+## Original sequence and risks
 
 1. You settle D1 to D7.
 2. WP-E baseline runs first (read-only against `main`).
