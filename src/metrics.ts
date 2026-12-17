@@ -31,6 +31,15 @@ export interface InjectionRecord {
   carriedIds?: string[];
   /** Retrieved memories left out because the session already received them. */
   repeatsSkipped?: number;
+  /** Links to the selection log record for replay. */
+  selectionId?: string;
+  selectorMode?: 'llm' | 'local';
+  selectorFallbackReason?: string;
+  selectorLatencyMs?: number;
+  selectorInputTokens?: number;
+  selectorOutputTokens?: number;
+  /** Budget minus delivered tokens (estimated). */
+  unusedTokens?: number;
 }
 
 export interface SessionSummary {
