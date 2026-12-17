@@ -48,15 +48,16 @@ import { prepareClaudeHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import {
   DEFAULT_CONTEXT_BUDGET_TOKENS,
-  applyRelevanceFloor,
-  buildContextBlock,
   estimateTokens,
   filterByCitations,
   mergeSemanticHits,
-  relevanceFloorFromEnv,
-  type ContextSection,
 } from '../context.js';
 import { createCitationChecker } from '../citations.js';
+import { gatherCandidates, signalsFor } from '../select-context.js';
+import { runSelection } from '../context-selector.js';
+import { appendSelection, newSelectionId, readSelection } from '../selection-log.js';
+import { replaySelection } from '../selection-replay.js';
+import { SELECTOR_CANDIDATE_LIMIT, SELECTOR_ENV, type SelectionRecord } from '../selection-types.js';
 import { activeCards, cardPath, readCard, seedCard, writeCard } from '../cards.js';
 import { formatInspection, type InspectionResult } from './inspect-injection.js';
 import { checkDreamGate, readDreamRuns, resolveDreamConfig, runDream, type DreamRun } from '../dream.js';
@@ -512,7 +513,7 @@ export function runCli() {
       'Include project-scoped memories alongside global',
     )
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
-    .option('--budget <tokens>', `Token budget for injected context (default ${DEFAULT_CONTEXT_BUDGET_TOKENS}, or NEXUS_CONTEXT_BUDGET)`)
+    .option('--budget <tokens>', `Estimated token budget for injected context (default ${DEFAULT_CONTEXT_BUDGET_TOKENS}, or NEXUS_CONTEXT_BUDGET)`)
     .option('--no-dedupe', 'Send every memory each turn, even ones this session already received (or NEXUS_INJECT_DEDUPE=off)')
     .action(async (query: string | undefined, opts) => {
       const startMs = Date.now();
@@ -538,58 +539,16 @@ export function runCli() {
       const budgetTokens = parsePositiveInt(
         opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
       );
-      const sources = new Map<string, ContextSection>();
-
-      // Keyword search when query is meaningful
-      const allMemories: any[] = [];
-      const seen = new Set<string>();
-      let embedMs: number | undefined;
-      let searchMs: number | undefined;
-      let semanticRan = false;
-
-      if (resolvedQuery.length >= 3) {
-        const kwResults = await searchMemories(resolvedQuery, {
-          limit,
-          scopeProject: activeProject,
-          visibility: 'automatic',
-        });
-        // The weak tail of keyword matches adds tokens, not relevance.
-        for (const m of applyRelevanceFloor(kwResults, relevanceFloorFromEnv())) {
-          allMemories.push(m);
-          seen.add(m.id);
-          sources.set(m.id, 'keyword');
-        }
-
-        if (opts.semantic) {
-          const vaultPath = await getVaultPath();
-          const allMems = await listMemories({
-            scopeProject: activeProject,
-            visibility: 'automatic',
-          });
-
-          const embedStart = Date.now();
-          const queryVec = await embed(resolvedQuery);
-          embedMs = Date.now() - embedStart;
-
-          const searchStart = Date.now();
-          // Search wider, then hydrate only IDs from the active scope. This
-          // avoids leaking another project's vectors into injected context.
-          const hits = await searchSimilar(vaultPath, queryVec, {
-            limit: Math.max(limit * 10, 50),
-            scopeProject: activeProject,
-            visibility: 'automatic',
-          });
-          searchMs = Date.now() - searchStart;
-
-          const memMap = new Map(allMems.map((m) => [m.id, m]));
-          const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'automatic');
-          for (const m of semanticHits) {
-            allMemories.push(m);
-            sources.set(m.id, 'semantic');
-          }
-          semanticRan = true;
-        }
-      }
+      const candidates = await gatherCandidates({
+        query: resolvedQuery,
+        project: activeProject,
+        // The selector needs a wider pool than the local result cap.
+        limit: process.env[SELECTOR_ENV] === 'llm' ? Math.max(limit, SELECTOR_CANDIDATE_LIMIT) : limit,
+        semantic: Boolean(opts.semantic),
+        relaxed: process.env[SELECTOR_ENV] === 'llm',
+      });
+      const { sources, embedMs, searchMs, semanticRan } = candidates;
+      const allMemories: any[] = [...candidates.memories];
 
       // Core cards provide always-injected directives; weight boosts relevance in search.
       const cards = await activeCards(await getVaultPath(), activeProject);
@@ -635,15 +594,23 @@ export function runCli() {
         return;
       }
 
-      const block = buildContextBlock(fresh, {
-        budgetTokens: budgetTokens,
+      const selection = await runSelection({
+        query: resolvedQuery,
+        memories: fresh,
+        signals: signalsFor(candidates),
         sources,
         card: cardAlreadySent ? [] : cardLines,
         annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
+        budgetTokens,
+        enabled: process.env[SELECTOR_ENV] === 'llm',
       });
-      if (!block.included.length && !block.cardLines) return;
+      const { block } = selection;
+      // An empty model decision still costs a call, so it is logged for cost and replay.
+      const empty = !block.included.length && !block.cardLines;
+      if (empty && !selection.outcome) return;
       const included = new Set(block.included);
 
+      if (!empty) {
       // Inspection commands are read-only; only memories actually injected
       // into a model context count as accesses.
       await Promise.allSettled(
@@ -667,8 +634,43 @@ export function runCli() {
             }) + '\n'
           : lines.join('\n') + '\n',
       );
+      }
 
-      if (dedupe && sessionId) {
+      const selectionId = newSelectionId();
+      const unusedTokens = Math.max(0, budgetTokens - block.tokens);
+      const summarizedIds = new Set(block.summarized);
+      const record: SelectionRecord = {
+        selectionId,
+        ts: new Date().toISOString(),
+        ...(sessionId ? { sessionId } : {}),
+        ...(activeProject ? { project: activeProject } : {}),
+        query: resolvedQuery,
+        budgetTokens,
+        semantic: semanticRan,
+        mode: selection.mode,
+        ...(selection.fallbackReason ? { fallbackReason: selection.fallbackReason } : {}),
+        ...(selection.outcome?.model ? { model: selection.outcome.model } : {}),
+        offered: selection.offered.map((c) => ({ id: c.id, revision: c.revision, signals: c.signals })),
+        ...(selection.rawPicks ? { rawPicks: selection.rawPicks } : {}),
+        delivered: selection.fitted.picks
+          .filter((pick) => included.has(pick.id))
+          .map((pick) => {
+            const offered = selection.offered.find((c) => c.id === pick.id);
+            const form = summarizedIds.has(pick.id) ? 'summary' : pick.form;
+            return { id: pick.id, form, tokens: (form === 'summary' ? offered?.summaryTokens : offered?.fullTokens) ?? 0 };
+          }),
+        dropped: selection.fitted.dropped,
+        repeatsSkipped: (allMemories as Memory[]).filter((m) => alreadySent.has(m.id)).map((m) => m.id),
+        tokens: block.tokens,
+        unusedTokens,
+        estimated: true,
+        ...(selection.outcome?.inputTokens !== undefined ? { selectorInputTokens: selection.outcome.inputTokens } : {}),
+        ...(selection.outcome?.outputTokens !== undefined ? { selectorOutputTokens: selection.outcome.outputTokens } : {}),
+        ...(selection.outcome ? { selectorLatencyMs: selection.outcome.latencyMs } : {}),
+      };
+      appendSelection(record).catch(() => {});
+
+      if (dedupe && sessionId && !empty) {
         await saveSessionInjections(sessionId, {
           memoryIds: [...alreadySent, ...block.included],
           // A card cut short by the budget is retried next turn.
@@ -694,100 +696,106 @@ export function runCli() {
         ...(embedMs !== undefined ? { embedMs } : {}),
         ...(searchMs !== undefined ? { searchMs } : {}),
         semantic: semanticRan,
+        selectionId,
+        selectorMode: selection.mode,
+        ...(selection.fallbackReason ? { selectorFallbackReason: selection.fallbackReason } : {}),
+        ...(selection.outcome ? { selectorLatencyMs: selection.outcome.latencyMs } : {}),
+        ...(selection.outcome?.inputTokens !== undefined ? { selectorInputTokens: selection.outcome.inputTokens } : {}),
+        ...(selection.outcome?.outputTokens !== undefined ? { selectorOutputTokens: selection.outcome.outputTokens } : {}),
+        unusedTokens,
       }).catch(() => {});
     });
 
   program
-    .command('inspect-injection <query>')
-    .description('Show what would be injected for a query without actually injecting')
+    .command('inspect-injection [query]')
+    .description('Show what would be injected for a query without actually injecting (read-only)')
     .option('--semantic', 'Include vector similarity search')
     .option('--project <project>', 'Include project-scoped memories')
     .option('-n, --limit <n>', 'Max keyword/semantic results', '5')
     .option('--budget <tokens>', `Token budget (default ${DEFAULT_CONTEXT_BUDGET_TOKENS})`)
-    .action(async (query: string, opts) => {
-      const resolvedQuery = query.trim();
-      const activeProject = opts.project
-        ? normalizeProjectId(opts.project)
-        : deriveProjectFromCwd(process.cwd()).project;
+    .option('--replay <selectionId>', 'Re-render a recorded selection against current memories')
+    .option('--simulate', 'Run a fresh simulation with the model selector enabled')
+    .action(async (query: string | undefined, opts) => {
+      if (opts.replay && opts.simulate) {
+        console.error('Use either --replay or --simulate, not both.');
+        process.exit(1);
+      }
+      const cwdProject = deriveProjectFromCwd(process.cwd()).project;
+
+      if (opts.replay) {
+        const record = await readSelection(String(opts.replay));
+        if (!record) {
+          console.error(`No recorded selection "${opts.replay}".`);
+          process.exit(1);
+        }
+        const replayProject = record.project ?? (opts.project ? normalizeProjectId(opts.project) : cwdProject);
+        const current = new Map<string, Memory>();
+        for (const offer of record.offered) {
+          const memory = await getMemory(offer.id);
+          if (memory) current.set(offer.id, memory);
+        }
+        const checker = createCitationChecker();
+        const cards = await activeCards(await getVaultPath(), replayProject);
+        const replay = await replaySelection(record, {
+          memories: current,
+          card: cards.flatMap((card) => card.lines),
+          annotate: (memory) => (checker(memory).status === 'partial' ? ' (cited code changed; verify)' : ''),
+          ...(opts.budget ? { budgetTokens: parsePositiveInt(opts.budget) } : {}),
+        });
+        const changedIds = new Set(replay.changed);
+        const recordedTokens = new Map(record.delivered.map((d) => [d.id, d.tokens]));
+        const result: InspectionResult = {
+          mode: 'replay',
+          selectionId: record.selectionId,
+          selectorMode: record.mode,
+          ...(record.fallbackReason ? { fallbackReason: record.fallbackReason } : {}),
+          query: record.query,
+          budgetTokens: replay.budgetTokens,
+          actualTokens: replay.tokens,
+          unusedTokens: replay.unusedTokens,
+          included: replay.delivered.map((d) => ({
+            id: d.id,
+            form: d.form,
+            ...(recordedTokens.has(d.id) ? { tokens: recordedTokens.get(d.id) } : {}),
+            ...(changedIds.has(d.id) ? { changed: true } : {}),
+          })),
+          omitted: replay.omitted,
+          changed: replay.changed,
+          missing: replay.missing,
+          parity: replay.parity,
+          recordedTokens: replay.recordedTokens,
+          cardLines: replay.block.cardLines,
+          cardTokens: replay.block.sectionTokens.card ?? 0,
+          keywordMatches: [],
+          semanticMatches: [],
+          filtered: [],
+          sectionTokens: replay.block.sectionTokens,
+        };
+        console.log(formatInspection(result));
+        return;
+      }
+
+      const resolvedQuery = (query ?? '').trim();
+      if (!resolvedQuery) {
+        console.error('A query is required unless --replay is given.');
+        process.exit(1);
+      }
+      const activeProject = opts.project ? normalizeProjectId(opts.project) : cwdProject;
 
       const limit = parseInt(opts.limit);
       const budgetTokens = parsePositiveInt(
         opts.budget ?? process.env.NEXUS_CONTEXT_BUDGET ?? String(DEFAULT_CONTEXT_BUDGET_TOKENS),
       );
 
-      const sources = new Map<string, ContextSection>();
-      const allMemories: Array<Memory & { score: number }> = [];
-      const seen = new Set<string>();
-      const filtered: Array<{ id: string; summary: string; reason: string; details?: string }> = [];
-
-      // Keyword search
-      let kwResults: Array<Memory & { score: number }> = [];
-      if (resolvedQuery.length >= 3) {
-        kwResults = await searchMemories(resolvedQuery, {
-          limit,
-          scopeProject: activeProject,
-          visibility: 'automatic',
-        });
-
-        const floor = relevanceFloorFromEnv();
-        const beforeFloor = kwResults.length;
-        const afterFloorResults = applyRelevanceFloor(kwResults, floor);
-
-        for (let i = 0; i < beforeFloor; i++) {
-          const m = kwResults[i];
-          if (i >= afterFloorResults.length) {
-            filtered.push({
-              id: m.id,
-              summary: m.summary,
-              reason: 'relevance floor',
-              details: `score ${m.score.toFixed(1)} below threshold`,
-            });
-          } else {
-            allMemories.push(m);
-            seen.add(m.id);
-            sources.set(m.id, 'keyword');
-          }
-        }
-      }
-
-      // Semantic search
-      if (opts.semantic && resolvedQuery.length >= 3) {
-        const vaultPath = await getVaultPath();
-        const allMems = await listMemories({
-          scopeProject: activeProject,
-          visibility: 'automatic',
-        });
-
-        const queryVec = await embed(resolvedQuery);
-        const hits = await searchSimilar(vaultPath, queryVec, {
-          limit: Math.max(limit * 10, 50),
-          scopeProject: activeProject,
-          visibility: 'automatic',
-        });
-
-        const memMap = new Map(allMems.map((m) => [m.id, m]));
-        const semanticHits = mergeSemanticHits(hits, memMap, seen, 0.5, 'automatic');
-
-        for (const hit of hits) {
-          if (hit.score < 0.5) {
-            const m = memMap.get(hit.id);
-            if (m && !seen.has(hit.id)) {
-              filtered.push({
-                id: hit.id,
-                summary: m.summary,
-                reason: 'semantic score too low',
-                details: `score ${hit.score.toFixed(3)} < 0.5`,
-              });
-            }
-          }
-        }
-
-        for (const m of semanticHits) {
-          const hit = hits.find((h) => h.id === m.id);
-          allMemories.push({ ...m, score: hit?.score ?? 0 });
-          sources.set(m.id, 'semantic');
-        }
-      }
+      const candidates = await gatherCandidates({
+        query: resolvedQuery,
+        project: activeProject,
+        limit: opts.simulate || process.env[SELECTOR_ENV] === 'llm' ? Math.max(limit, SELECTOR_CANDIDATE_LIMIT) : limit,
+        semantic: Boolean(opts.semantic),
+        relaxed: Boolean(opts.simulate) || process.env[SELECTOR_ENV] === 'llm',
+      });
+      const { sources, filtered, keywordResults: kwResults } = candidates;
+      const allMemories = candidates.memories;
 
       // Core cards
       const cards = await activeCards(await getVaultPath(), activeProject);
@@ -797,6 +805,7 @@ export function runCli() {
       const {
         kept,
         blocked: citationBlocked,
+        drifted: citationDrifted,
       } = filterByCitations(allMemories as Memory[], createCitationChecker());
 
       for (const id of citationBlocked) {
@@ -811,18 +820,45 @@ export function runCli() {
         }
       }
 
-      // Build block
-      const block = buildContextBlock(kept, {
-        budgetTokens,
+      // Same selection path as delivery. Inspection never writes sessions, access counts, or logs.
+      const signals = new Map<string, { keyword?: number; semantic?: number }>();
+      for (const m of allMemories) {
+        signals.set(m.id, sources.get(m.id) === 'semantic' ? { semantic: m.score } : { keyword: m.score });
+      }
+      const selection = await runSelection({
+        query: resolvedQuery,
+        memories: kept,
+        signals,
         sources,
         card: cardLines,
+        annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),
+        budgetTokens,
+        enabled: opts.simulate ? true : process.env[SELECTOR_ENV] === 'llm',
       });
+      const block = selection.block;
+      const offeredById = new Map(selection.offered.map((c) => [c.id, c]));
+      const summarizedIds = new Set(block.summarized);
+      const includedIds = new Set(block.included);
 
       // Format output
       const result: InspectionResult = {
+        mode: opts.simulate ? 'simulation' : 'default',
+        selectorMode: selection.mode,
+        ...(selection.fallbackReason ? { fallbackReason: selection.fallbackReason } : {}),
         query: resolvedQuery,
         budgetTokens,
         actualTokens: block.tokens,
+        unusedTokens: Math.max(0, budgetTokens - block.tokens),
+        included: block.included.map((id) => {
+          const form = summarizedIds.has(id) ? 'summary' : 'full';
+          const offer = offeredById.get(id);
+          return {
+            id,
+            form,
+            ...(offer ? { tokens: form === 'summary' ? offer.summaryTokens : offer.fullTokens } : {}),
+          };
+        }),
+        omitted: selection.offered.map((c) => c.id).filter((id) => !includedIds.has(id)),
         cardLines: block.cardLines,
         cardTokens: block.sectionTokens.card ?? 0,
         keywordMatches: kwResults.map((m) => ({
@@ -830,7 +866,7 @@ export function runCli() {
           summary: m.summary,
           score: m.score,
           tokens: estimateTokens(m.content),
-          included: block.included.includes(m.id),
+          included: includedIds.has(m.id),
         })),
         semanticMatches: allMemories
           .filter((m) => sources.get(m.id) === 'semantic')
@@ -839,7 +875,7 @@ export function runCli() {
             summary: m.summary,
             score: m.score,
             tokens: estimateTokens(m.content),
-            included: block.included.includes(m.id),
+            included: includedIds.has(m.id),
           })),
         filtered,
         sectionTokens: block.sectionTokens,
