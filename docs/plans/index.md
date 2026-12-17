@@ -10,7 +10,7 @@ Plans retain the assumptions and evidence from the time they were written.
 
 ## Deferred decisions and measurements
 
-- [N3 candidate coverage](local-first-enhancements.md#candidate-coverage) records the remaining paraphrase misses and the cost of wider retrieval.
+- [N3 candidate coverage](local-first-enhancements.md#candidate-coverage) records the evaluation, the paraphrase follow-up and why it was closed.
 
 - The [tooling backlog](tooling-and-graph-enhancements.md) defers a procedure type, typed graph edges, and a family-wide scope.
 - [Memory-system upgrades](memory-system-upgrades.md#known-gap-deliberately-deferred) records the limit on splitting one predecessor into multiple successors. The [rollout sequence](memory-system-upgrades.md#rollout-sequence) describes release verification.

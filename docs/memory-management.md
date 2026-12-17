@@ -236,22 +236,12 @@ appears in full or as its summary, within the same budget. This is opt-in.
 Model selection and `--simulate` gather a wider pool. The candidate limit is
 the greater of 20 and `--limit`. The weighted keyword floor is the greater
 of 3 and 15% of the best score. Semantic matches need a score of at least
-0.30. The earlier raw keyword filter, visibility rules, and confidence
+0.30, except that the three best semantic hits scoring at least 0.10 are
+offered even below that and the model decides. The earlier raw keyword filter, visibility rules, and confidence
 checks still apply. If the pool overflows, Nexus reserves 60% of the slots
 for keyword hits, fills from semantic rank, then uses spare slots for
 remaining keyword hits. A record matching both searches occupies one slot
 and carries both scores. The token budget governs final delivery.
-
-With the selector and `--semantic` on, a second small call first restates the
-prompt as up to four short memory-style facts (for example, "The user has food
-allergies" for "which foods should I avoid"). Nexus searches each restatement
-and keeps every memory's best score. This finds paraphrases that embedding
-distance misses once a vault holds a few hundred records. The call has a
-two-second timeout and sees only the prompt, never vault content. If it fails,
-the original query runs alone with up to three below-cutoff semantic hits
-offered as a fallback. Set `NEXUS_QUERY_REWRITE=off` to skip it. On a 500-record
-synthetic vault it added about 280 tokens and 1.3 seconds per prompt, and
-raised selector input by about 330 tokens because more candidates were offered.
 
 The provider receives the query and each candidate's short handle, type,
 summary, match signals, and estimated cost for each rendering. The call has

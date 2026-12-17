@@ -53,7 +53,7 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 |---|---|---|---|---|
 | N1 | Protect existing setup | None | Small | Landed |
 | N2 | Correct the documentation and navigation | None | Small | Landed |
-| N3 | Select and inspect context under one budget | None | Large | Landed, paraphrase recall open |
+| N3 | Select and inspect context under one budget | None | Large | Landed |
 | N4 | Focus personal recall on relevant facts | N3 | Medium | Landed |
 | N5 | Resend corrected facts once | N3 | Small | Landed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
@@ -61,7 +61,7 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 | N8 | Interactive setup, diagnosis, and maintenance | N1, N6 | Medium | Setup direction agreed |
 | N9 | Add GitHub Copilot for LLM tasks | Shared configuration with N8 | Medium | Capability agreed |
 
-N1 through N5 have landed. N6 can start independently. The [N3 evaluation](#candidate-coverage) identifies a recall gap to address before N7 relies on search to resolve conflicting facts. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) before adding more injection triggers.
+N1 through N5 have landed. N6 can start independently. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) before adding more injection triggers.
 
 ## N1. Protect existing setup
 
@@ -109,13 +109,11 @@ Local replay used the same 30 synthetic queries, 50 fictional records, MiniLM em
 
 All nine confidential fixtures explicitly allowed automatic injection. The last column counts offers outside both expected and acceptable matches. The replay used local scoring only. Two saved model runs on the same fixture delivered 39 and 40 expected matches, respectively. Those historical results predate the local follow-up below.
 
-**Local follow-up, pending review.** The 30 queries never filled the candidate pool. A separate 25-record test reproduced a lost match ranked first by semantic similarity and 13th by keyword. The fix lets that record compete for a semantic slot and carries both scores once. It preserves the 20-candidate default, the eligibility checks, and the shared output budget.
+**Local follow-up (`0fdd7c4`).** The 30 queries never filled the candidate pool. A separate 25-record test reproduced a lost match ranked first by semantic similarity and 13th by keyword. The fix lets that record compete for a semantic slot and carries both scores once. It preserves the 20-candidate default, the eligibility checks, and the shared output budget.
 
-**Still open.** The model path offered 8/8 narrow, 21/35 broad, 12/18 mixed, and 0/7 paraphrased matches. All 27 misses scored below 0.30 semantically. Simulating 0.25 recovered only three more expected pairs while increasing offers from 124 to 140. Keep the current cutoff for this fix. Evaluate paraphrase retrieval separately and measure both delivered recall and the extra summaries sent to the provider.
+**Paraphrase misses.** The model path offered 8/8 narrow, 21/35 broad, 12/18 mixed, and 0/7 paraphrased matches. All 27 misses scored below 0.30 semantically. Simulating 0.25 recovered only three more expected pairs while increasing offers from 124 to 140. Keep the current cutoff.
 
-**Paraphrase spike, pending review.** No local model separates paraphrased matches from noise by score. On the 50-record fixture, MiniLM, bge-small, gte-small, e5-small and mpnet all gave irrelevant queries a top score as high as the paraphrase matches, and an MS MARCO cross-encoder ranked them worse than MiniLM. Rank is the usable signal: MiniLM puts every paraphrase match in the top 5 of 50, and mpnet in the top 3 at about 18 times the model size. In selector mode, the top 3 semantic hits above a 0.10 floor are now offered even below the 0.30 cutoff, and the selector decides. Local-only injection is unchanged. A full selector replay delivered 5/7 paraphrase matches (was 0/7), lifted macro recall from 0.58 to 0.79, and kept precision at 0.88. Irrelevant queries still delivered nothing and the mean offered stayed near 5.5. One new confidential delivery appeared: a salary record for "Where do I earn my living?". The two remaining misses, p03 and p05, were offered but not picked or ranked outside the top 3. The window does not hold as the vault grows. `pnpm harness:paraphrase` pads the fixture with distractors: rescue offers 5/7 paraphrase matches at 50 records and 2/7 at 200 and 500, because the missed matches rank 40 to 99 by semantic similarity. Offline, mpnet, bge-small and gte-small also lose most matches at 500 records (mpnet is best, with matches at ranks 1, 1, 2, 9, 10 and 49). Rescue slots are a small-vault gain, not a fix.
-
-**Prompt rewrite, pending review.** In selector mode with `--semantic`, a small model call restates the prompt as up to four memory-style facts, and each is searched alongside the prompt. A memory keeps its best score. When the rewrite succeeds it replaces the rescue slots, which stay as the fallback. On the 500-record synthetic vault with the real selector, paraphrase delivery rose from 0.17 to 1.00 and macro recall from 0.63 to 0.86, with precision steady at 0.80 to 0.82. Cost per prompt: the rewrite used 210 input and 68 output tokens, and selector input grew from 740 to 1,070 because the pool averaged 14.2 candidates instead of 8.8. Net about 540 more input and 76 more output tokens, and about 1.1 seconds more wall time (1.6 to 2.8 seconds). `pnpm harness:paraphrase` replays recorded rewrites offline: 6/7 paraphrase matches at 50, 200 and 500 records (2/7 at 200 and 500 without it).
+**Paraphrase follow-up, closed (2026-12-20).** The 0/7 paraphrase misses are not worth more work. No local embedding model separates paraphrases from noise by score. Offering the top three semantic hits below the cutoff recovered 5/7 on the 50-record fixture and 2/7 at 200 and 500 records, and that rescue remains in selector mode. A model call that restated each prompt as memory-style facts recovered 6/7 at every scale on the fixture, but on a copy of the real 477-record vault with 30 recent prompts the candidate pool was already full (18.5 of 20) and the rewrite only swapped marginal candidates (median similarity 0.36). The selector has not run in real use and no missing context has been observed, so the rewrite was removed. The fixture overstated the problem because it has few near-duplicates. If recall ever becomes a real complaint, measure on the real vault first.
 
 ## N4. Focus personal recall on relevant facts
 
