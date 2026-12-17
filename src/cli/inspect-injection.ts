@@ -1,4 +1,3 @@
-import type { Memory } from '../vault.js';
 import type { ContextSection } from '../context.js';
 
 export interface InspectionResult {
