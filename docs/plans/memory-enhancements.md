@@ -1,15 +1,14 @@
 # Nexus Memory Enhancements
 
-Status: proposed; no items started
+Status: E0 through E10 completed on 2026-11-13
 Owner: Nexus maintainers
 Started: 2026-11-12
 Base: `main` at `dfd934b` (v1.1.0-rc.2)
 Follows: [memory-system-upgrades.md](memory-system-upgrades.md) (P0–P4)
 
-This is the living backlog for enhancements identified by comparing Nexus with
-GitHub Copilot Memory, Copilot Dreaming, and Honcho v3. Update the tracker
-table in the same commit that changes an item's status, and record decisions
-under the item they affect.
+This record covers enhancements identified by comparing Nexus with GitHub
+Copilot Memory, Copilot Dreaming, and Honcho v3. See the [plan index](index.md)
+for current work.
 
 ## Objective
 
@@ -264,7 +263,7 @@ remote-derived ID, and writes the alias when the first move applies. Plan
 snapshots include the alias file, so `audit rollback` removes it. Once an alias
 exists, stray memories under the old slug are caught by `scope-normalization`.
 
-## Open decisions
+## Decisions
 
 | ID | Question | Options | Affects | Status |
 |---|---|---|---|---|

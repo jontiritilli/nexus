@@ -1,6 +1,6 @@
 # Nexus Memory-System Upgrades
 
-Status: active; P0–P4 merged (P3 and P4 delivered in PR #22)
+Status: P0 through P4 merged (P3 and P4 delivered in PR #22). Earlier milestone notes capture progress at the time. See the [plan index](index.md) for follow-up work.
 Owner: Nexus maintainers
 Started: 2026-09-08
 Branch: `codex/nexus-memory-p3-retrieval`

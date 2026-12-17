@@ -1,6 +1,6 @@
 # Claude Memory System — Design Document
 
-> Living document. Phase 1 complete — all decisions closed. Ready for Phase 2 implementation.
+> Historical design from the first phase. See the [current architecture](../architecture.md) and [plan index](index.md).
 
 ---
 
