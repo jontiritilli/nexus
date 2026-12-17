@@ -11,6 +11,7 @@
     "build": "tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
+    "setup:hooks": "node scripts/setup-hooks.mjs",
     "clean": "rm -rf dist",
     "prebuild": "rm -rf dist",
     "postbuild": "node scripts/write-build-info.mjs && chmod +x dist/index.js",
