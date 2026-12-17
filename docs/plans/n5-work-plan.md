@@ -1,6 +1,6 @@
 # N5 work plan: resend corrected facts once
 
-Status 2026-12-17: implemented, in review, not committed. Decisions settled with the user. Behavior below is intended, not yet verified. Parent: [N5 in the local-first tracker](local-first-enhancements.md#n5-detect-edits-within-a-session).
+Status 2026-12-17: landed. Committed and pushed to main. `pnpm harness:n5` passes all ten scenarios against the rebuilt CLI. Decisions settled with the user. Parent: [N5 in the local-first tracker](local-first-enhancements.md#n5-detect-edits-within-a-session).
 
 ## What the code did before N5
 

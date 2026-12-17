@@ -6,7 +6,7 @@ Parent: [N5 work plan](../plans/n5-work-plan.md) and [N5 in the tracker](../plan
 
 ## Decision
 
-Session state records the delivered form and revision for each memory, not only its id. A memory is resent once when its revision changes and once when a summary upgrades to full text. Status: intended behavior, in review pending validation.
+Session state records the delivered form and revision for each memory, not only its id. A memory is resent once when its revision changes and once when a summary upgrades to full text. Status: landed 2026-12-17.
 
 ## Context
 

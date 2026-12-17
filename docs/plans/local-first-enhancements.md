@@ -55,7 +55,7 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 | N2 | Correct the documentation and navigation | None | Small | Landed |
 | N3 | Select and inspect context under one budget | None | Large | Landed (recall follow-up open) |
 | N4 | Focus personal recall on relevant facts | N3 | Medium | In review |
-| N5 | Resend corrected facts once | N3 | Small | In review |
+| N5 | Resend corrected facts once | N3 | Small | Landed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
 | N7 | Autonomous memory lifecycle | N4, N5 | Large | Direction agreed |
 | N8 | Interactive setup, diagnosis, and maintenance | N1, N6 | Medium | Setup direction agreed |
@@ -123,11 +123,11 @@ Status: implemented, in review. The [work plan](n4-work-plan.md) holds the settl
 
 ## N5. Detect edits within a session
 
-Status: implemented, in review pending validation. The [work plan](n5-work-plan.md) holds the settled decisions and work packages. The [decision record](../decisions/n5-session-delivery.md) gives the rationale.
+Status: landed 2026-12-17. The [work plan](n5-work-plan.md) holds the settled decisions and work packages. The [decision record](../decisions/n5-session-delivery.md) gives the rationale.
 
-**Delivered (intended).** Session state records the delivered form and revision per id. A correction is resent once with an update marker. A summary upgrades to full text once and never downgrades. Legacy ID-only state refreshes each id once under the normal budget. Per-session lock files merge concurrent saves.
+**Delivered.** Session state records the delivered form and revision per id. A correction is resent once with an update marker. A summary upgrades to full text once and never downgrades. Legacy ID-only state refreshes each id once under the normal budget. Per-session lock files merge concurrent saves. `pnpm harness:n5` passes all ten scenarios, and a manual hook run against the rebuilt CLI delivered an in-place correction once with the update marker.
 
-Session state stores memory IDs. An in-place correction retains its ID and can be suppressed for the rest of that session.
+Before N5, session state stored only memory IDs, so an in-place correction kept its ID and was suppressed for the rest of that session.
 
 - Track the last delivered revision per ID using a deterministic digest of meaningful content and summary. Exclude access counters, timestamps, and decay. Recheck visibility on every selection. N3 already stores a `revision` for each offered memory in the selection log (`revisionOf` in `src/context-selector.ts`); reuse it.
 - Track the delivered form (`full` or `summary`) per ID. A summary-only delivery currently suppresses the full body for the rest of the session. Observed live during N3 verification: a title-and-employer request received only the summary "Job title: ...", which omitted the employer, and the full text was then suppressed. Allow a later selection to upgrade a summary to the full text once, and never downgrade a delivered full body.
