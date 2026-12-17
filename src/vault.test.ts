@@ -226,25 +226,29 @@ describe('memory schema v2 integration', () => {
       const base = { type: 'context' as const, content: 'Quartz lifecycle fact', tags: ['quartz'] };
       await saveMemory({ ...base, id: 'automatic' });
       await saveMemory({ ...base, id: 'on-request', injection_policy: 'on_request' });
-      await saveMemory({ ...base, id: 'never', injection_policy: 'never' });
+      const legacy = await saveMemory({ ...base, id: 'legacy-never', injection_policy: 'on_request' });
+      await writeFile(legacy.filePath, (await readFile(legacy.filePath, 'utf-8')).replace('injection_policy: on_request', 'injection_policy: never'));
       await saveMemory({ ...base, id: 'archived', status: 'archived' });
 
       expect((await listMemories()).map((memory) => memory.id).sort()).toEqual([
         'automatic',
+        'legacy-never',
         'on-request',
       ]);
+      expect((await listMemories()).find((memory) => memory.id === 'legacy-never')?.injection_policy).toBe('on_request');
+      expect(await readFile(legacy.filePath, 'utf-8')).toContain('injection_policy: never');
       expect((await listMemories({ visibility: 'automatic' })).map((memory) => memory.id)).toEqual([
         'automatic',
       ]);
       expect((await listMemories({ visibility: 'human' })).map((memory) => memory.id).sort()).toEqual([
         'automatic',
-        'never',
+        'legacy-never',
         'on-request',
       ]);
       expect((await listMemories({ visibility: 'audit' })).map((memory) => memory.id).sort()).toEqual([
         'archived',
         'automatic',
-        'never',
+        'legacy-never',
         'on-request',
       ]);
       expect((await searchMemories('quartz', { visibility: 'automatic', limit: 10 })).map((memory) => memory.id)).toEqual([
@@ -1073,5 +1077,26 @@ describe('parseUnitFloat CLI parser', () => {
     expect(parseUnitFloat('0.7')).toBe(0.7);
     expect(parseUnitFloat('0')).toBe(0);
     expect(parseUnitFloat('1')).toBe(1);
+  });
+});
+
+describe('retired never policy', () => {
+  it('rejects never on create, update and repair, naming on_request', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-never-test-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, updateMemory } = await import('./vault.js');
+      const never = 'never' as never;
+      await expect(saveMemory({ type: 'context', content: 'x', injection_policy: never })).rejects.toThrow(/on_request/);
+      const saved = await saveMemory({ type: 'context', content: 'Plain fact', id: 'plain' });
+      await expect(updateMemory(saved.id, { injection_policy: never })).rejects.toThrow(/on_request/);
+      const { repairMemoryMetadata } = await import('./vault.js');
+      await expect(repairMemoryMetadata(saved.id, { ...saved, injection_policy: never, summary: saved.summary })).rejects.toThrow(/on_request/);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
   });
 });

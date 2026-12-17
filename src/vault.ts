@@ -36,6 +36,7 @@ import {
   isObserver,
   deriveMemorySummary,
   isMemoryInjectionPolicy,
+  LEGACY_NEVER,
   isMemorySensitivity,
   isMemoryStatus,
   isMemoryVisible,
@@ -404,12 +405,7 @@ export async function saveMemory(params: {
   if (params.sensitivity !== undefined && !isMemorySensitivity(params.sensitivity)) {
     throw new Error('Invalid memory sensitivity.');
   }
-  if (
-    params.injection_policy !== undefined &&
-    !isMemoryInjectionPolicy(params.injection_policy)
-  ) {
-    throw new Error('Invalid memory injection policy.');
-  }
+  if (params.injection_policy !== undefined) assertWritableInjectionPolicy(params.injection_policy);
   for (const [field, value] of [
     ['observed_at', params.observed_at],
     ['valid_from', params.valid_from],
@@ -596,6 +592,14 @@ export async function writeMemoryFile(filePath: string, content: string, data: R
     await unlink(temporaryPath).catch(() => {});
     throw error;
   }
+}
+
+/** Writers accept only the current policies. The retired `never` value is rejected with guidance. */
+function assertWritableInjectionPolicy(value: unknown, label = 'memory '): void {
+  if (value === LEGACY_NEVER) {
+    throw new Error(`Injection policy "never" is retired. Use "on_request" instead.`);
+  }
+  if (!isMemoryInjectionPolicy(value)) throw new Error(`Invalid ${label}injection policy.`);
 }
 
 export interface TouchOptions {
@@ -855,7 +859,7 @@ export async function repairMemoryMetadata(
   }
   if (!isMemoryStatus(patch.status)) throw new Error('Invalid repair memory status.');
   if (!isMemorySensitivity(patch.sensitivity)) throw new Error('Invalid repair memory sensitivity.');
-  if (!isMemoryInjectionPolicy(patch.injection_policy)) throw new Error('Invalid repair injection policy.');
+  assertWritableInjectionPolicy(patch.injection_policy, 'repair ');
   for (const [field, value] of [
     ['created', patch.created],
     ['last_accessed', patch.last_accessed],
@@ -938,12 +942,7 @@ export async function updateMemory(
   if (patch.sensitivity !== undefined && !isMemorySensitivity(patch.sensitivity)) {
     throw new Error('Invalid memory sensitivity.');
   }
-  if (
-    patch.injection_policy !== undefined &&
-    !isMemoryInjectionPolicy(patch.injection_policy)
-  ) {
-    throw new Error('Invalid memory injection policy.');
-  }
+  if (patch.injection_policy !== undefined) assertWritableInjectionPolicy(patch.injection_policy);
   for (const [field, value] of [
     ['observed_at', patch.observed_at],
     ['valid_from', patch.valid_from],

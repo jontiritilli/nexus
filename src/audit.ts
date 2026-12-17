@@ -6,6 +6,7 @@ import matter from 'gray-matter';
 import {
   deriveMemorySummary,
   MEMORY_INJECTION_POLICIES,
+  LEGACY_NEVER,
   MEMORY_SENSITIVITIES,
   MEMORY_STATUSES,
   MAX_MEMORY_CITATIONS,
@@ -301,7 +302,7 @@ function buildRepair(
   const injectionPolicy = (MEMORY_INJECTION_POLICIES as readonly unknown[]).includes(data.injection_policy)
     ? data.injection_policy as Memory['injection_policy']
     : memory.injection_policy;
-  if (data.injection_policy !== injectionPolicy) note('materialize injection policy', data.injection_policy !== undefined);
+  if (data.injection_policy !== injectionPolicy && data.injection_policy !== LEGACY_NEVER) note('materialize injection policy', data.injection_policy !== undefined);
 
   if (!reasons.length) return undefined;
   return {
@@ -1205,8 +1206,8 @@ function addSensitiveActions(
   for (const record of records) {
     const evidence = sensitiveEvidence(record.memory.content);
     if (!evidence.length) continue;
-    if (record.memory.sensitivity === 'restricted' && record.memory.injection_policy === 'never') continue;
-    const patch: MemoryUpdatePatch = { sensitivity: 'restricted', injection_policy: 'never' };
+    if (record.memory.sensitivity === 'restricted' && record.memory.injection_policy === 'on_request') continue;
+    const patch: MemoryUpdatePatch = { sensitivity: 'restricted', injection_policy: 'on_request' };
     actions.push(makeAction({
       action_type: 'sensitive-content',
       memory_ids: [record.memory.id],
@@ -1215,7 +1216,7 @@ function addSensitiveActions(
       confidence: 0.98,
       evidence,
       depends_on: schemaUpgradeDependencies(upgradeActionByMemoryId, [record.memory.id]),
-      explanation: 'Credential or identity-like content should never be injected automatically.',
+      explanation: 'Credential or identity-like content should be restricted and kept out of automatic prompts. The record stays on_request, so an agent can still retrieve the full body through search or get_memory. Review it, and edit or archive the memory if the body should not be agent-readable.',
       risk: 'high',
       review_required: true,
       source: 'deterministic',

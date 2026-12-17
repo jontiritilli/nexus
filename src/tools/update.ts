@@ -79,7 +79,11 @@ export const updateTool = {
           description: 'Replacement list of source memory IDs.',
         },
         sensitivity: { type: 'string', enum: MEMORY_SENSITIVITIES },
-        injection_policy: { type: 'string', enum: MEMORY_INJECTION_POLICIES },
+        injection_policy: {
+          type: 'string',
+          enum: MEMORY_INJECTION_POLICIES,
+          description: 'automatic (may be injected into prompts) or on_request (retrievable by tools, never injected into prompts).',
+        },
       },
       required: ['id'],
     },
@@ -127,7 +131,7 @@ export const updateTool = {
       }
       if (args.injection_policy !== undefined) {
         if (!isMemoryInjectionPolicy(args.injection_policy)) {
-          return { content: [{ type: 'text', text: 'Invalid injection_policy.' }], isError: true };
+          return { content: [{ type: 'text', text: args.injection_policy === 'never' ? 'Injection policy "never" is retired. Use "on_request".' : 'Invalid injection_policy.' }], isError: true };
         }
         patch.injection_policy = args.injection_policy;
       }

@@ -165,7 +165,11 @@ function validateDraft(
     : isMemoryInjectionPolicy(value.injection_policy)
       ? value.injection_policy
       : null;
-  if (!injectionPolicy) return 'memory injection_policy is invalid';
+  if (!injectionPolicy) {
+    return value.injection_policy === 'never'
+      ? 'memory injection_policy never is retired; use on_request'
+      : 'memory injection_policy is invalid';
+  }
   if (sensitivity !== 'normal' && injectionPolicy === 'automatic') {
     return 'sensitive memories cannot be automatically injected by extraction';
   }
@@ -268,7 +272,11 @@ function validatePatch(
     patch.sensitivity = value.sensitivity;
   }
   if (value.injection_policy !== undefined) {
-    if (!isMemoryInjectionPolicy(value.injection_policy)) return 'updated injection_policy is invalid';
+    if (!isMemoryInjectionPolicy(value.injection_policy)) {
+      return value.injection_policy === 'never'
+        ? 'updated injection_policy never is retired; use on_request'
+        : 'updated injection_policy is invalid';
+    }
     if (isInjectionPolicyRelaxation(target.injection_policy, value.injection_policy)) {
       return 'automatic extraction cannot relax injection policy';
     }

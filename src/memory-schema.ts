@@ -21,9 +21,19 @@ export type MemorySensitivity = (typeof MEMORY_SENSITIVITIES)[number];
 export const MEMORY_INJECTION_POLICIES = [
   'automatic',
   'on_request',
-  'never',
 ] as const;
 export type MemoryInjectionPolicy = (typeof MEMORY_INJECTION_POLICIES)[number];
+
+/**
+ * Retired policy value. It can still appear in old files, old audit plans and
+ * stale index rows. Readers map it to `on_request`; writers reject it.
+ */
+export const LEGACY_NEVER = 'never';
+
+/** Map the retired `never` value to `on_request`. Other values pass through. */
+export function normalizeInjectionPolicy<T>(value: T): T | 'on_request' {
+  return value === LEGACY_NEVER ? 'on_request' : value;
+}
 
 export type MemoryVisibility = 'automatic' | 'request' | 'human' | 'audit';
 
@@ -183,8 +193,7 @@ export function defaultInjectionPolicy(
   sensitivity: MemorySensitivity,
 ): MemoryInjectionPolicy {
   if (sensitivity === 'normal') return 'automatic';
-  if (sensitivity === 'personal') return 'on_request';
-  return 'never';
+  return 'on_request';
 }
 
 /**
@@ -233,10 +242,10 @@ export function resolveMemorySchema(
     ...(isObserver(data.updated_by) ? { updated_by: data.updated_by } : {}),
     sensitivity,
     injection_policy: enumValue(
-      data.injection_policy,
+      normalizeInjectionPolicy(data.injection_policy),
       MEMORY_INJECTION_POLICIES,
       defaultInjectionPolicy(sensitivity),
-      'never',
+      'on_request',
     ),
   };
 }
@@ -263,7 +272,7 @@ export function isMemoryVisible(
   if (!isEffectiveAt(memory, nowMs)) return false;
   if (visibility === 'human') return true;
   if (visibility === 'automatic') return memory.injection_policy === 'automatic';
-  return memory.injection_policy !== 'never';
+  return memory.injection_policy === 'automatic' || memory.injection_policy === 'on_request';
 }
 
 const SENSITIVITY_RANK: Record<MemorySensitivity, number> = {
@@ -276,7 +285,6 @@ const SENSITIVITY_RANK: Record<MemorySensitivity, number> = {
 const INJECTION_POLICY_RANK: Record<MemoryInjectionPolicy, number> = {
   automatic: 0,
   on_request: 1,
-  never: 2,
 };
 
 export function isSensitivityRelaxation(

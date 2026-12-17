@@ -50,7 +50,7 @@ it('accepts only evidence-bound review suggestions and never changes the vault',
     ...metadata,
     id: 'restricted',
     sensitivity: 'restricted',
-    injection_policy: 'never',
+    injection_policy: 'on_request',
   }));
   await writeFile(join(dir, 'excluded.md'), matter.stringify('\nPreflight-sensitive content must stay local.', {
     ...metadata,

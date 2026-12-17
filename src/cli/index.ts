@@ -239,7 +239,7 @@ export function runCli() {
     .option('--confidence <confidence>', 'Confidence 0-1', parseUnitFloat, 1.0)
     .option('--summary <summary>', 'Concise retrieval summary')
     .option('--sensitivity <level>', 'Sensitivity: normal|personal|confidential|restricted')
-    .option('--injection-policy <policy>', 'Injection: automatic|on_request|never')
+    .option('--injection-policy <policy>', 'Injection: automatic|on_request')
     .option('--observed-at <timestamp>', 'When this fact was observed')
     .option('--valid-from <timestamp>', 'Earliest validity timestamp')
     .option('--expires-at <timestamp>', 'Expiry or review timestamp')
@@ -249,7 +249,9 @@ export function runCli() {
         throw new Error('Invalid sensitivity.');
       }
       if (opts.injectionPolicy && !isMemoryInjectionPolicy(opts.injectionPolicy)) {
-        throw new Error('Invalid injection policy.');
+        throw new Error(opts.injectionPolicy === 'never'
+          ? 'Injection policy "never" is retired. Use "on_request".'
+          : 'Invalid injection policy.');
       }
       const memory = await saveMemory({
         content,

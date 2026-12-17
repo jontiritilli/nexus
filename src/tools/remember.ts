@@ -71,7 +71,7 @@ export const rememberTool = {
         injection_policy: {
           type: 'string',
           enum: MEMORY_INJECTION_POLICIES,
-          description: 'automatic, on_request, or never.',
+          description: 'automatic (may be injected into prompts) or on_request (retrievable by tools, never injected into prompts).',
         },
         observed_at: { type: 'string', description: 'When the fact was observed.' },
         valid_from: { type: 'string', description: 'Earliest known validity timestamp.' },
@@ -166,7 +166,7 @@ export const rememberTool = {
       }
       if (args.injection_policy !== undefined && !isMemoryInjectionPolicy(args.injection_policy)) {
         return {
-          content: [{ type: 'text', text: 'Invalid injection_policy.' }],
+          content: [{ type: 'text', text: args.injection_policy === 'never' ? 'Injection policy "never" is retired. Use "on_request".' : 'Invalid injection_policy.' }],
           isError: true,
         };
       }

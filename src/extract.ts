@@ -275,7 +275,7 @@ RULES:
 - Use only candidate IDs exactly as supplied; never invent an update or supersede ID
 - Every create, update, and supersede must cite evidence_refs from the bracketed transcript turn UUIDs
 - Never delete memories or change type, tier, or project
-- Never reduce sensitivity or make injection_policy less restrictive
+- Never reduce sensitivity or make injection_policy less restrictive; the only values are automatic and on_request, and sensitive memories use on_request
 - Skip ephemeral task details, in-progress work, and debugging steps
 - An episode should only be saved if meaningful work landed (code committed, design finalized, non-obvious insight established)
 - If nothing worth saving was discussed, return an ignore action and null episode
@@ -319,7 +319,7 @@ Respond ONLY with valid JSON matching this schema exactly:
       "level": "explicit|deductive|inductive",
       "derived_from": ["candidate-id"],
       "sensitivity": "normal|personal|confidential|restricted",
-      "injection_policy": "automatic|on_request|never"
+      "injection_policy": "automatic|on_request"
     } },
     { "action": "update", "id": "candidate-id", "patch": {
       "content": "updated memory body",
@@ -336,7 +336,7 @@ Respond ONLY with valid JSON matching this schema exactly:
       "observed_at": "ISO-8601 timestamp",
       "evidence_refs": ["exact-turn-uuid"],
       "sensitivity": "normal|personal|confidential|restricted",
-      "injection_policy": "automatic|on_request|never"
+      "injection_policy": "automatic|on_request"
     } },
     { "action": "feedback", "id": "injected-memory-id", "outcome": "helpful|wrong|stale",
       "evidence_refs": ["exact-turn-uuid"], "reason": "what in the conversation shows this" },

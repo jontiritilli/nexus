@@ -148,11 +148,11 @@ describe('memory embedding chunks', () => {
       project: 'other', canonical_project_id: 'other',
     });
     const archived = memory('archived', 'Archived memory.', 'Archived', { status: 'archived' });
-    const never = memory('never', 'Never inject memory.', 'Never', { injection_policy: 'never' });
+    const onRequest = memory('on-request', 'Request-only memory.', 'Request', { injection_policy: 'on_request' });
     const expired = memory('expired', 'Expired memory.', 'Expired', {
       expires_at: '2026-01-02T00:00:00.000Z',
     });
-    await rebuildIndex(root, [activeGlobal, activeProject, otherProject, archived, never, expired], sameVector);
+    await rebuildIndex(root, [activeGlobal, activeProject, otherProject, archived, onRequest, expired], sameVector);
 
     const hits = await searchSimilar(root, [1, 0], {
       limit: 10,
@@ -162,5 +162,29 @@ describe('memory embedding chunks', () => {
     });
 
     expect(hits.map((hit) => hit.id).sort()).toEqual(['active-global', 'active-project']);
+
+    const requestHits = await searchSimilar(root, [1, 0], {
+      limit: 10,
+      scopeProject: 'Nexus',
+      visibility: 'request',
+      nowMs: Date.parse('2026-09-09T00:00:00.000Z'),
+    });
+    expect(requestHits.map((hit) => hit.id).sort()).toEqual(['active-global', 'active-project', 'on-request']);
+  });
+
+  it('rebuilds a stale index row holding never as on_request', async () => {
+    const root = await makeRoot();
+    const sameVector = async (): Promise<number[]> => [1, 0];
+    // A memory object as an older build might have produced it.
+    const stale = memory('stale', 'Stale policy row.', 'Stale', { injection_policy: 'never' as never });
+    await rebuildIndex(root, [stale], sameVector);
+    const lancedb = await import('@lancedb/lancedb');
+    const table = await (await lancedb.connect(join(root, '_lancedb'))).openTable('memories');
+    const rows = await table.query().toArray();
+    expect(rows.map((row: any) => row.injectionPolicy)).toEqual(['on_request']);
+    const hits = await searchSimilar(root, [1, 0], { limit: 5, visibility: 'request' });
+    expect(hits.map((hit) => hit.id)).toEqual(['stale']);
+    const automatic = await searchSimilar(root, [1, 0], { limit: 5, visibility: 'automatic' });
+    expect(automatic).toEqual([]);
   });
 });

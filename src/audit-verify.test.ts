@@ -46,7 +46,7 @@ it('measures scoped recall from historical episode links without touching the va
   const global = memory('global-memory', 'global');
   const project = memory('project-memory', 'project', 'nexus');
   const other = memory('other-memory', 'project', 'other');
-  const restricted = { ...memory('restricted-memory', 'global'), injection_policy: 'never' as const };
+  const restricted = { ...memory('restricted-memory', 'global'), status: 'archived' as const };
   const episodes: Episode[] = [{
     id: 'episode-one',
     title: 'Nexus migration',

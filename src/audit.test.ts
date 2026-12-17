@@ -365,7 +365,9 @@ describe('analyzeVault', () => {
       expect(types.has(expected as any), `missing ${expected}`).toBe(true);
     }
     const sensitive = result.plan.actions.find((action) => action.action_type === 'sensitive-content');
-    expect(sensitive?.after.signals).toMatchObject({ sensitivity: 'restricted', injection_policy: 'never' });
+    expect(sensitive?.after.signals).toMatchObject({ sensitivity: 'restricted', injection_policy: 'on_request' });
+    expect(sensitive?.review_required).toBe(true);
+    expect(sensitive?.explanation).toContain('retrieve');
     expect(types.has('long-memory')).toBe(false);
   });
 

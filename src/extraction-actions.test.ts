@@ -125,7 +125,7 @@ describe('lifecycle-aware extraction validation', () => {
   it('prevents policy relaxation and sensitive automatic injection', () => {
     const restricted = memory('restricted', {
       sensitivity: 'restricted',
-      injection_policy: 'never',
+      injection_policy: 'on_request',
     });
     expect(validateExtractionPlan({
       actions: [{

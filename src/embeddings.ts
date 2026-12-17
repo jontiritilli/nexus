@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { homedir } from 'os';
 import type { Memory } from './vault.js';
-import { deriveMemorySummary, type MemoryVisibility } from './memory-schema.js';
+import { deriveMemorySummary, normalizeInjectionPolicy, type MemoryVisibility } from './memory-schema.js';
 import { normalizeProjectId } from './project.js';
 
 let _pipeline: any = null;
@@ -137,7 +137,7 @@ function indexedMetadata(memory: IndexedMemory) {
     project: memory.project,
     canonicalProject: memory.canonical_project_id,
     status: memory.status,
-    injectionPolicy: memory.injection_policy,
+    injectionPolicy: normalizeInjectionPolicy(memory.injection_policy),
     sensitivity: memory.sensitivity,
     validFromMs: timestampOrSentinel(memory.valid_from),
     expiresAtMs: timestampOrSentinel(memory.expires_at),
@@ -285,7 +285,8 @@ export async function searchSimilar(
   if (supportsPolicyFilters && opts?.visibility && opts.visibility !== 'audit') {
     filters.push(`status = 'active'`);
     if (opts.visibility === 'automatic') filters.push(`injectionPolicy = 'automatic'`);
-    if (opts.visibility === 'request') filters.push(`injectionPolicy != 'never'`);
+    // Request visibility admits automatic and on_request. A stale row holding
+    // the retired `never` value counts as on_request, so no policy filter applies.
     const nowMs = opts.nowMs ?? Date.now();
     filters.push(`(validFromMs < 0 OR validFromMs <= ${nowMs})`);
     filters.push(`(expiresAtMs < 0 OR expiresAtMs > ${nowMs})`);

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LEGACY_NEVER,
+  MEMORY_INJECTION_POLICIES,
   MEMORY_SCHEMA_VERSION,
   defaultInjectionPolicy,
   deriveMemorySummary,
   isInjectionPolicyRelaxation,
   isMemoryVisible,
   isSensitivityRelaxation,
+  normalizeInjectionPolicy,
   resolveMemorySchema,
 } from './memory-schema.js';
 
@@ -31,7 +34,7 @@ describe('memory schema v2 compatibility', () => {
   it('resolves every v2 lifecycle, sensitivity, and policy value', () => {
     const statuses = ['active', 'superseded', 'contested', 'archived'] as const;
     const sensitivities = ['normal', 'personal', 'confidential', 'restricted'] as const;
-    const policies = ['automatic', 'on_request', 'never'] as const;
+    const policies = ['automatic', 'on_request'] as const;
     for (const status of statuses) {
       for (const sensitivity of sensitivities) {
         for (const injectionPolicy of policies) {
@@ -62,7 +65,7 @@ describe('memory schema v2 compatibility', () => {
       supersedes: ['one'],
       evidence_refs: ['ep-1', 'turn-2'],
       sensitivity: 'restricted',
-      injection_policy: 'never',
+      injection_policy: 'on_request',
       canonical_project_id: 'my-project',
     });
   });
@@ -70,8 +73,20 @@ describe('memory schema v2 compatibility', () => {
   it('uses restrictive defaults when new sensitive content omits a policy', () => {
     expect(defaultInjectionPolicy('normal')).toBe('automatic');
     expect(defaultInjectionPolicy('personal')).toBe('on_request');
-    expect(defaultInjectionPolicy('confidential')).toBe('never');
-    expect(defaultInjectionPolicy('restricted')).toBe('never');
+    expect(defaultInjectionPolicy('confidential')).toBe('on_request');
+    expect(defaultInjectionPolicy('restricted')).toBe('on_request');
+  });
+
+  it('retires never: it resolves to on_request and the enum excludes it', () => {
+    expect(MEMORY_INJECTION_POLICIES).toEqual(['automatic', 'on_request']);
+    expect(LEGACY_NEVER).toBe('never');
+    expect(normalizeInjectionPolicy('never')).toBe('on_request');
+    expect(normalizeInjectionPolicy('automatic')).toBe('automatic');
+    const resolved = resolveMemorySchema(
+      { schema_version: 2, sensitivity: 'restricted', injection_policy: 'never' },
+      { content: 'Body', project: '', created: 'created' },
+    );
+    expect(resolved).toMatchObject({ sensitivity: 'restricted', injection_policy: 'on_request' });
   });
 
   it('derives a bounded summary from the first meaningful line', () => {
@@ -104,12 +119,11 @@ describe('memory visibility policy', () => {
 
   it('enforces automatic, request, human, and audit policy boundaries', () => {
     const onRequest = { ...memory, injection_policy: 'on_request' as const };
-    const never = { ...memory, injection_policy: 'never' as const };
     expect(isMemoryVisible(onRequest, 'automatic')).toBe(false);
     expect(isMemoryVisible(onRequest, 'request')).toBe(true);
-    expect(isMemoryVisible(never, 'request')).toBe(false);
-    expect(isMemoryVisible(never, 'human')).toBe(true);
-    expect(isMemoryVisible(never, 'audit')).toBe(true);
+    expect(isMemoryVisible(onRequest, 'human')).toBe(true);
+    expect(isMemoryVisible(onRequest, 'audit')).toBe(true);
+    expect(isMemoryVisible(memory, 'request')).toBe(true);
   });
 
   it('honors valid-from and expiry boundaries', () => {
@@ -122,7 +136,8 @@ describe('memory visibility policy', () => {
   it('detects automatic policy relaxations', () => {
     expect(isSensitivityRelaxation('restricted', 'confidential')).toBe(true);
     expect(isSensitivityRelaxation('personal', 'restricted')).toBe(false);
-    expect(isInjectionPolicyRelaxation('never', 'on_request')).toBe(true);
-    expect(isInjectionPolicyRelaxation('automatic', 'never')).toBe(false);
+    expect(isInjectionPolicyRelaxation('on_request', 'automatic')).toBe(true);
+    expect(isInjectionPolicyRelaxation('automatic', 'on_request')).toBe(false);
+    expect(isInjectionPolicyRelaxation('on_request', 'on_request')).toBe(false);
   });
 });
