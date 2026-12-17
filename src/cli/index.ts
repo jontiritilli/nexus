@@ -838,14 +838,10 @@ export function runCli() {
       }
 
       // Same selection path as delivery. Inspection never writes sessions, access counts, or logs.
-      const signals = new Map<string, { keyword?: number; semantic?: number }>();
-      for (const m of allMemories) {
-        signals.set(m.id, sources.get(m.id) === 'semantic' ? { semantic: m.score } : { keyword: m.score });
-      }
       const selection = await runSelection({
         query: resolvedQuery,
         memories: kept,
-        signals,
+        signals: signalsFor(candidates),
         sources,
         card: cardLines,
         annotate: (memory) => (citationDrifted.has(memory.id) ? ' (cited code changed; verify)' : ''),

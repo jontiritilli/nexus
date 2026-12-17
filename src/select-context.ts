@@ -40,6 +40,8 @@ export interface CandidateSet {
   memories: Array<Memory & { score: number }>;
   /** Which signal first produced each memory. */
   sources: Map<string, ContextSection>;
+  /** Eligible semantic scores, including records also found by keyword. */
+  semanticScores: Map<string, number>;
   /** Keyword results before the relevance floor, for inspection. */
   keywordResults: Array<Memory & { score: number }>;
   /** Candidates dropped by a relevance rule, with the reason. */
@@ -58,10 +60,10 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
   const memories: Array<Memory & { score: number }> = [];
   const sources = new Map<string, ContextSection>();
   const filtered: FilteredCandidate[] = [];
-  const seen = new Set<string>();
   const result: CandidateSet = {
     memories,
     sources,
+    semanticScores: new Map(),
     keywordResults: [],
     filtered,
     semanticRan: false,
@@ -75,9 +77,10 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
   });
   result.keywordResults = keywordResults;
   // The weak tail of keyword matches adds tokens, not relevance.
-  const kept = new Set(applyRelevanceFloor(keywordResults, opts.relaxed ? RELAXED_FLOOR : relevanceFloorFromEnv()).map((m) => m.id));
+  const floor = opts.relaxed ? RELAXED_FLOOR : relevanceFloorFromEnv();
+  const keywordIds = new Set(applyRelevanceFloor(keywordResults, floor).map(m => m.id));
   for (const memory of keywordResults) {
-    if (!kept.has(memory.id)) {
+    if (!keywordIds.has(memory.id)) {
       filtered.push({
         id: memory.id,
         summary: memory.summary,
@@ -87,7 +90,6 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
       continue;
     }
     memories.push(memory);
-    seen.add(memory.id);
     sources.set(memory.id, 'keyword');
   }
 
@@ -112,9 +114,12 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
 
   const byId = new Map(scoped.map((memory) => [memory.id, memory]));
   const scores = new Map(hits.map((hit) => [hit.id, hit.score]));
+  // Deduplicate within the semantic ranking first. A lower-ranked keyword
+  // match may still win a place on the strength of its semantic score.
+  const semanticHits = mergeSemanticHits(hits, byId, new Set(), semanticMin, 'automatic');
   for (const hit of hits) {
     const memory = byId.get(hit.id);
-    if (hit.score < semanticMin && memory && !seen.has(hit.id)) {
+    if (hit.score < semanticMin && memory && !keywordIds.has(hit.id)) {
       filtered.push({
         id: hit.id,
         summary: memory.summary,
@@ -123,35 +128,47 @@ export async function gatherCandidates(opts: CandidateOptions): Promise<Candidat
       });
     }
   }
-  const semanticHits = mergeSemanticHits(hits, byId, seen, semanticMin, 'automatic');
-  if (opts.relaxed && memories.length + semanticHits.length > opts.limit) {
-    // Keep the total offered at the cap. Keyword matches keep at least their
-    // share, and either side fills whatever the other leaves unused.
-    const keywordKeep = Math.max(
-      Math.min(memories.length, Math.ceil(opts.limit * KEYWORD_SHARE)),
-      opts.limit - semanticHits.length,
-    );
-    for (const dropped of memories.splice(keywordKeep)) {
-      sources.delete(dropped.id);
-      filtered.push({ id: dropped.id, summary: dropped.summary, reason: 'candidate cap', details: `limit ${opts.limit}` });
-    }
-    for (const dropped of semanticHits.splice(opts.limit - memories.length)) {
-      filtered.push({ id: dropped.id, summary: dropped.summary, reason: 'candidate cap', details: `limit ${opts.limit}` });
+  for (const memory of semanticHits) {
+    const score = scores.get(memory.id);
+    if (score === undefined) continue;
+    result.semanticScores.set(memory.id, score);
+    if (!keywordIds.has(memory.id)) {
+      memories.push({ ...memory, score });
+      sources.set(memory.id, 'semantic');
     }
   }
-  for (const memory of semanticHits) {
-    memories.push({ ...memory, score: scores.get(memory.id) ?? 0 });
-    sources.set(memory.id, 'semantic');
+
+  if (opts.relaxed && memories.length > opts.limit) {
+    // Reserve the keyword share, fill from semantic rank, then backfill with
+    // remaining keywords. Overlap consumes one slot. Preserve rendering order.
+    const reserved = Math.ceil(opts.limit * KEYWORD_SHARE);
+    const selected = new Set([...keywordIds].slice(0, reserved));
+    for (const id of [...result.semanticScores.keys(), ...keywordIds]) {
+      if (selected.size >= opts.limit) break;
+      selected.add(id);
+    }
+    result.memories = memories.filter(memory => {
+      if (selected.has(memory.id)) return true;
+      sources.delete(memory.id);
+      filtered.push({ id: memory.id, summary: memory.summary, reason: 'candidate cap', details: `limit ${opts.limit}` });
+      return false;
+    });
   }
   result.semanticRan = true;
   return result;
 }
 
-/** Per-memory signal scores for the selector: keyword score or semantic score by source. */
-export function signalsFor(set: Pick<CandidateSet, 'memories' | 'sources'>): Map<string, { keyword?: number; semantic?: number }> {
+/** The selector sees both signals when an eligible memory matched both searches. */
+export function signalsFor(
+  set: Pick<CandidateSet, 'memories' | 'sources' | 'semanticScores'>,
+): Map<string, { keyword?: number; semantic?: number }> {
   const out = new Map<string, { keyword?: number; semantic?: number }>();
   for (const memory of set.memories) {
-    out.set(memory.id, set.sources.get(memory.id) === 'semantic' ? { semantic: memory.score } : { keyword: memory.score });
+    const semantic = set.semanticScores.get(memory.id);
+    out.set(memory.id, {
+      ...(set.sources.get(memory.id) === 'keyword' ? { keyword: memory.score } : {}),
+      ...(semantic !== undefined ? { semantic } : {}),
+    });
   }
   return out;
 }

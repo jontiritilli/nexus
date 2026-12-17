@@ -18,6 +18,7 @@ describe('signalsFor', () => {
   it('maps the score to the signal of its source', () => {
     const set = {
       memories: [{ id: 'a', score: 12 }, { id: 'b', score: 0.7 }] as never,
+      semanticScores: new Map([['b', 0.7]]),
       sources: new Map([['a', 'keyword' as const], ['b', 'semantic' as const]]),
     };
     const out = signalsFor(set);
@@ -49,6 +50,28 @@ describe('gatherCandidates relaxed thresholds', () => {
     expect(set.memories.filter((m) => set.sources.get(m.id) === 'keyword').length).toBeGreaterThanOrEqual(12);
     expect(set.memories.some((m) => set.sources.get(m.id) === 'semantic')).toBe(true);
     expect(set.filtered.some((f) => f.reason === 'candidate cap')).toBe(true);
+  });
+
+  it('keeps the strongest semantic hit even when its keyword rank falls outside the reserved share', async () => {
+    const keyword = Array.from({ length: 13 }, (_, i) => mem(`k${i}`, 30 - i));
+    const semantic = Array.from({ length: 10 }, (_, i) => mem(`s${i}`));
+    vi.mocked(vault.searchMemories).mockResolvedValue(keyword);
+    vi.mocked(vault.listMemories).mockResolvedValue([...keyword, ...semantic]);
+    vi.mocked(embeddings.searchSimilar).mockResolvedValue([
+      { id: 'k12', score: 0.9 },
+      { id: 'k0', score: 0.8 },
+      ...semantic.map((_, i) => ({ id: `s${i}`, score: 0.7 - i / 100 })),
+    ] as never);
+
+    const set = await gatherCandidates({ query: 'harvest', project: undefined, limit: 20, semantic: true, relaxed: true });
+    const ids = set.memories.map(m => m.id);
+    expect(ids).toHaveLength(20);
+    expect(new Set(ids).size).toBe(20);
+    expect(ids).toContain('k12');
+    expect(ids).toContain('s6');
+    expect(ids).not.toContain('s7');
+    expect(signalsFor(set).get('k12')).toEqual({ keyword: 18, semantic: 0.9 });
+    expect(set.filtered.map(m => m.id)).not.toContain('k12');
   });
 
   it('keeps every keyword match that passes the relaxed floor when semantic adds nothing', async () => {
