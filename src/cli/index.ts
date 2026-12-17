@@ -18,7 +18,6 @@ import {
   getPruneMaintenanceStatus,
   assessPruneEligibility,
   loadConfig,
-  setVaultPath,
   type ScoreBreakdown,
   getVaultPath,
   touchMemory,
@@ -45,7 +44,7 @@ import { saveEpisode, listEpisodes, getEpisode } from '../episodes.js';
 import { reflect } from '../reflect.js';
 import { extract, findCodexTranscript, getExtractionHealth } from '../extract.js';
 import { exportVault, importVault } from '../export.js';
-import { injectClaudeHooks, configureGitHooks, checkTokExtraction } from '../setup.js';
+import { prepareClaudeHooks, checkTokExtraction } from '../setup.js';
 import { recordInjection, readMetrics, summarize, sparkline } from '../metrics.js';
 import {
   DEFAULT_CONTEXT_BUDGET_TOKENS,
@@ -186,23 +185,16 @@ export function runCli() {
     .description('Initialize the Nexus vault and config')
     .option('--vault <path>', 'Vault path (default: ~/obsidian/nexus)')
     .action(async (opts) => {
-      if (opts.vault) await setVaultPath(opts.vault);
-      const { vaultPath, created } = await initVault();
+      const { result, changes } = await prepareClaudeHooks();
+      const { vaultPath, created } = await initVault(opts.vault, changes);
       console.log(
         `${created ? 'Created' : 'Initialized'} vault at: ${vaultPath}`,
       );
 
-      const { injected, skipped } = await injectClaudeHooks();
+      const { injected, skipped } = result;
       for (const label of injected) console.log(`  ✓ Injected hook: ${label}`);
       for (const label of skipped)
         console.log(`  · Skipped (already present): ${label}`);
-
-      const gitResult = configureGitHooks(process.cwd());
-      if (gitResult.alreadySet) {
-        console.log('  · Skipped (already present): git core.hooksPath → .githooks');
-      } else if (gitResult.configured) {
-        console.log('  ✓ Configured git core.hooksPath → .githooks (auto-rebuild on merge/checkout)');
-      }
 
       // Warn if a competing memory extractor (tok) is enabled
       try {
@@ -740,7 +732,6 @@ export function runCli() {
         const floor = relevanceFloorFromEnv();
         const beforeFloor = kwResults.length;
         const afterFloorResults = applyRelevanceFloor(kwResults, floor);
-        const droppedByFloor = beforeFloor - afterFloorResults.length;
 
         for (let i = 0; i < beforeFloor; i++) {
           const m = kwResults[i];
@@ -760,7 +751,6 @@ export function runCli() {
       }
 
       // Semantic search
-      let semanticResults: Array<{ id: string; score: number }> = [];
       if (opts.semantic && resolvedQuery.length >= 3) {
         const vaultPath = await getVaultPath();
         const allMems = await listMemories({

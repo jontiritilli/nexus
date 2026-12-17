@@ -1,3 +1,4 @@
+import { installSetupFiles, readSetupFile, type SetupChange } from './setup-files.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   open,
@@ -108,23 +109,41 @@ const SUBDIR_TO_TYPE = new Map(
 const CONFIG_PATH = join(homedir(), '.nexus', 'config.json');
 const DEFAULT_VAULT_PATH = join(homedir(), 'obsidian', 'nexus');
 
-export async function loadConfig(): Promise<VaultConfig> {
+function parseConfig(raw: string): VaultConfig {
+  let config;
   try {
-    const raw = await readFile(CONFIG_PATH, 'utf-8');
-    return JSON.parse(raw);
+    config = JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid JSON in ${CONFIG_PATH}. Repair the file before running nexus init.`);
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(`Expected a settings object in ${CONFIG_PATH}.`);
+  }
+  if (config.vaultPath !== undefined && (typeof config.vaultPath !== 'string' || !config.vaultPath.trim())) {
+    throw new Error(`Expected a nonempty vaultPath in ${CONFIG_PATH}.`);
+  }
+  return { vaultPath: DEFAULT_VAULT_PATH, ...config };
+}
+
+export async function loadConfig(): Promise<VaultConfig> {
+  // Background readers can fall back to defaults. Writers must surface errors.
+  try {
+    return parseConfig(await readFile(CONFIG_PATH, 'utf8'));
   } catch {
     return { vaultPath: DEFAULT_VAULT_PATH };
   }
 }
 
 export async function saveConfig(config: VaultConfig): Promise<void> {
-  await mkdir(dirname(CONFIG_PATH), { recursive: true });
-  await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf-8');
+  const file = await readSetupFile(CONFIG_PATH, 0o600);
+  await installSetupFiles([{ file, contents: JSON.stringify(config, null, 2) }]);
 }
 
 /** Point the config at a vault while keeping every other setting (such as `dream`). */
 export async function setVaultPath(vaultPath: string): Promise<void> {
-  await saveConfig({ ...(await loadConfig()), vaultPath });
+  const file = await readSetupFile(CONFIG_PATH, 0o600);
+  const config = parseConfig(file.contents ?? '{}');
+  await installSetupFiles([{ file, contents: JSON.stringify({ ...config, vaultPath }, null, 2) }]);
 }
 
 export async function getVaultPath(): Promise<string> {
@@ -178,17 +197,23 @@ export async function ensureVaultStructure(vaultPath: string): Promise<void> {
   }
 }
 
-export async function initVault(): Promise<{
+export async function initVault(requestedPath?: string, hookChanges: SetupChange[] = []): Promise<{
   vaultPath: string;
   created: boolean;
 }> {
-  const config = await loadConfig();
-  const vaultPath = config.vaultPath.replace(/^~/, homedir());
+  const file = await readSetupFile(CONFIG_PATH, 0o600);
+  const config = parseConfig(file.contents ?? '{}');
+  const configuredPath = requestedPath ?? config.vaultPath;
+  if (!configuredPath.trim()) throw new Error('Expected a nonempty vault path.');
+  const vaultPath = configuredPath.replace(/^~/, homedir());
   const isNew = !existsSync(vaultPath);
   await ensureVaultStructure(vaultPath);
-  if (!existsSync(CONFIG_PATH)) {
-    await saveConfig({ vaultPath: config.vaultPath });
+  const changes = [...hookChanges];
+  if (file.contents === undefined || config.vaultPath !== configuredPath) {
+    const contents = JSON.stringify({ ...config, vaultPath: configuredPath }, null, 2);
+    changes.push({ file, contents });
   }
+  await installSetupFiles(changes);
   return { vaultPath, created: isNew };
 }
 
