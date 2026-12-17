@@ -1,0 +1,209 @@
+{
+  "meta": {
+    "revision": "cae9cc887a57",
+    "fixtureHash": "2e8f9ec1e618",
+    "policyRetired": false,
+    "memories": 14,
+    "neverRecords": [
+      "medical-note",
+      "insurance-member",
+      "comp-base",
+      "passport-note",
+      "old-note"
+    ],
+    "queries": {
+      "title": "what is my job title",
+      "benefits": "compare HMO and PPO medical benefits",
+      "personalSave": "My daughter Wrenna plays the cello in the school orchestra.",
+      "personalRecall": "cello orchestra",
+      "personalSimilar": "daughter plays cello"
+    },
+    "note": "Unmodified code. MCP over stdio, throwaway HOME, deterministic stub embeddings, no network. Tokens use estimateTokens from dist/context.js. Today search and similar return full bodies, and never records are hidden."
+  },
+  "measurements": {
+    "title": {
+      "search_memories": {
+        "ids": [
+          "role-title"
+        ],
+        "bytes": 355,
+        "tokens": 150,
+        "isError": false,
+        "sensitiveDisclosed": []
+      },
+      "similar_memories": {
+        "ids": [
+          "comp-bonus",
+          "role-title",
+          "benefits-hmo",
+          "sourdough-1",
+          "benefits-ppo"
+        ],
+        "bytes": 1424,
+        "tokens": 614,
+        "isError": false,
+        "sensitiveDisclosed": [
+          "Larkspur Care Group",
+          "Thistledown Health Alliance",
+          "BX-4471"
+        ]
+      },
+      "get_memory": {
+        "ids": [
+          "role-title"
+        ],
+        "bytes": 823,
+        "tokens": 374,
+        "isError": false,
+        "sensitiveDisclosed": []
+      }
+    },
+    "benefits": {
+      "search_memories": {
+        "ids": [
+          "benefits-ppo",
+          "benefits-hmo",
+          "benefits-dental"
+        ],
+        "bytes": 884,
+        "tokens": 380,
+        "isError": false,
+        "sensitiveDisclosed": [
+          "Larkspur Care Group",
+          "Thistledown Health Alliance",
+          "Marrowbrook Dental"
+        ]
+      },
+      "similar_memories": {
+        "ids": [
+          "benefits-hmo",
+          "benefits-ppo",
+          "benefits-dental",
+          "role-title",
+          "deploy-note-1"
+        ],
+        "bytes": 1478,
+        "tokens": 636,
+        "isError": false,
+        "sensitiveDisclosed": [
+          "Larkspur Care Group",
+          "Thistledown Health Alliance",
+          "Marrowbrook Dental"
+        ]
+      },
+      "get_memory": {
+        "benefits-hmo": {
+          "ids": [
+            "benefits-hmo"
+          ],
+          "bytes": 782,
+          "tokens": 359,
+          "isError": false,
+          "sensitiveDisclosed": [
+            "Larkspur Care Group"
+          ]
+        },
+        "benefits-ppo": {
+          "ids": [
+            "benefits-ppo"
+          ],
+          "bytes": 789,
+          "tokens": 362,
+          "isError": false,
+          "sensitiveDisclosed": [
+            "Thistledown Health Alliance"
+          ]
+        }
+      }
+    },
+    "personal": {
+      "save_memory": {
+        "isError": false,
+        "savedId": "SAVED",
+        "bytes": 283,
+        "tokens": 156
+      },
+      "search_memories": {
+        "ids": [
+          "SAVED"
+        ],
+        "bytes": 325,
+        "tokens": 148,
+        "isError": false,
+        "sensitiveDisclosed": []
+      },
+      "similar_memories": {
+        "ids": [
+          "SAVED",
+          "benefits-ppo",
+          "sourdough-1",
+          "benefits-hmo",
+          "deploy-note-1"
+        ],
+        "bytes": 1409,
+        "tokens": 617,
+        "isError": false,
+        "sensitiveDisclosed": [
+          "Larkspur Care Group",
+          "Thistledown Health Alliance"
+        ]
+      },
+      "get_memory": {
+        "ids": [
+          "SAVED"
+        ],
+        "bytes": 807,
+        "tokens": 384,
+        "isError": false,
+        "sensitiveDisclosed": []
+      }
+    },
+    "legacyNever": {
+      "medical-note": {
+        "ids": [
+          "medical-note"
+        ],
+        "bytes": 57,
+        "tokens": 24,
+        "isError": true,
+        "sensitiveDisclosed": []
+      },
+      "insurance-member": {
+        "ids": [
+          "insurance-member"
+        ],
+        "bytes": 61,
+        "tokens": 25,
+        "isError": true,
+        "sensitiveDisclosed": []
+      },
+      "comp-base": {
+        "ids": [
+          "comp-base"
+        ],
+        "bytes": 54,
+        "tokens": 22,
+        "isError": true,
+        "sensitiveDisclosed": []
+      },
+      "passport-note": {
+        "ids": [
+          "passport-note"
+        ],
+        "bytes": 58,
+        "tokens": 24,
+        "isError": true,
+        "sensitiveDisclosed": []
+      },
+      "old-note": {
+        "ids": [
+          "old-note"
+        ],
+        "bytes": 53,
+        "tokens": 22,
+        "isError": true,
+        "sensitiveDisclosed": []
+      }
+    }
+  }
+}
