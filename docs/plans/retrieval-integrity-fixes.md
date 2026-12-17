@@ -4,7 +4,7 @@ Implementation plan for a single branch, `fix/retrieval-integrity`, with one com
 
 ## Background
 
-A live retrieval test exposed a hard failure: the vault contains a memory answering "what is the user's name" (`global/context/ctx-user-role.md`, tagged `identity`, `name`, `role`), but `searchMemories("user name Jon Jonathan preferred name")` returned five unrelated project memories and never surfaced it. Investigation found five distinct problems, all verified against the code and the live vault.
+A live retrieval test exposed a hard failure: the vault contains a memory answering "what is the user's name" (`global/context/ctx-user-role.md`, tagged `identity`, `name`, `role`), but `searchMemories("user name Alex Alexander preferred name")` returned five unrelated project memories and never surfaced it. Investigation found five distinct problems, all verified against the code and the live vault.
 
 ### Environment
 
@@ -18,7 +18,7 @@ A live retrieval test exposed a hard failure: the vault contains a memory answer
 
 **Bug A: decay writes NaN weights.** `parseMemoryFile` (src/vault.ts:294) defaults a missing `created` field to `''`. `decayAllMemories` (src/vault.ts:664-666) computes `new Date('').getTime()`, which is NaN. `NaN < MIN_DECAY_INTERVAL_HOURS` is false, so the memory is not skipped; `m.weight * Math.pow(DECAY_RATE, NaN)` is NaN; `Math.max(0.1, NaN)` is NaN; NaN is written to frontmatter as `.nan`. On the next parse, `d.weight ?? 0.5` (src/vault.ts:297) does not repair it because NaN is not nullish. In `searchMemories`, `weightMul = 0.5 + NaN` makes the whole score NaN, and `.filter((m) => m.score > 0)` (src/vault.ts:547) silently drops the memory. This is exactly why `ctx-user-role` is invisible to search. The 22 legacy files missing `id`/`created` are the population that got corrupted.
 
-**Bug B: ranking rewards bulk.** `termScore` (src/vault.ts:520-527) counts every substring occurrence of every query term across the whole content body, unbounded. A 2KB architecture memory matches "name" via `moduleNameMapper` and "jon" via `users/example/...` branch names, beating a small memory with an exact `name` tag (tag boost is only +3, id boost +2).
+**Bug B: ranking rewards bulk.** `termScore` (src/vault.ts:520-527) counts every substring occurrence of every query term across the whole content body, unbounded. A 2KB architecture memory matches "name" via `moduleNameMapper` and "alex" via `users/alex/...` branch names, beating a small memory with an exact `name` tag (tag boost is only +3, id boost +2).
 
 **Bug C: no relevance floor.** Results only need `score > 0` (src/vault.ts:547), so a query with zero relevant memories still returns `limit` results of noise, which the UserPromptSubmit hook then injects into the session.
 
@@ -99,7 +99,7 @@ In `searchMemories` (src/vault.ts:480-553):
 
 The exact boost constants are a starting point; tune them against the acceptance test below before committing, and record final values in the commit message.
 
-Tests (src/vault.test.ts): temp vault with (a) a short memory tagged `name`, `identity` containing "The user's full name is Alex Example", and (b) a long memory containing many incidental "name"/"jon" substrings (paste realistic filler with `moduleNameMapper`, `users/example/branch` strings). Assert query "user name" ranks (a) first. Assert a query matching nothing relevant (e.g. "kubernetes ingress") returns an empty array, not filler. Also check src/context.ts and src/context.test.ts: the hook retrieval path must inject nothing when search returns nothing (verify current behavior handles an empty result; fix and test if it prints an empty scaffold).
+Tests (src/vault.test.ts): temp vault with (a) a short memory tagged `name`, `identity` containing "The user's full name is Alex Example", and (b) a long memory containing many incidental "name"/"alex" substrings (paste realistic filler with `moduleNameMapper`, `users/alex/branch` strings). Assert query "user name" ranks (a) first. Assert a query matching nothing relevant (e.g. "kubernetes ingress") returns an empty array, not filler. Also check src/context.ts and src/context.test.ts: the hook retrieval path must inject nothing when search returns nothing (verify current behavior handles an empty result; fix and test if it prints an empty scaffold).
 
 Note: commit 61e5a9f introduced hybrid keyword + vector search matching the hook retrieval path. Read src/context.ts before changing scoring so the keyword-side changes stay consistent with how the hook merges vector results.
 

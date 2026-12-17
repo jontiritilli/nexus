@@ -6,9 +6,9 @@
 
 ## 1. Purpose
 
-**Decision:** A persistent, tiered memory layer that extends the existing Nexus TypeScript MCP server so every Claude Code session feels like a continuation of ongoing work — not a cold start. Claude learns how Jon works, what's true about each project, and what happened recently, then retrieves and injects that context automatically — both at session start (via hooks) and mid-conversation (via MCP tools).
+**Decision:** A persistent, tiered memory layer that extends the existing Nexus TypeScript MCP server so every Claude Code session feels like a continuation of ongoing work — not a cold start. Claude learns how the user works, what's true about each project, and what happened recently, then retrieves and injects that context automatically — both at session start (via hooks) and mid-conversation (via MCP tools).
 
-**Success metric:** Jon does not repeat himself. A session started Monday feels continuous with one from the previous week.
+**Success metric:** The user does not repeat themselves. A session started Monday feels continuous with one from the previous week.
 
 ---
 

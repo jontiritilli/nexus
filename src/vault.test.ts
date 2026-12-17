@@ -412,7 +412,7 @@ describe('precision-first search ranking', () => {
     try {
       const { saveMemory, searchMemories } = await import('./vault.js');
       await saveMemory({ id: 'identity', type: 'context', content: "The user's full name is Alex Example.", tags: ['name', 'identity'] });
-      await saveMemory({ id: 'filler', type: 'context', content: Array(30).fill('moduleNameMapper users/example/branch name helper').join(' '), tags: ['architecture'] });
+      await saveMemory({ id: 'filler', type: 'context', content: Array(30).fill('moduleNameMapper users/alex/branch name helper').join(' '), tags: ['architecture'] });
       const results = await searchMemories('user name');
       expect(results[0]?.id).toBe('identity');
     } finally {
