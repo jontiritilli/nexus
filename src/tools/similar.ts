@@ -3,13 +3,14 @@ import { embed, searchSimilar } from '../embeddings.js';
 import { isMemoryVisible } from '../memory-schema.js';
 import { sameProject } from '../project.js';
 import { errorMessage } from '../error-message.js';
+import { formatSearchHit, GET_MEMORY_HINT } from './memory-read-format.js';
 import type { ToolArgs } from './tool-args.js';
 
 export const similarTool = {
   definition: {
     name: 'similar_memories',
     description:
-      "Find memories semantically similar to a query using vector search. Better than keyword search for conceptual or natural-language queries. Falls back gracefully if the index hasn't been built yet.",
+      "Find memories semantically similar to a query using vector search. Better than keyword search for conceptual or natural-language queries. Returns compact hits (id, type, summary, sensitivity, score, tags, status) without memory bodies. Call get_memory with an id to read a body, or set include_content to true to return bodies in the results. Falls back gracefully if the index hasn't been built yet.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -34,6 +35,10 @@ export const similarTool = {
         limit: {
           type: 'number',
           description: 'Max results to return (default 5).',
+        },
+        include_content: {
+          type: 'boolean',
+          description: 'Return full memory bodies with each hit (default false). Prefer get_memory for the few bodies you need.',
         },
       },
       required: ['query'],
@@ -81,24 +86,28 @@ export const similarTool = {
             (!args.project || sameProject(m.canonical_project_id || m.project, args.project))
           ) {
             scored.push({ ...m, score: hit.score });
-            touchMemory(m).catch(() => {});
             if (scored.length >= limit) break;
           }
         } catch {
-          // file gone or corrupted — skip
+          // file gone or corrupted - skip
         }
       }
 
-      const lines = scored.map(
-        (m) =>
-          `### ${m.id} (${m.type}, score: ${m.score.toFixed(3)})\nStatus: ${m.status} | Sensitivity: ${m.sensitivity} | Injection: ${m.injection_policy}\nSummary: ${m.summary}\nTags: ${m.tags.join(', ') || 'none'}\nEvidence: ${m.evidence_refs.join(', ') || 'none'}\n\n${m.content}`,
+      const includeContent = args.include_content === true;
+      const lines = scored.map((m) =>
+        formatSearchHit(m, { label: 'score', value: m.score.toFixed(3) }, includeContent),
       );
+      // A hit only counts as an access when its body is delivered.
+      if (includeContent) {
+        await Promise.allSettled(scored.map((m) => touchMemory(m)));
+      }
+      const footer = includeContent ? '' : `\n\n${GET_MEMORY_HINT}`;
 
       return {
         content: [
           {
             type: 'text',
-            text: `Found ${scored.length} similar memories for "${args.query}":\n\n${lines.join('\n\n---\n\n')}`,
+            text: `Found ${scored.length} similar memories for "${args.query}":\n\n${lines.join('\n\n---\n\n')}${footer}`,
           },
         ],
       };

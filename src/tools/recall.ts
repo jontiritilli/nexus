@@ -1,18 +1,19 @@
 import { searchMemories, type MemoryType, type Tier } from '../vault.js';
 import { errorMessage } from '../error-message.js';
+import { formatSearchHit, GET_MEMORY_HINT } from './memory-read-format.js';
 import type { ToolArgs } from './tool-args.js';
 
 export const recallTool = {
   definition: {
     name: 'search_memories',
     description:
-      "Search the memory vault by keyword. Call this when you need to understand the user's preferences, patterns, or context for a decision. Returns the most relevant memories ranked by relevance.",
+      "Search the memory vault by keyword. Call this when you need to understand the user's preferences, patterns, or context for a decision. Returns compact hits (id, type, summary, sensitivity, weight, tags, status) ranked by relevance, without memory bodies. Call get_memory with an id to read a body, or set include_content to true to return bodies in the results.",
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Search query — keywords describing what you want to know about the user.',
+          description: 'Search query - keywords describing what you want to know about the user.',
         },
         type: {
           type: 'string',
@@ -31,6 +32,10 @@ export const recallTool = {
         limit: {
           type: 'number',
           description: 'Max results to return (default 5).',
+        },
+        include_content: {
+          type: 'boolean',
+          description: 'Return full memory bodies with each hit (default false). Prefer get_memory for the few bodies you need.',
         },
       },
       required: ['query'],
@@ -53,16 +58,17 @@ export const recallTool = {
         };
       }
 
-      const lines = results.map(
-        m =>
-          `### ${m.id} (${m.type}, weight: ${m.weight})\nStatus: ${m.status} | Sensitivity: ${m.sensitivity} | Injection: ${m.injection_policy}\nSummary: ${m.summary}\nTags: ${m.tags.join(', ') || 'none'}\nEvidence: ${m.evidence_refs.join(', ') || 'none'}\n\n${m.content}`
+      const includeContent = args.include_content === true;
+      const lines = results.map((m) =>
+        formatSearchHit(m, { label: 'weight', value: String(m.weight) }, includeContent),
       );
+      const footer = includeContent ? '' : `\n\n${GET_MEMORY_HINT}`;
 
       return {
         content: [
           {
             type: 'text',
-            text: `Found ${results.length} memories for "${args.query}":\n\n${lines.join('\n\n---\n\n')}`,
+            text: `Found ${results.length} memories for "${args.query}":\n\n${lines.join('\n\n---\n\n')}${footer}`,
           },
         ],
       };

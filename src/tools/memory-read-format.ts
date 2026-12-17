@@ -53,3 +53,35 @@ export function formatMemoryMetadata(
     `Stale handling: ${stale.reason}`,
   ].join('\n');
 }
+
+export const GET_MEMORY_HINT = 'Call get_memory with an id to read its body.';
+
+/**
+ * One search hit. Compact by default: metadata and summary only, never the
+ * body. With `includeContent` the full record text is appended.
+ */
+export function formatSearchHit(
+  memory: Memory,
+  measure: { label: 'weight' | 'score'; value: string },
+  includeContent: boolean,
+): string {
+  const header = `### ${memory.id} (${memory.type}, ${measure.label}: ${measure.value})`;
+  const tags = `Tags: ${list(memory.tags)}`;
+  if (!includeContent) {
+    return [
+      header,
+      `Status: ${memory.status} | Sensitivity: ${memory.sensitivity}`,
+      `Summary: ${memory.summary}`,
+      tags,
+    ].join('\n');
+  }
+  return [
+    header,
+    `Status: ${memory.status} | Sensitivity: ${memory.sensitivity} | Injection: ${memory.injection_policy}`,
+    `Summary: ${memory.summary}`,
+    tags,
+    `Evidence: ${list(memory.evidence_refs)}`,
+    '',
+    memory.content,
+  ].join('\n');
+}
