@@ -1,0 +1,60 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { gatherCandidates, signalsFor } from './select-context.js';
+import * as vault from './vault.js';
+import * as embeddings from './embeddings.js';
+
+vi.mock('./vault.js', () => ({
+  getVaultPath: vi.fn(async () => '/tmp/none'),
+  searchMemories: vi.fn(),
+  listMemories: vi.fn(),
+}));
+vi.mock('./embeddings.js', () => ({ embed: vi.fn(async () => [0]), searchSimilar: vi.fn() }));
+
+function mem(id: string, score = 0) {
+  return { id, summary: `summary ${id}`, content: id, confidence: 1, injection_policy: 'automatic', status: 'active', sensitivity: 'normal', score } as never;
+}
+
+describe('signalsFor', () => {
+  it('maps the score to the signal of its source', () => {
+    const set = {
+      memories: [{ id: 'a', score: 12 }, { id: 'b', score: 0.7 }] as never,
+      sources: new Map([['a', 'keyword' as const], ['b', 'semantic' as const]]),
+    };
+    const out = signalsFor(set);
+    expect(out.get('a')).toEqual({ keyword: 12 });
+    expect(out.get('b')).toEqual({ semantic: 0.7 });
+  });
+});
+
+describe('gatherCandidates relaxed thresholds', () => {
+  beforeEach(() => {
+    const keyword = Array.from({ length: 20 }, (_, i) => mem(`k${i}`, i === 0 ? 50 : i < 12 ? 10 : 4));
+    vi.mocked(vault.searchMemories).mockResolvedValue(keyword);
+    const all = [...keyword, ...Array.from({ length: 15 }, (_, i) => mem(`s${i}`))];
+    vi.mocked(vault.listMemories).mockResolvedValue(all);
+    vi.mocked(embeddings.searchSimilar).mockResolvedValue([
+      ...Array.from({ length: 15 }, (_, i) => ({ id: `s${i}`, score: 0.6 - i * 0.02 })),
+    ] as never);
+  });
+
+  it('keeps today thresholds when not relaxed', async () => {
+    const set = await gatherCandidates({ query: 'deploy', project: undefined, limit: 20, semantic: true });
+    // The default floor (8, or 0.4 of the top score of 50) drops the 4 and 10 scores.
+    expect(set.memories.filter((m) => set.sources.get(m.id) === 'keyword')).toHaveLength(1);
+  });
+
+  it('relaxes thresholds but never offers more than the limit', async () => {
+    const set = await gatherCandidates({ query: 'deploy', project: undefined, limit: 20, semantic: true, relaxed: true });
+    expect(set.memories.length).toBeLessThanOrEqual(20);
+    expect(set.memories.filter((m) => set.sources.get(m.id) === 'keyword').length).toBeGreaterThanOrEqual(12);
+    expect(set.memories.some((m) => set.sources.get(m.id) === 'semantic')).toBe(true);
+    expect(set.filtered.some((f) => f.reason === 'candidate cap')).toBe(true);
+  });
+
+  it('keeps every keyword match that passes the relaxed floor when semantic adds nothing', async () => {
+    vi.mocked(embeddings.searchSimilar).mockResolvedValue([] as never);
+    const set = await gatherCandidates({ query: 'deploy', project: undefined, limit: 20, semantic: true, relaxed: true });
+    // The relaxed floor (0.15 of the top score) keeps scores of 10 and 50, not 4.
+    expect(set.memories.length).toBe(12);
+  });
+});

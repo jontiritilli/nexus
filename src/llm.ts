@@ -109,6 +109,8 @@ export async function callClaude(opts: {
   system?: string;
   prompt: string;
   maxTokens?: number;
+  /** Abort the request after this long. Disables SDK retries so the bound holds. */
+  timeoutMs?: number;
 }): Promise<LLMResponse | null> {
   lastFailure = null;
   const auth = await resolveAuth();
@@ -135,6 +137,7 @@ export async function callClaude(opts: {
         ? { apiKey: auth.value, authToken: null }
         : { authToken: auth.value, apiKey: null }),
       ...(auth.baseURL ? { baseURL: auth.baseURL } : {}),
+      ...(opts.timeoutMs ? { timeout: opts.timeoutMs, maxRetries: 0 } : {}),
     });
 
     const reqParams: Anthropic.MessageCreateParams = {

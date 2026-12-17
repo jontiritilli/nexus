@@ -168,6 +168,12 @@ export interface ContextBlockOptions {
   card?: Array<{ prefix: string; text: string }>;
   /** The card may use at most this share of the budget. */
   cardShare?: number;
+  /**
+   * Selector choices. When set, only memories listed here are rendered, in the
+   * order given by `memories`, and a 'summary' choice never upgrades to full.
+   * A 'full' choice still downgrades to the summary when it does not fit.
+   */
+  forms?: Map<string, 'full' | 'summary'>;
 }
 
 export interface ContextBlock {
@@ -235,6 +241,8 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
   }
 
   for (const memory of memories) {
+    const chosen = opts.forms?.get(memory.id);
+    if (opts.forms && !chosen) continue;
     const suffix = opts.annotate?.(memory) ?? '';
     const full = `- ${indentBody(injectableText(memory.content))}${suffix}`;
     const brief = `- ${memory.summary.trim()}${suffix}`;
@@ -242,7 +250,7 @@ export function buildContextBlock(memories: Memory[], opts: ContextBlockOptions 
     const briefTokens = estimateTokens(brief) + 1;
     let entry: string | undefined;
     let cost = 0;
-    if (fullTokens <= remaining && fullTokens <= maxEntryTokens) {
+    if (chosen !== 'summary' && fullTokens <= remaining && fullTokens <= maxEntryTokens) {
       entry = full;
       cost = fullTokens;
     } else if (memory.summary.trim() && briefTokens <= remaining) {
