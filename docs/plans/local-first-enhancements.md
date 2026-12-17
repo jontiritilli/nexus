@@ -53,7 +53,7 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 |---|---|---|---|---|
 | N1 | Protect existing setup | None | Small | Landed |
 | N2 | Correct the documentation and navigation | None | Small | Landed |
-| N3 | Select and inspect context under one budget | None | Large | In progress |
+| N3 | Select and inspect context under one budget | None | Large | Landed (recall follow-up open) |
 | N4 | Focus personal recall on relevant facts | N3 | Medium | Proposed |
 | N5 | Resend corrected facts once | N3 | Small | Proposed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
@@ -94,7 +94,9 @@ First correct the existing pages in place. Keep published paths working while na
 
 **Agreed.** Combine keyword and semantic matches. Let the LLM decide which facts are worth including and how much detail each needs. Stop when another item adds little value, even when space remains. A single source may supply every selected memory. There is no required result count or quota per source.
 
-**Slice progress (2026-12-17).** Delivery wiring landed in the n3-delivery branch: `context` runs through `runSelection`, writes `~/.nexus/selections.jsonl`, and records selector metrics. Default budget is 2,200 estimated tokens.
+**Delivered (2026-12-17).** Shared candidate gathering, `runSelection` with the model selector behind `NEXUS_CONTEXT_SELECTOR=llm` (3 second abort, no retries, short handles, local fallback with a recorded reason), the `~/.nexus/selections.jsonl` log, `inspect-injection --replay` and `--simulate` (read-only), the recalibrated token estimator, and a 2,200 token default budget. The functional harness (`pnpm harness:n3`) runs 21 scenarios. On the 30-query synthetic eval, llm plus semantic reached precision 0.92, recall 0.47 and 1.00 on irrelevant queries, against 0.48, 0.45 and 0.20 for local ranking.
+
+**Open follow-up.** Recall is bound by candidate generation: 42 of 68 gold memories were never offered, because of the hard-coded 0.5 semantic cutoff and the keyword relevance floor. Decision needed: relax both when the selector is on. Tradeoff: more summaries, including sensitive ones, reach the provider. Summary-to-full upgrade and correction resend move to N5.
 
 **Proposed implementation**
 
