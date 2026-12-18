@@ -375,17 +375,66 @@ output, dependencies, logs, archives, and `.env` files are never cited automatic
 | `nexus decay` | Reduces weight by 0.995^days for idle memories | Automatic via Stop hook |
 | `nexus extract` | Extracts new memories and episodes from session transcript | Automatic via Stop hook (background) |
 | `nexus prune` | Permanently deletes eligible memories | After checking [retention decisions](#6-prune-floor) |
-| `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite stale | Manually, when vault feels noisy |
+| `nexus reflect` | Claude-assisted consolidation: merge duplicates, rewrite unclear text, contest outdated or conflicting records. Applies without a prompt | Manually, when vault feels noisy. Also runs in the [dream pass](dreaming.md) |
 
 ### Reflect batching
 
 `nexus reflect` groups memories by type (so likely-redundant memories land in the same batch), then packs groups into batches with an estimated budget of ~30k tokens per prompt (`content.length / 4`). A type larger than the budget splits into multiple batches, sorted by tags then created date so near-duplicates stay adjacent.
 
-One Claude call runs per batch. The resulting plans are concatenated into a single unified diff shown for review before any changes are applied.
+One Claude call runs per batch. The plans are validated and applied without a y/N prompt. Use `nexus reflect --dry-run` to preview the plan first. Every merge is journaled and keeps a before-image, so it can be rolled back (see [Autonomous lifecycle](#autonomous-lifecycle)).
 
 **Truncation handling:** if a batch response ends with `stop_reason: max_tokens`, that batch's plan is discarded and a warning is printed. Other batches still apply. Use `nexus reflect --type <type>` to narrow scope and avoid oversized batches.
 
 Reflection uses `NEXUS_REFLECT_MODEL`, then the configured `ANTHROPIC_DEFAULT_SONNET_MODEL`, then `claude-sonnet-4-6`.
+
+---
+
+## Autonomous lifecycle
+
+Extraction, the MCP write tools, and `reflect` change memory through one module, `src/lifecycle.ts`. It applies one rule set, writes one journal (`_provenance/lifecycle.jsonl`), and gives one recovery path. No change waits for approval. See the [decision record](decisions/n7-lifecycle.md) and the [work plan](plans/n7-work-plan.md).
+
+| Operation | Rule |
+|---|---|
+| Create | Refuses a claim that has a tombstone, unless the write is the user's own or an explicit statement newer than the delete. An exact restatement from another session reuses the record. |
+| Update | Corrects the record in place. The ID, title, and unrelated details survive. |
+| Merge | Combines complementary records of the same type, tier, and project. Keeps the strictest `injection_policy` and `sensitivity`, and unions evidence and citations. |
+| Supersede | Keeps the predecessor as history and links the successor. |
+| Delete | Needs disproof: an explicit user retraction or a higher-trust record that contradicts it. Model judgment alone marks the record `contested`. |
+
+Each op has a stable ID. A retry whose effect is already in place does nothing. If a record changed after the op was proposed, the op is dropped and proposed again on the next pass.
+
+### Tombstones and before-images
+
+A delete writes a tombstone and a full before-image under `_provenance/`, outside the scanned vault. The tombstone holds the claim hash, scope, reason, evidence references, and time. An older transcript cannot restore the claim. A direct user write, or an `explicit` write observed after the delete, clears the tombstone. Existing vaults need no rewrite, and old bare `deleted` events create no tombstones.
+
+The before-image is kept for 30 days. Set `lifecycle.removedRetentionDays` in the config to change that. After that only the hash remains, and the reason and evidence are scrubbed. The dream pass purges expired images and finishes or abandons deletes that a crash interrupted. A merge removes its siblings with a before-image but no tombstone, because the claim lives on in the merged record.
+
+Rollback is a library function, `rollbackLifecycleOp(opId)`. It restores the before-image and the vector entries. A merge rolls back to the primary and every sibling. There is no CLI command for it yet.
+
+### Retraction
+
+An extraction `retract` action either deletes a record or rewrites it in place without one bad claim, keeping the ID. Both need the same disproof. Without it the record becomes `contested` and its text is untouched. Extraction treats a retraction as the user's own only when a cited turn is a user turn. `delete_memory` is always the user's own.
+
+### Conflicts and contested records
+
+`resolveConflict` picks a winner in this order:
+
+1. **Scope.** A project record overrides a global record on the same subject inside that project. It is not a conflict, and neither record changes status. Two different projects never meet. Subjects match on type and title, and a record with no title is never overridden.
+2. **Trust.** A user write (MCP or CLI), then extracted `explicit`, then `deductive`, then `inductive`, then records with no known basis.
+3. **Dates.** Within a rank, the later `valid_from`, then the later `observed_at`.
+4. **Otherwise** the conflict has no winner. Reflect flags the pair: both records stay `active` and the pair is journaled as a `flag` entry (see [Dreaming](dreaming.md#what-a-run-looks-like)). A conflict that arrives through a supersession on a true tie still contests both records.
+
+A flag adds no frontmatter field, and the journal entry is the only record of it. A repeat pass over the same pair and reason writes no second entry.
+
+A contested record carries a `contested_reason` (up to 500 characters). It is withheld from automatic injection and from default search. New evidence on the same subject or a feedback event re-evaluates it. Records already contested before N7 have no reason, which is valid.
+
+### Corroboration
+
+Corroboration is derived from provenance and never stored. Each distinct `session_id`, or distinct harness when an event has no session, that stated the fact counts as one source. Each source beyond the first adds 0.1 confidence, for at most two extra sources. A repeat statement records a `restated` event. Retrieval, repeat injection, feedback, and deletes never count.
+
+### Open question
+
+An MCP write with `level: deductive` ranks as a user write, because the trust order treats every MCP or CLI write as the user's own. This is undecided. The N7 harness scenario 06 (trust order) fails because of it. See the [work plan](plans/n7-work-plan.md#open-question).
 
 ---
 

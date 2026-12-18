@@ -8,16 +8,18 @@ A tool name may include a client prefix such as `mcp__nexus__`.
 
 | Tool | Required inputs | Behavior and optional inputs |
 |---|---|---|
-| `save_memory` | `content`, `type` | Create a memory with a generated UUID. Supports `tier`, `project`, `title`, `allow_duplicate`, and the [shared fields](#shared-fields). |
-| `update_memory` | `id` and at least one change | Replace `content`, patch shared fields or set `status` to `active`, `contested`, or `archived`. Preserves the ID, creation date, and access history. |
+| `save_memory` | `content`, `type` | Create a memory with a generated UUID. Refused if the claim was deleted earlier and has a tombstone, unless this write is the user's own. Supports `tier`, `project`, `title`, `allow_duplicate`, and the [shared fields](#shared-fields). |
+| `update_memory` | `id` and at least one change | Replace `content`, patch shared fields or set `status` to `active`, `contested`, or `archived`. Preserves the ID, creation date, and access history. Journaled through the lifecycle module. |
 | `move_memory` | `id` | Change `type`, `tier`, `project`, or `canonical_project_id` with the same identity. Include `project` when setting `tier` to `project`. |
-| `supersede_memory` | `predecessor_id`, `successor_id` | Retire the predecessor and link it to an existing active replacement in the same scope. Optional `evidence_refs` and `session_id`. Repeating the same link is safe. |
+| `supersede_memory` | `predecessor_id`, `successor_id` | Retire the predecessor and link it to an existing active replacement in the same scope. Optional `evidence_refs` and `session_id`. Repeating the same link is safe. Journaled, and the predecessor stays as history. |
 | `search_memories` | `query` | Keyword matches, compact by default (ID, title, summary, metadata). Accepts `type`, `tier`, `project`, `limit` (default 5), and `include_content` (default `false`). |
 | `similar_memories` | `query` | Semantic matches via local embeddings, compact by default. Accepts the same filters and `include_content`. The default limit is 5, clamped to 1 to 25. |
 | `get_memory` | `id` | Return the body, metadata, and provenance summary without changing access history. Use it to read the bodies you need after a compact search. |
 | `list_memories` | None | Page through metadata, summaries, and stale-handling reasons. Optional `type`, `tier`, `project`, `tags`, `limit` (default 10), and `cursor`. |
 | `feedback_memory` | `id`, `outcome` | `helpful` reinforces and validates the memory. `wrong` lowers trust and contests an active record. `stale` lowers confidence and archives active or contested records. |
-| `delete_memory` | `id` | Delete the memory file and request removal of its vector entries. |
+| `delete_memory` | `id` | Delete the memory file and remove its vector entries. Optional `reason`, recorded in the lifecycle journal (default: `deleted by the user through delete_memory`). The call writes a tombstone so an older transcript cannot restore the claim, and keeps a before-image for 30 days for rollback. See [tombstones](memory-management.md#tombstones-and-before-images). |
+
+Writes from these tools count as user writes in the [trust order](memory-management.md#conflicts-and-contested-records). Contested records are withheld from search and similarity results.
 
 Search, similarity, list, and direct reads all use request visibility. Both
 searches require confidence of at least 0.5. An agent can access personal

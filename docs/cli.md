@@ -291,7 +291,7 @@ nexus decay --dry-run                 # preview without writing
 nexus prune                           # delete eligible records and report conflicts
 nexus prune --dry-run
 nexus prune --max-age 60              # custom age threshold in days (default: 90)
-nexus reflect                         # consolidate via Claude: merge duplicates, prune stale
+nexus reflect                         # consolidate via Claude, no prompt: merge duplicates, contest outdated
 nexus reflect --dry-run               # preview the plan without applying changes
 nexus reflect --type preference       # reflect on one type only (reduces batch count)
 nexus reflect --verbose               # print raw Claude responses per batch

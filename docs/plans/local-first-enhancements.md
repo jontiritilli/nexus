@@ -57,11 +57,11 @@ Each row is independently reviewable. Update the tracker and relevant user docum
 | N4 | Focus personal recall on relevant facts | N3 | Medium | Landed |
 | N5 | Resend corrected facts once | N3 | Small | Landed |
 | N6 | Generate reference inventories | N2 | Medium | Proposed |
-| N7 | Autonomous memory lifecycle | N4, N5 | Large | Direction agreed |
+| N7 | Autonomous memory lifecycle | N4, N5 | Large | Built, uncommitted pending review |
 | N8 | Interactive setup, diagnosis, and maintenance | N1, N6 | Medium | Setup direction agreed |
 | N9 | Add GitHub Copilot for LLM tasks | Shared configuration with N8 | Medium | Capability agreed |
 
-N1 through N5 have landed. N6 can start independently. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) before adding more injection triggers.
+N1 through N5 have landed. N6 can start independently. N7 is built and uncommitted, pending review. Reassess the [tooling and graph backlog](tooling-and-graph-enhancements.md) before adding more injection triggers.
 
 ## N1. Protect existing setup
 
@@ -150,24 +150,28 @@ Generate command names, options, defaults, tool names, required fields, and enum
 
 ## N7. Maintain context autonomously
 
+Status 2026-12-21: built in the `n7-integration` worktree, uncommitted pending review. Run `pnpm harness:n7` for the [14 functional scenarios](../../scripts/n7-harness/README.md). Scenario 06 (trust order) still fails, see the open question in the work plan. The [work plan](n7-work-plan.md) holds the decisions, work packages, and an [as-built section](n7-work-plan.md#as-built). The [decision record](../decisions/n7-lifecycle.md) gives the rationale.
+
 **Agreed.** The harness gathers and recalls context. Nexus prioritizes useful knowledge, deprioritizes weak evidence, and removes incorrect or conflicting information. All six operations run without per-change approval.
 
-| Operation | Proposed rule |
+| Operation | Rule |
 |---|---|
 | Create | Save a new durable fact in the applicable scope. |
 | Deduplicate | Reuse the canonical record. Count independent corroboration once per source. |
 | Update | Correct a fact in place, preserving unrelated details and its ID. |
 | Merge | Consolidate complementary claims about the same subject and scope. Preserve evidence, references, and the stricter disclosure policy. |
 | Supersede | Retain a historically true predecessor when a fact changes over time. Recall the successor for current queries. |
-| Delete | Remove a disproven or invalid conflicting claim from active storage and indexes. If a record contains other valid facts, update only the affected claim. |
+| Delete | Remove a disproven claim from active storage and indexes. Disproof means a higher-trust contradicting record or an explicit user retraction. Model judgment alone marks the record `contested`. If a record contains other valid facts, update only the affected claim. |
 
-**Proposed conflict handling.** Compare subject, project, and effective dates first. A project preference may legitimately override a global preference. An explicit correction outweighs an older inference. If evidence cannot resolve a genuine conflict, mark the disputed claims contested, withhold them from automatic injection, and reevaluate when new evidence arrives. Record the reason and continue processing independently.
+**Conflict handling.** Compare subject, project, and effective dates first. A project preference may legitimately override a global preference. Trust order: an explicit user write, then extracted `explicit`, then `deductive`, then `inductive`. Within a rank the later `valid_from`, then `observed_at`, wins. If evidence cannot resolve a genuine conflict, mark the disputed claims contested, withhold them from automatic injection, and reevaluate when new evidence arrives. Record the reason and continue processing independently.
 
 **Priority.** Reuse existing relevance, confidence, decay, and validated-use signals. Promote confirmed useful context and lower priority after stale or negative feedback. Retrieval alone does not establish truth. Reserve deletion for invalidated knowledge. Apply the same rules to MCP writes, transcript extraction, and background maintenance.
 
-**Recovery.** Recheck revisions under lock. Journal each action and its evidence, maintain recoverable snapshots, and reconcile derived facts, links, session state, and the vector index. Make retries idempotent and prevent older transcripts from restoring a rejected claim.
+**Recovery.** Recheck revisions under lock. Journal each action and its evidence. Keep a before-image of every deleted or merged-away record for 30 days (configurable), then only a tombstone hash. Maintain recoverable snapshots, and reconcile derived facts, links, session state, and the vector index. Make retries idempotent and prevent older transcripts from restoring a rejected claim.
 
 **Acceptance.** Replay all six operations in a synthetic vault without prompts. Correct an employer while preserving the title, distinguish conflicting dates from conflicting facts, and keep valid project overrides. Verify ranking before and after feedback. Test concurrent edits, missing vectors, interrupted merges, rollback, and replay after deletion. Check that a second client sees the same current facts.
+
+Merge runs in the dream pass and `reflect` no longer asks for confirmation. The first dream pass over a vault is conservative and removes nothing. N7 ships the rules, journal, and library functions. N8 owns the commands for preview, history, and rollback.
 
 ## N8. Separate setup, diagnosis, and maintenance
 
