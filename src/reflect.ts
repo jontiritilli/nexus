@@ -8,13 +8,13 @@ import { resolveConflict, type ConflictRecord } from './conflict.js';
 import { applyLifecycleOp, type LifecycleActor, type LifecycleResult } from './lifecycle.js';
 import { memoryRevision } from './revision.js';
 
-const DEFAULT_REFLECT_MODEL = 'claude-sonnet-4-6';
+const DEFAULT_REFLECT_MODEL = 'claude-haiku-4-5';
 const BATCH_BUDGET_TOKENS = 30_000;
 /** Unchanged memories that travel with each changed one (D11). */
 export const NEIGHBORS_PER_MEMORY = 3;
 
 function resolveReflectModel(): string {
-  return resolveModel(process.env.NEXUS_REFLECT_MODEL, 'sonnet', DEFAULT_REFLECT_MODEL);
+  return resolveModel(process.env.NEXUS_REFLECT_MODEL, 'haiku', DEFAULT_REFLECT_MODEL);
 }
 
 export interface ConsolidationResult {

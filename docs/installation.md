@@ -170,8 +170,7 @@ Nothing else to configure — Nexus picks the key up from the environment.
 
 When `~/.claude/settings.json` defines an `apiKeyHelper`, Nexus runs it (10 s timeout) and sends
 the printed credential as `Authorization: Bearer` to Claude Code's `ANTHROPIC_BASE_URL`. Both the
-base URL and the per-tier models (`ANTHROPIC_DEFAULT_HAIKU_MODEL` for extraction,
-`ANTHROPIC_DEFAULT_SONNET_MODEL` for reflect and audit) come from the process environment, which
+base URL and the per-tier models (`ANTHROPIC_DEFAULT_HAIKU_MODEL` for extraction, reflect, and audit) come from the process environment, which
 hooks inherit from Claude Code, or else from the settings file's `env` block, so terminal runs
 resolve the same gateway. `NEXUS_EXTRACT_MODEL` and `NEXUS_REFLECT_MODEL` still override the model.
 

@@ -93,10 +93,10 @@ describe('model resolution (T2.4)', () => {
     expect(src).toContain('NEXUS_EXTRACT_MODEL');
   });
 
-  it('reflect defaults to claude-sonnet-4-6', async () => {
+  it('reflect defaults to claude-haiku-4-5', async () => {
     const { readFile } = await import('fs/promises');
     const src = await readFile(new URL('./reflect.ts', import.meta.url).pathname, 'utf-8');
-    expect(src).toContain("'claude-sonnet-4-6'");
+    expect(src).toContain("'claude-haiku-4-5'");
     expect(src).toContain('NEXUS_REFLECT_MODEL');
   });
 });
