@@ -385,7 +385,7 @@ One Claude call runs per batch. The plans are validated and applied without a y/
 
 **Truncation handling:** if a batch response ends with `stop_reason: max_tokens`, that batch's plan is discarded and a warning is printed. Other batches still apply. Use `nexus reflect --type <type>` to narrow scope and avoid oversized batches.
 
-Reflection uses `NEXUS_REFLECT_MODEL`, then the configured `ANTHROPIC_DEFAULT_HAIKU_MODEL`, then `claude-haiku-4-5`. Audit semantic analysis uses the same Haiku default. Set `NEXUS_REFLECT_MODEL` to a Sonnet model if reflect quality drops.
+Reflection uses `NEXUS_REFLECT_MODEL`, then the configured `ANTHROPIC_DEFAULT_SONNET_MODEL`, then `claude-sonnet-4-5`. Audit semantic analysis uses the same Sonnet default. Set `NEXUS_REFLECT_MODEL` to a Haiku model to cut dream pass cost.
 
 ---
 
