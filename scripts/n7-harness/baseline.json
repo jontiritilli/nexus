@@ -1,0 +1,725 @@
+{
+  "meta": {
+    "revision": "354f173302a7",
+    "fixtureHash": "ae3cfdea1fdb",
+    "capabilities": {
+      "lifecycleModule": false,
+      "tombstonesModule": false,
+      "resolveConflict": false,
+      "rollbackLifecycleOp": false,
+      "corroboration": false,
+      "retractAction": false
+    },
+    "node": "v22.17.0",
+    "ranAt": "2026-12-18T18:39:40.858Z",
+    "note": "Captured on main before any N7 package (no lifecycle, tombstones, conflict resolution, retract, autonomous merge or corroboration). Stub model on loopback, deterministic embeddings, throwaway HOME. fail = N7 behavior driven for real and absent; pending = needs an N7 library function that does not exist yet. Both are expected here."
+  },
+  "results": [
+    {
+      "name": "01-create-dedupe",
+      "title": "A second source stating the same fact reuses the record and counts once per source",
+      "status": "pass",
+      "pendingChecks": 2,
+      "checks": [
+        {
+          "name": "source A extraction succeeds",
+          "ok": true,
+          "detail": [
+            "Extracting 2 new turns with 0 candidates and 0 injected (session: sess-a, transcript: 230502c749e37dba0c252b6a121a2b11, model: claude-haiku-4-5).",
+            "Usage: input=10 output=10 cacheRead=0",
+            "Created memory: \"Employer\" (context).",
+            "Done: 1 saved, 0 skipped, 0 feedback."
+          ]
+        },
+        {
+          "name": "source A creates the record",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "source B extraction succeeds",
+          "ok": true,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Done: 0 saved, 1 skipped, 0 feedback."
+          ]
+        },
+        {
+          "name": "source B reuses the record, no second copy",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "the original id survives",
+          "ok": true,
+          "detail": "0d2e028d-37e3-526c-9135-bd0f0c368ae1"
+        },
+        {
+          "name": "save_memory refuses a near-duplicate without allow_duplicate",
+          "ok": true,
+          "detail": "Not saved: 1 existing memory is nearly identical in this scope.\n- 0d2e028d-37e3-526c-9135-bd0f0c368ae1 (context, similarity 0.942, active): The user works at Quillfeather Robotics as a staff reliabili"
+        },
+        {
+          "name": "refused save leaves one record",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "corroboration counts both independent sources (D7)",
+          "ok": true,
+          "pending": true,
+          "detail": "needs corroboration (absent in this build)"
+        },
+        {
+          "name": "a repeat from the same source adds no new source",
+          "ok": true,
+          "pending": true,
+          "detail": "needs corroboration (absent in this build)"
+        }
+      ]
+    },
+    {
+      "name": "02-correct-in-place",
+      "title": "Changing the employer keeps the title, id and unrelated details",
+      "status": "pass",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "extraction succeeds",
+          "ok": true,
+          "detail": [
+            "Extracting 2 new turns with 1 candidates and 0 injected (session: sess-fix, transcript: 9ab400fd09b48115427cc73cbc3a0be0, model: claude-haiku-4-5).",
+            "Usage: input=10 output=10 cacheRead=0",
+            "Updated memory: a4259320-4a8a-4e27-9093-2a8d7261a56f.",
+            "Done: 1 saved, 0 skipped, 0 feedback."
+          ]
+        },
+        {
+          "name": "same id still resolves to one record",
+          "ok": true
+        },
+        {
+          "name": "title survives",
+          "ok": true,
+          "detail": "Employment profile"
+        },
+        {
+          "name": "employer changed",
+          "ok": true,
+          "detail": "Employer: Marrowdale Labs. Role: staff reliability engineer. Works remotely from Lisbon. On-call rotation is the second week of each month."
+        },
+        {
+          "name": "unrelated details survive",
+          "ok": true,
+          "detail": "Employer: Marrowdale Labs. Role: staff reliability engineer. Works remotely from Lisbon. On-call rotation is the second week of each month."
+        },
+        {
+          "name": "no extra record created",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "update is journaled",
+          "ok": true,
+          "detail": [
+            "created",
+            "edited"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03-supersede-by-date",
+      "title": "A newer job title supersedes the old one, which stays as history",
+      "status": "pass",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "extraction succeeds",
+          "ok": true,
+          "detail": [
+            "Extracting 2 new turns with 1 candidates and 0 injected (session: sess-promo, transcript: 6b409da0482139f66d128dd5af00cc5f, model: claude-haiku-4-5).",
+            "Usage: input=10 output=10 cacheRead=0",
+            "Superseded memory 571cb9ff-2581-4896-a340-0bb6beeb378a with 1092ef87-f794-5d6d-84cd-0c040e9b4ee0.",
+            "Done: 1 saved, 0 skipped, 0 feedback."
+          ]
+        },
+        {
+          "name": "old record kept as history, status superseded",
+          "ok": true,
+          "detail": "superseded"
+        },
+        {
+          "name": "new record is active and carries the later valid_from",
+          "ok": true,
+          "detail": {
+            "status": "active",
+            "valid_from": "2025-06-01T00:00:00.000Z"
+          }
+        },
+        {
+          "name": "new record points back at its predecessor",
+          "ok": true,
+          "detail": [
+            "571cb9ff-2581-4896-a340-0bb6beeb378a"
+          ]
+        },
+        {
+          "name": "a current query returns the new title",
+          "ok": true,
+          "detail": "[Nexus context]\n\nContext:\n- Job title: Staff Engineer at Fernwick Systems.\n"
+        },
+        {
+          "name": "a current query does not return the old title",
+          "ok": true,
+          "detail": "[Nexus context]\n\nContext:\n- Job title: Staff Engineer at Fernwick Systems.\n"
+        }
+      ]
+    },
+    {
+      "name": "04-dates-versus-facts",
+      "title": "Different valid_from resolves by date; same rank, same date, different values is contested",
+      "status": "pending",
+      "pendingChecks": 2,
+      "checks": [
+        {
+          "name": "resolveConflict(a, b) picks the later valid_from",
+          "ok": true,
+          "pending": true,
+          "detail": "needs resolveConflict in dist/conflict.js"
+        },
+        {
+          "name": "same rank and date with different values is left contested",
+          "ok": true,
+          "pending": true,
+          "detail": "needs resolveConflict in dist/conflict.js"
+        }
+      ]
+    },
+    {
+      "name": "05-project-override",
+      "title": "A project preference beats a global one inside the project and never conflicts outside",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "inside the project the project preference is injected",
+          "ok": true,
+          "detail": "[Nexus context]\n\nPreferences:\n- Indent source code with spaces in the orbit repository.\n- Indent source code with tabs.\n"
+        },
+        {
+          "name": "inside the project the global preference is overridden, not injected beside it",
+          "ok": false,
+          "detail": "[Nexus context]\n\nPreferences:\n- Indent source code with spaces in the orbit repository.\n- Indent source code with tabs.\n"
+        },
+        {
+          "name": "outside the project the global preference is injected",
+          "ok": true,
+          "detail": "[Nexus context]\n\nPreferences:\n- Indent source code with tabs.\n"
+        },
+        {
+          "name": "outside the project the project preference stays out",
+          "ok": true,
+          "detail": "[Nexus context]\n\nPreferences:\n- Indent source code with tabs.\n"
+        },
+        {
+          "name": "neither record is contested",
+          "ok": true,
+          "detail": [
+            "active",
+            "active"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06-trust-order",
+      "title": "An explicit user write beats an inferred extraction for the same subject",
+      "status": "fail",
+      "pendingChecks": 1,
+      "checks": [
+        {
+          "name": "the explicit record is not superseded by an inference",
+          "ok": false,
+          "detail": {
+            "status": "superseded",
+            "run": [
+              "Superseded memory 231cc621-f28b-445f-b4b6-e9dac7d79a5e with 4bf7b2e6-bb9c-531c-8e7e-6bd5a3258b90.",
+              "Done: 1 saved, 0 skipped, 0 feedback."
+            ]
+          }
+        },
+        {
+          "name": "the explicit text is unchanged",
+          "ok": true,
+          "detail": "The explicit employer record: the user employer is Marrowdale Labs."
+        },
+        {
+          "name": "a current query still returns the explicit employer",
+          "ok": false,
+          "detail": "[Nexus context]\n\nContext:\n- The inferred employer record: the user employer is Fernwick Systems.\n"
+        },
+        {
+          "name": "resolveConflict ranks explicit over deductive",
+          "ok": true,
+          "pending": true,
+          "detail": "needs resolveConflict in dist/conflict.js"
+        }
+      ]
+    },
+    {
+      "name": "07-retract-whole",
+      "title": "Disproven records are deleted and tombstoned; a model-only doubt becomes contested (D1)",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "explicit retraction: extraction succeeds",
+          "ok": false,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Claude returned an invalid extraction plan: action 0 has an invalid action type"
+          ]
+        },
+        {
+          "name": "explicit retraction: record deleted",
+          "ok": false,
+          "detail": "active"
+        },
+        {
+          "name": "explicit retraction: removed from search and the vector index",
+          "ok": false,
+          "detail": {
+            "search": "1 results for \"bassoon orchestra\":\n  c1f9e6b0-5fb0-480a-b2b2-4a8600dafca7     [context/global/active] The user plays the",
+            "similar": "1 similar memories for \"bassoon orchestra\":\n  c1f9e6b0-5fb0-480a-b2b2-4a8600dafca7     [context] score:0.417 The user pl"
+          }
+        },
+        {
+          "name": "model-only doubt: extraction succeeds",
+          "ok": false,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Claude returned an invalid extraction plan: action 0 has an invalid action type"
+          ]
+        },
+        {
+          "name": "model-only doubt: record is not deleted",
+          "ok": true,
+          "detail": "record missing"
+        },
+        {
+          "name": "model-only doubt: record becomes contested",
+          "ok": false,
+          "detail": "active"
+        },
+        {
+          "name": "higher-trust contradiction: extraction succeeds",
+          "ok": false,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Claude returned an invalid extraction plan: action 0 has an invalid action type"
+          ]
+        },
+        {
+          "name": "higher-trust contradiction: disproven record deleted",
+          "ok": false,
+          "detail": "active"
+        },
+        {
+          "name": "higher-trust contradiction: the explicit record stays active",
+          "ok": true,
+          "detail": "active"
+        }
+      ]
+    },
+    {
+      "name": "08-retract-one-claim",
+      "title": "A compound record loses only the bad claim",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "extraction succeeds",
+          "ok": false,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Claude returned an invalid extraction plan: action 0 has an invalid action type"
+          ]
+        },
+        {
+          "name": "same id survives, record is still active",
+          "ok": true,
+          "detail": "active"
+        },
+        {
+          "name": "the bad claim is gone",
+          "ok": false,
+          "detail": "Work profile: employer is Marrowdale Labs. Team is platform reliability. Office is in Lisbon. Rotation is the second week of each month."
+        },
+        {
+          "name": "the other claims survive",
+          "ok": true,
+          "detail": "Work profile: employer is Marrowdale Labs. Team is platform reliability. Office is in Lisbon. Rotation is the second week of each month."
+        },
+        {
+          "name": "title survives",
+          "ok": true,
+          "detail": "Work profile"
+        }
+      ]
+    },
+    {
+      "name": "09-no-resurrection",
+      "title": "A replayed transcript cannot restore a deleted claim; an explicit restatement can",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "original extraction creates the record",
+          "ok": true,
+          "detail": [
+            "Created memory: \"Pet\" (context).",
+            "Done: 1 saved, 0 skipped, 0 feedback."
+          ]
+        },
+        {
+          "name": "delete_memory removes it",
+          "ok": true,
+          "detail": "Deleted memory: 1a39dd71-2a87-58f3-810a-1205f05966ee"
+        },
+        {
+          "name": "replaying the original transcript is harmless to the deleted claim",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "a replayed copy of the transcript does not restore the claim",
+          "ok": false,
+          "detail": {
+            "count": 1,
+            "log": [
+              "Usage: input=10 output=10 cacheRead=0",
+              "Created memory: \"Pet\" (context).",
+              "Done: 1 saved, 0 skipped, 0 feedback."
+            ]
+          }
+        },
+        {
+          "name": "a later explicit restatement returns it",
+          "ok": true,
+          "detail": 2
+        },
+        {
+          "name": "and it is searchable again",
+          "ok": true,
+          "detail": "2 results for \"axolotl Biscuit\":\n  fc4fd9db-b7b7-4b9e-8d7b-eaf86ab987bc     [context/global/active] The user keeps a pet axolotl named Biscuit.\n  3033db94-82cf-5e3a-9c35-a7c131cbf394     [context/global/active] The user keeps a pet axolotl named Biscuit.\n"
+        }
+      ]
+    },
+    {
+      "name": "10-contested-lifecycle",
+      "title": "A contested record is withheld from injection, then resolves on new evidence",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "active record is injected",
+          "ok": true,
+          "detail": "[Nexus context]\n\nContext:\n- The favorite editor of the user is Helix.\n"
+        },
+        {
+          "name": "a wrong verdict contests it",
+          "ok": true,
+          "detail": "contested"
+        },
+        {
+          "name": "contested record is withheld from injection",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "contested record is withheld from default search",
+          "ok": true,
+          "detail": "No memories found for: \"favorite editor Helix\""
+        },
+        {
+          "name": "contested record is never deleted",
+          "ok": true
+        },
+        {
+          "name": "new evidence extraction succeeds",
+          "ok": false,
+          "detail": [
+            "Usage: input=10 output=10 cacheRead=0",
+            "Claude returned an invalid extraction plan: action 0 targets an unavailable memory"
+          ]
+        },
+        {
+          "name": "new evidence resolves the record back to active",
+          "ok": false,
+          "detail": "contested"
+        },
+        {
+          "name": "resolved record is injected again",
+          "ok": false,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "name": "11-merge",
+      "title": "Complementary records merge autonomously, keep the strictest policy, union evidence, and roll back",
+      "status": "fail",
+      "pendingChecks": 1,
+      "checks": [
+        {
+          "name": "seed: both records exist with distinct sensitivity",
+          "ok": true,
+          "detail": [
+            "normal",
+            "personal"
+          ]
+        },
+        {
+          "name": "reflect --dry-run previews the merge and changes nothing",
+          "ok": true,
+          "detail": "Analyzing 2 memories in 1 batch(es) via Claude (claude-sonnet-4-6)...\n  Batch 1/1: 2 memories\n\n=== Reflect Plan ===\n\nMERGES (1):\n  Merge [bd259d96-c432-4ebb-8600-95785f064da5, a0cd336e-6d0c-47b0-8980-24964f0b0847] → \"Editor preference: the user uses Helix as the main editor with the font size at \"\n "
+        },
+        {
+          "name": "reflect merges without asking (D8)",
+          "ok": false,
+          "detail": "eflect Plan ===\n\nMERGES (1):\n  Merge [bd259d96-c432-4ebb-8600-95785f064da5, a0cd336e-6d0c-47b0-8980-24964f0b0847] → \"Editor preference: the user uses Helix as the main editor with the font size at \"\n    Reason: Complementary editor preferences.\n\nApply these changes? [y/N] \nAborted. No changes made.\n"
+        },
+        {
+          "name": "the complementary records become one",
+          "ok": false,
+          "detail": 2
+        },
+        {
+          "name": "merge keeps the strictest sensitivity",
+          "ok": false
+        },
+        {
+          "name": "merge keeps the stricter injection policy",
+          "ok": false
+        },
+        {
+          "name": "merge unions evidence",
+          "ok": false
+        },
+        {
+          "name": "merge rolls back cleanly",
+          "ok": true,
+          "pending": true,
+          "detail": "needs rollbackLifecycleOp (WP-A)"
+        }
+      ]
+    },
+    {
+      "name": "12-priority",
+      "title": "Ranking moves as expected after helpful, wrong and stale feedback",
+      "status": "pass",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "all three records rank before feedback",
+          "ok": true,
+          "detail": [
+            "a153bace-6060-4133-a791-28a069ff5060",
+            "83f0f547-476d-480c-b0e0-b5d563ac56aa",
+            "580614ef-2a5f-4297-8973-6f6d6331616d"
+          ]
+        },
+        {
+          "name": "helpful feedback lifts the record to first",
+          "ok": true,
+          "detail": [
+            "83f0f547-476d-480c-b0e0-b5d563ac56aa",
+            "a153bace-6060-4133-a791-28a069ff5060",
+            "580614ef-2a5f-4297-8973-6f6d6331616d"
+          ]
+        },
+        {
+          "name": "helpful raises weight",
+          "ok": true,
+          "detail": 0.7000000000000002
+        },
+        {
+          "name": "wrong feedback drops the record below its peers",
+          "ok": true,
+          "detail": [
+            "83f0f547-476d-480c-b0e0-b5d563ac56aa",
+            "a153bace-6060-4133-a791-28a069ff5060"
+          ]
+        },
+        {
+          "name": "wrong feedback lowers confidence and contests it",
+          "ok": true,
+          "detail": [
+            "contested",
+            0.8
+          ]
+        },
+        {
+          "name": "stale feedback archives the record",
+          "ok": true,
+          "detail": "archived"
+        },
+        {
+          "name": "archived record is not injected",
+          "ok": true,
+          "detail": "[Nexus context]\n\nPreferences:\n- Coffee order preference green: oat milk with no sugar.\n"
+        },
+        {
+          "name": "the helpful record is injected",
+          "ok": true,
+          "detail": "[Nexus context]\n\nPreferences:\n- Coffee order preference green: oat milk with no sugar.\n"
+        }
+      ]
+    },
+    {
+      "name": "13-failure-modes",
+      "title": "Concurrent edits, a missing vector, an interrupted run and rollback leave the vault consistent",
+      "status": "pass",
+      "pendingChecks": 2,
+      "checks": [
+        {
+          "name": "concurrent feedback: every call exits 0",
+          "ok": true,
+          "detail": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "concurrent feedback: no lost update, weight is 0.5 + 6 steps",
+          "ok": true,
+          "detail": 0.8000000000000003
+        },
+        {
+          "name": "concurrent feedback: one journal event per call",
+          "ok": true,
+          "detail": 7
+        },
+        {
+          "name": "missing vector index: keyword search still answers",
+          "ok": true,
+          "detail": "1 results for \"chili peppers\":\n  713a0c2e-03d8-492c-8a31-4d3c6ca1024c     [context/global/active] The user grows chili peppers on the balcony.\n"
+        },
+        {
+          "name": "missing vector index: similar degrades without crashing",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "index rebuilds the vector",
+          "ok": true,
+          "detail": "1 similar memories for \"chili peppers on the balcony\":\n  713a0c2e-03d8-492c-8a31-4d3c6ca1024c     [context] score:0.775 The user grows chili peppers on the balcony.\n"
+        },
+        {
+          "name": "retry after lost cursor state does not duplicate",
+          "ok": true,
+          "detail": {
+            "count": 1,
+            "log": [
+              "Usage: input=10 output=10 cacheRead=0",
+              "Done: 0 saved, 1 skipped, 0 feedback."
+            ]
+          }
+        },
+        {
+          "name": "a run killed before it writes leaves the vault unchanged",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "an interrupted merge (killed mid-apply) recovers on retry",
+          "ok": true,
+          "pending": true,
+          "detail": "needs src/lifecycle.ts (WP-C)"
+        },
+        {
+          "name": "rollback of a delete restores a consistent vault",
+          "ok": true,
+          "pending": true,
+          "detail": "needs rollbackLifecycleOp (WP-A)"
+        },
+        {
+          "name": "vault consistent: unique ids, every file parses",
+          "ok": true,
+          "detail": 2
+        },
+        {
+          "name": "vault consistent: no leftover lock or temp files",
+          "ok": true,
+          "detail": []
+        }
+      ]
+    },
+    {
+      "name": "14-second-client",
+      "title": "A second client sees the same current facts and none of the removed ones",
+      "status": "fail",
+      "pendingChecks": 0,
+      "checks": [
+        {
+          "name": "client B sees both records before the change",
+          "ok": true,
+          "detail": "Found 2 memories for \"garden chili peppers watering schedule\":\n\n### a46cb3e0-751d-4c53-8c0e-96ca729dea71 (context, weight: 0.5)\nStatus: active | Sensitivity: normal\nSummary: The user keeps a weekly watering schedule for the herbs.\nTags: garden\n\n---\n\n### 27167a9e-f2e7-4a9d-863f-7c30ad25e407 (context,"
+        },
+        {
+          "name": "client A deletes, saves and supersedes",
+          "ok": true,
+          "detail": [
+            "Deleted memory: 27167a9e-f2e7-4a9d-863f-7c30ad25e407",
+            "Saved memory: c6aeb58b-e731-4c8e-b3c1-ea10204329d4\nType: context\nTier: global\nStatus: active\nSensitivity: normal | Injection: automatic\nTags: garden\nFile: /var/folders/m3/4lf17nfn5vs_5nwxrlc98kz00000gp/T/nexus-n7-JUgtMn/vault/global/context/watering-c6aeb58b.md",
+            "Superseded memory: a46cb3e0-751d-4c53-8c0e-96ca729dea71 → c6aeb58b-e731-4c8e-b3c1-ea10204329d4"
+          ]
+        },
+        {
+          "name": "client B sees the new record",
+          "ok": false,
+          "detail": "Found 2 memories for \"garden chili peppers watering schedule\":\n\n### a46cb3e0-751d-4c53-8c0e-96ca729dea71 (context, weight: 0.5)\nStatus: active | Sensitivity: normal\nSummary: The user keeps a weekly watering schedule for the herbs.\nTags: garden\n\n---\n\n### 27167a9e-f2e7-4a9d-863f-7c30ad25e407 (context,"
+        },
+        {
+          "name": "client B does not see the deleted record",
+          "ok": false,
+          "detail": "Found 2 memories for \"garden chili peppers watering schedule\":\n\n### a46cb3e0-751d-4c53-8c0e-96ca729dea71 (context, weight: 0.5)\nStatus: active | Sensitivity: normal\nSummary: The user keeps a weekly watering schedule for the herbs.\nTags: garden\n\n---\n\n### 27167a9e-f2e7-4a9d-863f-7c30ad25e407 (context,"
+        },
+        {
+          "name": "client B does not see the superseded record by default",
+          "ok": false,
+          "detail": "Found 2 memories for \"garden chili peppers watering schedule\":\n\n### a46cb3e0-751d-4c53-8c0e-96ca729dea71 (context, weight: 0.5)\nStatus: active | Sensitivity: normal\nSummary: The user keeps a weekly watering schedule for the herbs.\nTags: garden\n\n---\n\n### 27167a9e-f2e7-4a9d-863f-7c30ad25e407 (context,"
+        },
+        {
+          "name": "client B cannot fetch the deleted record",
+          "ok": true,
+          "detail": "Memory not found: 27167a9e-f2e7-4a9d-863f-7c30ad25e407"
+        },
+        {
+          "name": "client B list shows the new record and not the deleted one",
+          "ok": false,
+          "detail": "Showing 2 of 2 matching memories.\nEnd of results.\n\n### a46cb3e0-751d-4c53-8c0e-96ca729dea71\nSchema: v2\nType: context\nScope: global\nCanonical project: none\nStatus: active\nSensitivity: normal\nInjection policy: automatic\nSummary: The user keeps a weekly watering schedule for the herbs.\nTitle: Watering\n"
+        },
+        {
+          "name": "after the read cache expires client B sees the new record and neither removed one",
+          "ok": true,
+          "detail": "Found 1 memories for \"garden chili peppers watering schedule\":\n\n### c6aeb58b-e731-4c8e-b3c1-ea10204329d4 (context, weight: 0.5)\nStatus: active | Sensitivity: normal\nSummary: The user keeps a weekly watering schedule for the herbs: every Sunday morning.\nTags: garden\n\nCall get_memory with an id to rea"
+        },
+        {
+          "name": "a CLI client agrees: new fact injected, removed ones absent",
+          "ok": true,
+          "detail": "[Nexus context]\n\nContext:\n- The user keeps a weekly watering schedule for the herbs: every Sunday morning.\n"
+        },
+        {
+          "name": "clients A and B return the same results",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}

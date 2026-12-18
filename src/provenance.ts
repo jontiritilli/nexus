@@ -4,9 +4,17 @@ import { join, dirname } from 'path';
 export interface ProvenanceEvent {
   ts: string;
   memory_id: string;
-  event: 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'moved' | 'superseded' | 'deleted' | 'pruned';
+  event:
+    | 'created' | 'edited' | 'feedback' | 'reinforced' | 'merged' | 'derived' | 'moved'
+    | 'superseded' | 'deleted' | 'pruned'
+    /** A new independent source stated an existing fact again. Counts toward corroboration (D7). */
+    | 'restated';
   source?: 'manual' | 'extract' | `backfill:${string}`;
   session_id?: string;
+  /** Writer identity, `<harness>:<channel>`. */
+  observer?: string;
+  /** Lifecycle op that caused this event, when one did. */
+  op_id?: string;
   fields?: string[];
   outcome?: 'helpful' | 'wrong' | 'stale';
   /** Stable identity of an extraction verdict, so a replayed plan applies it once. */
@@ -139,4 +147,78 @@ export async function backfillProvenance(
     written.push(event);
   }
   return { written, skipped };
+}
+
+/** One line of the lifecycle journal. The last record for an op id is its current state. */
+export interface LifecycleOpRecord {
+  ts: string;
+  op_id: string;
+  action:
+    | 'delete' | 'rollback' | 'purge' | 'tombstone_cleared'
+    | 'create' | 'update' | 'merge' | 'supersede' | 'retract' | 'contest' | 'resolve' | 'flag';
+  /**
+   * `started` is written before any destructive step, so a crash leaves a visible trace.
+   * `dropped` records a proposal that failed validation or went stale; `proposed` one
+   * that was held back for review.
+   */
+  status: 'started' | 'applied' | 'abandoned' | 'rolled_back' | 'purged' | 'dropped' | 'proposed';
+  memory_id?: string;
+  /** Every memory the op touches, primary first. */
+  memory_ids?: string[];
+  /** Who proposed the op: user, extract, reflect, dream. */
+  actor?: string;
+  /** Claim-revision of each touched memory before and after the op. */
+  before_revisions?: Record<string, string>;
+  after_revisions?: Record<string, string>;
+  /** For a merge: the delete ops that removed the siblings, and the op holding the primary's before-image. */
+  delete_op_ids?: string[];
+  primary_before_op?: string;
+  /** For a merge: other memories whose `derived_from` was repointed, with their old lists. */
+  reconciled_derived_from?: Record<string, string[]>;
+  reason?: string;
+  evidence_refs?: string[];
+  scope?: string;
+  claim_hash?: string;
+  /** For `rollback` and `purge` records, the delete op they act on. */
+  target_op_id?: string;
+}
+
+export function lifecycleJournalPath(vaultPath: string): string {
+  return join(vaultPath, '_provenance', 'lifecycle.jsonl');
+}
+
+export async function logLifecycleOp(vaultPath: string, record: LifecycleOpRecord): Promise<void> {
+  const path = lifecycleJournalPath(vaultPath);
+  await mkdir(dirname(path), { recursive: true });
+  await appendFile(path, JSON.stringify(record) + '\n', 'utf-8');
+}
+
+/** Journal records in file order. Same-millisecond records keep their write order. */
+export async function readLifecycleOps(
+  vaultPath: string,
+  opts?: { opId?: string },
+): Promise<LifecycleOpRecord[]> {
+  try {
+    const raw = await readFile(lifecycleJournalPath(vaultPath), 'utf-8');
+    const records: LifecycleOpRecord[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const record = JSON.parse(line) as LifecycleOpRecord;
+        if (!opts?.opId || record.op_id === opts.opId) records.push(record);
+      } catch {
+        // skip malformed lines
+      }
+    }
+    return records;
+  } catch {
+    return [];
+  }
+}
+
+/** Current state of every op: the last journal record per op id. */
+export async function currentLifecycleOps(vaultPath: string): Promise<Map<string, LifecycleOpRecord>> {
+  const latest = new Map<string, LifecycleOpRecord>();
+  for (const record of await readLifecycleOps(vaultPath)) latest.set(record.op_id, record);
+  return latest;
 }

@@ -288,3 +288,89 @@ describe('deterministic extraction identity', () => {
     );
   });
 });
+
+describe('retract and restatement validation (N7)', () => {
+  const retractContext = {
+    ...context,
+    candidates: [
+      memory('existing', { content: 'Employer is Acme. Office is in Lisbon. Rotation is monthly.' }),
+      memory('other', { content: 'Content for other' }),
+    ],
+    userTurnIds: ['turn-1'],
+  };
+
+  it('accepts a whole-record retraction and flags a cited user turn', () => {
+    const result = validateExtractionPlan({
+      actions: [{ action: 'retract', id: 'existing', reason: 'the user withdrew it', evidence_refs: ['turn-1'] }],
+    }, retractContext);
+
+    expect(result).toMatchObject({
+      ok: true,
+      actions: [{ action: 'retract', id: 'existing', reason: 'the user withdrew it', evidence_refs: ['turn-1'], user_stated: true }],
+    });
+  });
+
+  it('marks model-only doubt as not user stated', () => {
+    const result = validateExtractionPlan({
+      actions: [{ action: 'retract', id: 'existing', reason: 'might be stale', evidence_refs: ['turn-2'] }],
+    }, retractContext);
+
+    expect(result).toMatchObject({ ok: true, actions: [{ action: 'retract', user_stated: false }] });
+  });
+
+  it('accepts a claim rewrite and a contradicting record', () => {
+    const result = validateExtractionPlan({
+      actions: [
+        {
+          action: 'retract', id: 'existing', reason: 'disputed claim', evidence_refs: ['turn-1'],
+          claim: 'Office is in Lisbon.', content: 'Employer is Acme. Rotation is monthly.',
+        },
+      ],
+    }, retractContext);
+    expect(result).toMatchObject({ ok: true, actions: [{ content: 'Employer is Acme. Rotation is monthly.', claim: 'Office is in Lisbon.' }] });
+
+    const contradicted = validateExtractionPlan({
+      actions: [{ action: 'retract', id: 'existing', reason: 'conflict', evidence_refs: ['turn-1'], contradicted_by: 'other' }],
+    }, retractContext);
+    expect(contradicted).toMatchObject({ ok: true, actions: [{ contradicted_by: 'other' }] });
+  });
+
+  it.each([
+    ['an unknown target', { id: 'ghost', reason: 'r', evidence_refs: ['turn-1'] }],
+    ['no evidence', { id: 'existing', reason: 'r', evidence_refs: [] }],
+    ['evidence outside this conversation', { id: 'existing', reason: 'r', evidence_refs: ['turn-9'] }],
+    ['no reason', { id: 'existing', evidence_refs: ['turn-1'] }],
+    ['a claim that is not in the memory', { id: 'existing', reason: 'r', evidence_refs: ['turn-1'], claim: 'Not there.', content: 'Something else.' }],
+    ['a replacement that keeps the claim', { id: 'existing', reason: 'r', evidence_refs: ['turn-1'], claim: 'Office is in Lisbon.', content: 'Office is in Lisbon. Extra.' }],
+    ['an unchanged replacement', { id: 'existing', reason: 'r', evidence_refs: ['turn-1'], content: 'Employer is Acme. Office is in Lisbon. Rotation is monthly.' }],
+    ['an invented contradicting record', { id: 'existing', reason: 'r', evidence_refs: ['turn-1'], contradicted_by: 'invented' }],
+    ['a self contradiction', { id: 'existing', reason: 'r', evidence_refs: ['turn-1'], contradicted_by: 'existing' }],
+  ])('rejects a retraction with %s', (_name, action) => {
+    expect(validateExtractionPlan({ actions: [{ action: 'retract', ...action }] }, retractContext).ok).toBe(false);
+  });
+
+  it('rejects a second action on the same memory', () => {
+    const result = validateExtractionPlan({
+      actions: [
+        { action: 'retract', id: 'existing', reason: 'r', evidence_refs: ['turn-1'] },
+        { action: 'update', id: 'existing', patch: { content: 'Changed.', evidence_refs: ['turn-1'] } },
+      ],
+    }, retractContext);
+    expect(result.ok).toBe(false);
+  });
+
+  it('reports a create that exactly restates an existing candidate', () => {
+    const result = validateExtractionPlan({
+      actions: [{ action: 'create', memory: { ...draft, content: 'Content for other', evidence_refs: ['turn-2'] } }],
+    }, retractContext);
+
+    expect(result).toMatchObject({ ok: true, collapsed: 1, restated: [{ id: 'other', evidence_refs: ['turn-2'] }], actions: [] });
+  });
+
+  it('flags a user-stated update so a contested record can be confirmed', () => {
+    const result = validateExtractionPlan({
+      actions: [{ action: 'update', id: 'existing', patch: { confidence: 0.9, evidence_refs: ['turn-1'] } }],
+    }, retractContext);
+    expect(result).toMatchObject({ ok: true, actions: [{ action: 'update', user_stated: true }] });
+  });
+});

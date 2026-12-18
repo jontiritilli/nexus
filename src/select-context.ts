@@ -1,4 +1,5 @@
 import { getVaultPath, listMemories, searchMemories, type Memory } from './vault.js';
+import { overriddenByProject } from './scope-override.js';
 import { embed, searchSimilar } from './embeddings.js';
 import {
   applyRelevanceFloor,
@@ -64,6 +65,33 @@ export interface CandidateSet {
  * always reflects what delivery considers. Each ID appears once.
  */
 export async function gatherCandidates(opts: CandidateOptions): Promise<CandidateSet> {
+  const set = await gatherRawCandidates(opts);
+  if (!opts.project) return set;
+  // D4: inside a project, a project record overrides the global record on the
+  // same subject. The global one stays eligible everywhere else.
+  const scoped = await listMemories({ scopeProject: opts.project, visibility: 'automatic' });
+  const overridden = overriddenByProject(scoped, opts.project);
+  if (overridden.size === 0) return set;
+  const kept: typeof set.memories = [];
+  for (const memory of set.memories) {
+    const by = overridden.get(memory.id);
+    if (by === undefined) {
+      kept.push(memory);
+      continue;
+    }
+    set.sources.delete(memory.id);
+    set.filtered.push({
+      id: memory.id,
+      summary: memory.summary,
+      reason: 'overridden by project memory',
+      details: `project memory ${by} covers the same subject`,
+    });
+  }
+  set.memories = kept;
+  return set;
+}
+
+async function gatherRawCandidates(opts: CandidateOptions): Promise<CandidateSet> {
   const memories: Array<Memory & { score: number }> = [];
   const sources = new Map<string, ContextSection>();
   const filtered: FilteredCandidate[] = [];

@@ -1,4 +1,5 @@
-import { updateMemory, type MemoryUpdatePatch } from '../vault.js';
+import { type MemoryUpdatePatch } from '../vault.js';
+import { applyLifecycleOp } from '../lifecycle.js';
 import {
   MEMORY_INJECTION_POLICIES,
   MEMORY_SENSITIVITIES,
@@ -143,13 +144,21 @@ export const updateTool = {
         };
       }
 
-      const updated = await updateMemory(args.id, patch, ctx.observer ? { observer: ctx.observer } : {});
-      if (!updated) {
+      const result = await applyLifecycleOp(
+        { type: 'update', id: args.id, patch },
+        { actor: 'user', observer: ctx.observer },
+      );
+      if (result.status === 'dropped' && result.reason === 'unknown-id') {
         return {
           content: [{ type: 'text', text: `Memory not found: ${args.id}` }],
           isError: true,
         };
       }
+      if (result.status !== 'applied' || !result.memory) {
+        const detail = result.status === 'dropped' ? result.detail : 'The update was already applied.';
+        return { content: [{ type: 'text', text: `Not updated: ${detail}` }], isError: true };
+      }
+      const updated = result.memory;
 
       const changed = Object.keys(patch).join(', ');
       return {

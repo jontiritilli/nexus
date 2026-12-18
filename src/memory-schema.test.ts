@@ -141,3 +141,17 @@ describe('memory visibility policy', () => {
     expect(isInjectionPolicyRelaxation('on_request', 'on_request')).toBe(false);
   });
 });
+
+describe('contested_reason', () => {
+  const ctx = { content: 'x', project: '', created: '2026-01-01' };
+
+  it('is read for contested records and is absent on legacy ones', () => {
+    expect(resolveMemorySchema({ status: 'contested', contested_reason: ' same rank tie ' }, ctx).contested_reason)
+      .toBe('same rank tie');
+    expect(resolveMemorySchema({ status: 'contested' }, ctx).contested_reason).toBeUndefined();
+  });
+
+  it('is ignored once the record is no longer contested', () => {
+    expect(resolveMemorySchema({ status: 'active', contested_reason: 'old' }, ctx).contested_reason).toBeUndefined();
+  });
+});

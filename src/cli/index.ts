@@ -1324,6 +1324,19 @@ export function runCli() {
       }
     }
     if (run.review_plan) console.log(`  review: nexus audit plan ${run.review_plan} --pending`);
+    if (run.lifecycle) {
+      const { reflect: reflected, recovered, purged, conservative } = run.lifecycle;
+      console.log(
+        `  lifecycle: ${reflected ? `${reflected.merges} merges, ${reflected.deletions} contested, ${reflected.updates} updates, ${reflected.conflicts} conflicts proposed` : 'reflect did not run'}` +
+        `${conservative ? ` (first pass: ${reflected?.heldMerges ?? 0} merge(s) and ${run.lifecycle.heldUpdates ?? 0} rewrite(s) held, nothing removed or rewritten; held rewrites count as reviewed and return only when the memory changes or the full rescan runs)` : ''}` +
+        `${run.lifecycle.usage ? `; ${run.lifecycle.fullPass === false ? 'incremental' : 'full'} pass, ${run.lifecycle.usage.inputTokens} input / ${run.lifecycle.usage.outputTokens} output tokens` : ''}` +
+        `; recovered ${recovered.abandoned + recovered.completed} interrupted delete(s), purged ${purged} before-image(s)`,
+      );
+      for (const pair of run.lifecycle.conflicts ?? []) {
+        console.log(`  conflict, both active: ${pair.ids.join(' <-> ')} (${pair.reason})`);
+      }
+      if (run.lifecycle.error) console.log(`  lifecycle error: ${run.lifecycle.error}`);
+    }
   };
 
   dream
@@ -1342,7 +1355,7 @@ export function runCli() {
     .action(async () => {
       const config = await resolveDreamConfig();
       const gate = await checkDreamGate(await getVaultPath(), config);
-      console.log(`enabled: ${config.enabled} | threshold: ${config.threshold} | cooldown: ${config.cooldownHours}h | idle: ${config.idleMinutes}m`);
+      console.log(`enabled: ${config.enabled} | threshold: ${config.threshold} | cooldown: ${config.cooldownHours}h | idle: ${config.idleMinutes}m | full rescan: ${config.fullRescanDays ? `${config.fullRescanDays}d` : 'never'}`);
       console.log(`changed since last run: ${gate.changedSinceLastRun}`);
       console.log(`last run: ${gate.lastRun ? `${gate.lastRun.completed_at} (${gate.lastRun.status}, ${gate.lastRun.applied} applied)` : 'never'}`);
       console.log(gate.due ? 'due: yes' : `due: no (${gate.reasons.join('; ')})`);
