@@ -21,6 +21,8 @@ const SOURCE_EVENTS: ReadonlySet<ProvenanceEvent['event']> = new Set([
   'edited',
   'merged',
   'derived',
+  // A repeat statement of an existing fact from another session (N7 lifecycle).
+  'restated',
 ]);
 
 type CorroborationEvent = ProvenanceEvent & { harness?: string; observer?: string };

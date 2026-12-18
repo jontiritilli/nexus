@@ -12,7 +12,7 @@ import {
 } from 'fs/promises';
 import { basename, isAbsolute, join, dirname, relative, resolve, sep } from 'path';
 import { homedir } from 'os';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import matter from 'gray-matter';
 import {
   upsertMemoryEmbeddings,
@@ -37,9 +37,11 @@ import {
 } from './tombstones.js';
 import { loadProjectAliases, normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
+import { assertRevision } from './revision.js';
 import { corroborationBonus, readCorroborationCounts } from './corroboration.js';
 import {
   MEMORY_SCHEMA_VERSION,
+  MAX_CONTESTED_REASON,
   MIN_INDUCTIVE_SOURCES,
   cleanCitations,
   inductiveConfidenceCap,
@@ -159,9 +161,12 @@ export async function setVaultPath(vaultPath: string): Promise<void> {
 }
 
 export async function getVaultPath(): Promise<string> {
-  if (process.env.NEXUS_VAULT_PATH) return process.env.NEXUS_VAULT_PATH;
-  const config = await loadConfig();
-  return config.vaultPath.replace(/^~/, homedir());
+  const vaultPath = process.env.NEXUS_VAULT_PATH
+    ? process.env.NEXUS_VAULT_PATH
+    : (await loadConfig()).vaultPath.replace(/^~/, homedir());
+  // Remember it so a mutation that never read the cache still stamps the vault.
+  _stampVault = vaultPath;
+  return vaultPath;
 }
 
 function slugify(text: string): string {
@@ -334,7 +339,7 @@ export async function withMemoryLock<T>(
   }
 }
 
-async function withMemoryLocks<T>(
+export async function withMemoryLocks<T>(
   vaultPath: string,
   ids: string[],
   operation: () => Promise<T>,
@@ -391,6 +396,10 @@ export async function saveMemory(params: {
   injection_policy?: MemoryInjectionPolicy;
   // 'suppress' lets reflect.ts emit its own targeted events instead of 'created'.
   provenance?: 'created' | 'suppress';
+  /** Why a record saved as `contested` is contested. */
+  contested_reason?: string;
+  /** Lifecycle op that caused the save, recorded on the provenance event. */
+  op_id?: string;
 }): Promise<Memory> {
   if (!TYPE_DIRS.includes(params.type)) throw new Error('Invalid memory type.');
   assertStorableContent(params.content);
@@ -459,6 +468,7 @@ export async function saveMemory(params: {
     observer: params.observer,
     sensitivity: params.sensitivity,
     injection_policy: params.injection_policy,
+    contested_reason: params.contested_reason,
   }, {
     content: params.content,
     project,
@@ -534,6 +544,7 @@ export async function saveMemory(params: {
         ts,
         memory_id: id,
         event: 'created',
+        ...(params.op_id ? { op_id: params.op_id } : {}),
         ...(params.source ? { source: params.source } : {}),
         ...(params.session_id ? { session_id: params.session_id } : {}),
         ...(memory.observer ? { observer: memory.observer } : {}),
@@ -802,13 +813,27 @@ export async function getMemory(id: string): Promise<Memory | null> {
  */
 export async function deleteMemory(
   id: string,
-  opts: { reason?: string; evidence?: string[] } = {},
+  opts: {
+    reason?: string;
+    evidence?: string[];
+    /** Stable op id from the lifecycle module. Defaults to a fresh one. */
+    opId?: string;
+    /** Skip the tombstone, for a merge: the claim lives on in the merged record. */
+    tombstone?: boolean;
+    /** The caller already holds this memory's lock. */
+    lockHeld?: boolean;
+    /** Drop the delete if the memory changed since it was proposed. */
+    expectRevision?: string;
+  } = {},
 ): Promise<boolean> {
   const vaultPath = await getVaultPath();
-  const deleted = await withMemoryLock(vaultPath, id, async () => {
+  const locked = <T>(operation: () => Promise<T>) =>
+    opts.lockHeld ? operation() : withMemoryLock(vaultPath, id, operation);
+  const deleted = await locked(async () => {
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return false;
-    const opId = newOpId();
+    assertRevision(memory, opts.expectRevision);
+    const opId = opts.opId ?? newOpId();
     const ts = now();
     const scope = tombstoneScope(memory.tier, memory.canonical_project_id);
     const hash = claimHash(memory.content);
@@ -826,15 +851,17 @@ export async function deleteMemory(
       rel_path: relative(vaultPath, memory.filePath),
       raw,
     });
-    await writeTombstone(vaultPath, {
-      claim_hash: hash,
-      scope,
-      reason,
-      evidence_refs: evidence,
-      ts,
-      op_id: opId,
-      memory_id: id,
-    });
+    if (opts.tombstone !== false) {
+      await writeTombstone(vaultPath, {
+        claim_hash: hash,
+        scope,
+        reason,
+        evidence_refs: evidence,
+        ts,
+        op_id: opId,
+        memory_id: id,
+      });
+    }
     await logLifecycleOp(vaultPath, {
       ts, op_id: opId, action: 'delete', status: 'started', memory_id: id,
       reason, evidence_refs: evidence, scope, claim_hash: hash,
@@ -846,6 +873,7 @@ export async function deleteMemory(
       ts: now(),
       memory_id: id,
       event: 'deleted',
+      op_id: opId,
       ...(evidence.length ? { evidence_refs: evidence } : {}),
     }).catch(() => {});
     await logLifecycleOp(vaultPath, {
@@ -876,6 +904,8 @@ export interface MemoryUpdatePatch {
   level?: MemoryLevel;
   sensitivity?: MemorySensitivity;
   injection_policy?: MemoryInjectionPolicy;
+  /** Why the memory is contested. Only kept while the status is `contested`. */
+  contested_reason?: string;
 }
 
 /** Canonical metadata materialized by the reviewed P2 migration workflow. */
@@ -991,7 +1021,18 @@ export async function repairMemoryMetadata(
 export async function updateMemory(
   id: string,
   patch: MemoryUpdatePatch,
-  opts: { source?: ProvenanceEvent['source']; sessionId?: string; evidenceRefs?: string[]; observer?: string } = {},
+  opts: {
+    source?: ProvenanceEvent['source'];
+    sessionId?: string;
+    evidenceRefs?: string[];
+    observer?: string;
+    /** Lifecycle op that caused the edit, recorded on the provenance event. */
+    opId?: string;
+    /** The caller already holds this memory's lock. */
+    lockHeld?: boolean;
+    /** Drop the edit if the memory changed since it was proposed. */
+    expectRevision?: string;
+  } = {},
 ): Promise<Memory | null> {
   if (patch.content !== undefined) assertStorableContent(patch.content);
   if (opts.observer !== undefined && !isObserver(opts.observer)) throw new Error('Invalid observer.');
@@ -1015,10 +1056,13 @@ export async function updateMemory(
     }
   }
   const vaultPath = await getVaultPath();
-  const updated = await withMemoryLock(vaultPath, id, async () => {
+  const locked = <T>(operation: () => Promise<T>) =>
+    opts.lockHeld ? operation() : withMemoryLock(vaultPath, id, operation);
+  const updated = await locked(async () => {
     let refreshedDerivedSummary = false;
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
+    assertRevision(memory, opts.expectRevision);
     if (patch.content !== undefined) {
       await guardAgainstTombstone(vaultPath, {
         content: patch.content,
@@ -1063,6 +1107,12 @@ export async function updateMemory(
       refreshedDerivedSummary = true;
     }
     if (patch.status !== undefined) parsed.data.status = patch.status;
+    if (patch.status !== undefined && patch.status !== 'contested') delete parsed.data.contested_reason;
+    if (patch.contested_reason !== undefined && (patch.status ?? memory.status) === 'contested') {
+      const reason = patch.contested_reason.trim().slice(0, MAX_CONTESTED_REASON);
+      if (reason) parsed.data.contested_reason = reason;
+      else delete parsed.data.contested_reason;
+    }
     if (patch.observed_at !== undefined) parsed.data.observed_at = patch.observed_at;
     if (patch.valid_from !== undefined) {
       if (patch.valid_from) parsed.data.valid_from = patch.valid_from;
@@ -1101,7 +1151,8 @@ export async function updateMemory(
       patch.last_validated !== undefined ||
       patch.level !== undefined ||
       patch.sensitivity !== undefined ||
-      patch.injection_policy !== undefined
+      patch.injection_policy !== undefined ||
+      patch.contested_reason !== undefined
     ) {
       parsed.data.schema_version = MEMORY_SCHEMA_VERSION;
     }
@@ -1152,6 +1203,7 @@ export async function updateMemory(
         'level',
         'sensitivity',
         'injection_policy',
+        'contested_reason',
       ] as const
     ).filter((field) => patch[field] !== undefined);
     if (refreshedDerivedSummary && !changedFields.includes('summary')) changedFields.push('summary');
@@ -1161,6 +1213,7 @@ export async function updateMemory(
         memory_id: id,
         event: 'edited',
         fields: changedFields,
+        ...(opts.opId ? { op_id: opts.opId } : {}),
         ...(opts.source ? { source: opts.source } : {}),
         ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
         ...(opts.observer ? { observer: opts.observer } : {}),
@@ -1271,7 +1324,13 @@ export interface SupersessionResult {
 export async function supersedeMemory(
   predecessorId: string,
   successorId: string,
-  opts: { evidenceRefs?: string[]; sessionId?: string } = {},
+  opts: {
+    evidenceRefs?: string[];
+    sessionId?: string;
+    opId?: string;
+    /** Drop the supersession if either memory changed since it was proposed. */
+    expectRevisions?: { predecessor?: string; successor?: string };
+  } = {},
 ): Promise<SupersessionResult | null> {
   if (predecessorId === successorId) {
     throw new Error('A memory cannot supersede itself.');
@@ -1281,6 +1340,11 @@ export async function supersedeMemory(
     const predecessor = await findMemoryByIdUncached(vaultPath, predecessorId);
     const successor = await findMemoryByIdUncached(vaultPath, successorId);
     if (!predecessor || !successor) return null;
+    const alreadyLinked = predecessor.status === 'superseded' && successor.supersedes.includes(predecessorId);
+    if (!alreadyLinked) {
+      assertRevision(predecessor, opts.expectRevisions?.predecessor);
+      assertRevision(successor, opts.expectRevisions?.successor);
+    }
     if (memoryScope(predecessor) !== memoryScope(successor)) {
       throw new Error('Supersession cannot cross memory scopes.');
     }
@@ -1353,6 +1417,7 @@ export async function supersedeMemory(
       ts: now(),
       memory_id: predecessorId,
       event: 'superseded',
+      ...(opts.opId ? { op_id: opts.opId } : {}),
       related_memory_id: successorId,
       evidence_refs: opts.evidenceRefs ?? [],
       ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
@@ -1363,12 +1428,42 @@ export async function supersedeMemory(
 }
 
 // In-memory cache with TTL to avoid repeated full vault scans
-let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number } | null =
+let _memoryCache: { memories: Memory[]; vaultPath: string; ts: number; stamp: string } | null =
   null;
 const CACHE_TTL_MS = 10_000; // 10 seconds
 
+// The cache only knows about this process's own writes. Every mutation also
+// rewrites a tiny stamp file, and a cache read compares it with the stamp it
+// was filled under, so a second long-lived process (another MCP client) sees a
+// change at once instead of after the TTL.
+let _stampVault: string | null = null;
+let _stampCounter = 0;
+
+function stampPath(vaultPath: string): string {
+  return join(vaultPath, '_provenance', 'mutation-stamp');
+}
+
+function readStamp(vaultPath: string): string {
+  try {
+    return readFileSync(stampPath(vaultPath), 'utf-8');
+  } catch {
+    return '';
+  }
+}
+
+function writeStamp(vaultPath: string): void {
+  try {
+    mkdirSync(dirname(stampPath(vaultPath)), { recursive: true });
+    writeFileSync(stampPath(vaultPath), `${Date.now()}-${process.pid}-${++_stampCounter}`, 'utf-8');
+  } catch {
+    // Best effort: without a stamp the TTL still bounds staleness.
+  }
+}
+
 export function invalidateCache() {
+  const vaultPath = _memoryCache?.vaultPath ?? _stampVault;
   _memoryCache = null;
+  if (vaultPath) writeStamp(vaultPath);
 }
 
 export async function walkMarkdownFiles(dir: string): Promise<string[]> {
@@ -1427,10 +1522,15 @@ export async function readAllMemories(
   vaultPath: string,
   opts: ReadAllMemoriesOptions = {},
 ): Promise<Memory[]> {
+  _stampVault = vaultPath;
+  // Read before scanning: a write that lands mid-scan changes the stamp, so the
+  // next read rescans instead of trusting a half-old snapshot.
+  const stamp = readStamp(vaultPath);
   if (
     !opts.bypassCache &&
     _memoryCache &&
     _memoryCache.vaultPath === vaultPath &&
+    _memoryCache.stamp === stamp &&
     Date.now() - _memoryCache.ts < CACHE_TTL_MS
   ) {
     return _memoryCache.memories;
@@ -1475,7 +1575,7 @@ export async function readAllMemories(
     // no projects dir yet
   }
 
-  _memoryCache = { memories, vaultPath, ts: Date.now() };
+  _memoryCache = { memories, vaultPath, ts: Date.now(), stamp };
   return memories;
 }
 

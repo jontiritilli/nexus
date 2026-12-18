@@ -8,11 +8,15 @@ import {
   listMemories,
   updateMemory,
   supersedeMemory,
+  deleteMemory,
   applyFeedback,
   type Memory,
   type MemoryUpdatePatch,
 } from './vault.js';
-import type { MemoryCitation } from './memory-schema.js';
+import { applyLifecycleOp, recordRestatement, type LifecycleContext, type LifecycleResult } from './lifecycle.js';
+import { memoryRevision } from './revision.js';
+import { TombstonedClaimError } from './tombstones.js';
+import { isMemoryVisible, type MemoryCitation } from './memory-schema.js';
 import { readEvents } from './provenance.js';
 import { readSessionInjections } from './metrics.js';
 import { createCitationChecker, verifiedCitations } from './citations.js';
@@ -268,13 +272,18 @@ CONFIDENCE SCALE:
 - 0.5: tentative, uncertain whether worth keeping
 
 RULES:
-- Return one explicit action for each durable fact: create, update, supersede, or ignore
+- Return one explicit action for each durable fact: create, update, supersede, retract, or ignore
 - Prefer update for clearer or additive knowledge with the same meaning
 - Prefer supersede when a newer fact invalidates an existing memory
 - Create only when no compatible candidate exists
 - Use only candidate IDs exactly as supplied; never invent an update or supersede ID
-- Every create, update, and supersede must cite evidence_refs from the bracketed transcript turn UUIDs
-- Never delete memories or change type, tier, or project
+- Every create, update, supersede, and retract must cite evidence_refs from the bracketed transcript turn UUIDs
+- Use retract when the conversation shows a stored claim is false: with no replacement "content" the memory is removed
+  only if the USER says so in a cited user turn, or "contradicted_by" names a candidate that states the opposite;
+  otherwise it is only marked contested. With replacement "content" only the bad "claim" is cut out of the memory
+  and its other claims are kept. Cite a user turn only when the user said it. Never retract on a hunch
+- Contested candidates are memories under doubt: update one when the user confirms it
+- Never change type, tier, or project
 - Never reduce sensitivity or make injection_policy less restrictive; the only values are automatic and on_request, and sensitive memories use on_request
 - Skip ephemeral task details, in-progress work, and debugging steps
 - An episode should only be saved if meaningful work landed (code committed, design finalized, non-obvious insight established)
@@ -338,6 +347,9 @@ Respond ONLY with valid JSON matching this schema exactly:
       "sensitivity": "normal|personal|confidential|restricted",
       "injection_policy": "automatic|on_request"
     } },
+    { "action": "retract", "id": "candidate-id", "reason": "why the claim is false",
+      "evidence_refs": ["exact-turn-uuid"], "claim": "the false sentence (optional)",
+      "content": "memory body without the false claim (optional)", "contradicted_by": "candidate-id (optional)" },
     { "action": "feedback", "id": "injected-memory-id", "outcome": "helpful|wrong|stale",
       "evidence_refs": ["exact-turn-uuid"], "reason": "what in the conversation shows this" },
     { "action": "ignore", "reason": "why no durable change is appropriate" }
@@ -589,6 +601,7 @@ export interface ExtractDependencies {
   saveMemory: typeof saveMemory;
   updateMemory: typeof updateMemory;
   supersedeMemory: typeof supersedeMemory;
+  deleteMemory: typeof deleteMemory;
   saveEpisode: typeof saveEpisode;
   applyFeedback: typeof applyFeedback;
   readEvents: typeof readEvents;
@@ -610,6 +623,7 @@ const DEFAULT_EXTRACT_DEPENDENCIES: ExtractDependencies = {
   saveMemory,
   updateMemory,
   supersedeMemory,
+  deleteMemory,
   saveEpisode,
   applyFeedback,
   readEvents,
@@ -643,6 +657,14 @@ async function injectedDuringTurns(
   );
   const memories = await Promise.all(ids.slice(0, MAX_FEEDBACK_TARGETS).map((id) => deps.getMemory(id)));
   return memories.filter((memory): memory is Memory => Boolean(memory));
+}
+
+function safeRevision(memory: Memory): string | undefined {
+  try {
+    return memoryRevision(memory);
+  } catch {
+    return undefined;
+  }
 }
 
 function sameStringValues(left: string[], right: string[]): boolean {
@@ -840,10 +862,15 @@ export async function extract(opts: {
     let existing;
     try {
       vaultPath = await deps.getVaultPath();
-      existing = await deps.listMemories({
+      // Contested records are withheld from injection but stay update candidates,
+      // so new evidence can resolve them (N7 D6).
+      existing = (await deps.listMemories({
         scopeProject: project,
-        visibility: 'automatic',
-      });
+        visibility: 'audit',
+      })).filter((memory) => (
+        isMemoryVisible(memory, 'automatic') ||
+        (memory.status === 'contested' && memory.injection_policy === 'automatic')
+      ));
     } catch (error) {
       const message = `Vault could not be read (${errorCode(error)}).`;
       await log(message, paths.logPath);
@@ -967,6 +994,10 @@ export async function extract(opts: {
       turnIds,
       nowIso: planNow.toISOString(),
       injectedIds,
+      userTurnIds: transcript.turns
+        .filter((turn) => turn.role === 'user')
+        .map((turn) => turn.uuid)
+        .filter((uuid): uuid is string => Boolean(uuid)),
     });
     if (!plan.ok) {
       const message = `Claude returned an invalid extraction plan: ${plan.error}`;
@@ -1033,6 +1064,34 @@ export async function extract(opts: {
     }
     const eligibleDuplicateIds = new Set(existing.map((memory) => memory.id));
     let createIndex = 0;
+    const candidateRevisions = new Map(candidates.map((memory) => [memory.id, safeRevision(memory)]));
+    const lifecycleFor = (actionIndex: number): LifecycleContext => ({
+      actor: 'extract',
+      observer,
+      sessionId: opts.sessionId,
+      source: 'extract',
+      key: `${key}\0${planCursor}\0${actionIndex}`,
+      deps: {
+        getVaultPath: deps.getVaultPath,
+        getMemory: deps.getMemory,
+        saveMemory: deps.saveMemory,
+        updateMemory: deps.updateMemory,
+        supersedeMemory: deps.supersedeMemory,
+        deleteMemory: deps.deleteMemory,
+      },
+    });
+    // A repeat statement of an existing fact is a new source for it (D7).
+    for (const repeat of plan.restated) {
+      try {
+        await recordRestatement(repeat.id, { sessionId: opts.sessionId, observer }, repeat.evidence_refs, vaultPath);
+      } catch {
+        // Corroboration is advisory; a failed provenance write never blocks extraction.
+      }
+    }
+    const dropAction = async (action: string, result: Extract<LifecycleResult, { status: 'dropped' }>) => {
+      await log(`Dropped ${action} action (${result.reason}): ${result.detail}`, paths.logPath);
+      skipped++;
+    };
 
     for (const [actionIndex, action] of plan.actions.entries()) {
       if (action.action === 'ignore') {
@@ -1083,6 +1142,12 @@ export async function extract(opts: {
               `Skipped "${action.memory.title}" — similar to existing ${duplicate.id} (${duplicate.score.toFixed(4)}).`,
               paths.logPath,
             );
+            await recordRestatement(
+              duplicate.id,
+              { sessionId: opts.sessionId, observer },
+              action.memory.evidence_refs,
+              vaultPath,
+            ).catch(() => false);
             skipped++;
             continue;
           }
@@ -1096,17 +1161,25 @@ export async function extract(opts: {
             skipped++;
             continue;
           }
-          const created = await deps.saveMemory({
-            ...withVerifiedCitations(action.memory, project),
-            id,
-            tier,
-            project,
-            status: 'active',
-            source: 'extract',
-            session_id: opts.sessionId,
-            observer,
-            weight: 0.5,
-          });
+          const createResult = await applyLifecycleOp({
+            type: 'create',
+            memory: {
+              ...withVerifiedCitations(action.memory, project),
+              id,
+              tier,
+              project,
+              status: 'active',
+              source: 'extract',
+              session_id: opts.sessionId,
+              observer,
+              weight: 0.5,
+            },
+          }, lifecycleFor(actionIndex));
+          if (createResult.status === 'dropped') {
+            await dropAction('create', createResult);
+            continue;
+          }
+          const created = createResult.status === 'applied' ? createResult.memory! : prior ?? { id };
           savedMemoryIds.push(created.id);
           await log(`Created memory: "${action.memory.title}" (${action.memory.type}).`, paths.logPath);
           saved++;
@@ -1118,18 +1191,59 @@ export async function extract(opts: {
           if (!current) throw new Error(`Update target disappeared: ${action.id}`);
           savedMemoryIds.push(action.id);
           const patch = withVerifiedCitations(action.patch, current.canonical_project_id);
-          if (memoryMatchesPatch(current, patch)) {
+          // A contested record is resolved by new evidence even when the text is unchanged.
+          if (current.status !== 'contested' && memoryMatchesPatch(current, patch)) {
             skipped++;
             continue;
           }
-          const updated = await deps.updateMemory(action.id, patch, {
-            source: 'extract',
-            sessionId: opts.sessionId,
-            observer,
+          const updated = await applyLifecycleOp({
+            type: 'update',
+            id: action.id,
+            patch,
             evidenceRefs: action.patch.evidence_refs,
-          });
-          if (!updated) throw new Error(`Update target disappeared: ${action.id}`);
-          await log(`Updated memory: ${action.id}.`, paths.logPath);
+            userStated: action.user_stated,
+            ...(candidateRevisions.get(action.id) ? { expectRevision: candidateRevisions.get(action.id) } : {}),
+          }, lifecycleFor(actionIndex));
+          if (updated.status === 'dropped') {
+            await dropAction('update', updated);
+            continue;
+          }
+          if (updated.status === 'duplicate') {
+            skipped++;
+            continue;
+          }
+          await log(
+            updated.outcome === 'resolved'
+              ? `Resolved contested memory: ${action.id}.`
+              : `Updated memory: ${action.id}.`,
+            paths.logPath,
+          );
+          saved++;
+          continue;
+        }
+
+        if (action.action === 'retract') {
+          savedMemoryIds.push(action.id);
+          const retracted = await applyLifecycleOp({
+            type: 'retract',
+            id: action.id,
+            reason: action.reason,
+            evidenceRefs: action.evidence_refs,
+            claim: action.claim,
+            content: action.content,
+            contradictedBy: action.contradicted_by,
+            userStated: action.user_stated,
+            ...(candidateRevisions.get(action.id) ? { expectRevision: candidateRevisions.get(action.id) } : {}),
+          }, lifecycleFor(actionIndex));
+          if (retracted.status === 'dropped') {
+            await dropAction('retract', retracted);
+            continue;
+          }
+          if (retracted.status === 'duplicate' || retracted.outcome === 'unchanged') {
+            skipped++;
+            continue;
+          }
+          await log(`Retraction of ${action.id}: ${retracted.outcome}.`, paths.logPath);
           saved++;
           continue;
         }
@@ -1142,18 +1256,25 @@ export async function extract(opts: {
           actionIndex,
           action.replacement.content,
         );
-        let successor = await deps.getMemory(successorId);
-        if (successor) {
+        const existingSuccessor = await deps.getMemory(successorId);
+        if (existingSuccessor) {
           if (!memoryMatchesDraft(
-            successor,
+            existingSuccessor,
             action.replacement,
             predecessor.tier,
             predecessor.canonical_project_id,
           )) {
             throw new Error(`Deterministic memory ID collision: ${successorId}`);
           }
-        } else {
-          successor = await deps.saveMemory({
+        }
+        const superseded = await applyLifecycleOp({
+          type: 'supersede',
+          predecessorId: action.id,
+          evidenceRefs: action.replacement.evidence_refs,
+          reason: 'extraction replacement',
+          userStated: action.user_stated,
+          ...(candidateRevisions.get(action.id) ? { expectRevision: candidateRevisions.get(action.id) } : {}),
+          replacement: {
             ...withVerifiedCitations(action.replacement, predecessor.canonical_project_id),
             id: successorId,
             tier: predecessor.tier,
@@ -1164,16 +1285,23 @@ export async function extract(opts: {
             session_id: opts.sessionId,
             observer,
             weight: predecessor.weight,
-          });
+          },
+        }, lifecycleFor(actionIndex));
+        if (superseded.status === 'dropped') {
+          await dropAction('supersede', superseded);
+          continue;
         }
-        const supersession = await deps.supersedeMemory(action.id, successor.id, {
-          evidenceRefs: action.replacement.evidence_refs,
-          sessionId: opts.sessionId,
-        });
-        if (!supersession) throw new Error(`Supersession target disappeared: ${action.id}`);
-        savedMemoryIds.push(successor.id);
-        if (supersession.changed) {
-          await log(`Superseded memory ${action.id} with ${successor.id}.`, paths.logPath);
+        if (superseded.status === 'duplicate') {
+          savedMemoryIds.push(successorId);
+          skipped++;
+          continue;
+        }
+        savedMemoryIds.push(superseded.successor?.id ?? successorId);
+        if (superseded.outcome === 'superseded') {
+          await log(`Superseded memory ${action.id} with ${superseded.successor?.id ?? successorId}.`, paths.logPath);
+          saved++;
+        } else if (superseded.outcome === 'contested') {
+          await log(`Contested memory ${action.id} and its replacement: ${superseded.reason}.`, paths.logPath);
           saved++;
         } else {
           skipped++;
@@ -1181,6 +1309,11 @@ export async function extract(opts: {
       } catch (error) {
         // Guarded content (credentials, control tokens) will never become
         // storable on retry; drop the action instead of blocking the cursor.
+        if (error instanceof TombstonedClaimError) {
+          await log(`Skipped ${action.action} action: the claim was deleted earlier.`, paths.logPath);
+          skipped++;
+          continue;
+        }
         if (error instanceof MemoryContentRejectedError) {
           await log(`Skipped ${action.action} action: ${error.reasons.join(', ')}.`, paths.logPath);
           skipped++;

@@ -1104,3 +1104,40 @@ describe('retired never policy', () => {
     }
   });
 });
+
+describe('cross-process read cache (N7)', () => {
+  it('sees a write another process made without waiting for the cache TTL', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nexus-stamp-'));
+    const previous = process.env.NEXUS_VAULT_PATH;
+    process.env.NEXUS_VAULT_PATH = root;
+    try {
+      const { saveMemory, searchMemories, invalidateCache, listMemories } = await import('./vault.js');
+      await saveMemory({ id: 'stamp-1', type: 'context', content: 'First stamped fact about gardens.' });
+      expect((await listMemories()).map((m) => m.id)).toEqual(['stamp-1']);
+
+      // Another process writes a file and bumps the stamp, as invalidateCache does for every mutation.
+      const second = matter.stringify('\nSecond stamped fact about gardens.', {
+        schema_version: 2, id: 'stamp-2', type: 'context', tier: 'global', project: '', canonical_project_id: '',
+        tags: [], created: '2026-01-01T00:00:00.000Z', last_accessed: '2026-01-01T00:00:00.000Z',
+        last_decayed: '2026-01-01T00:00:00.000Z', access_count: 0, confidence: 1, weight: 0.5, status: 'active',
+        supersedes: [], observed_at: '2026-01-01T00:00:00.000Z', evidence_refs: [], sensitivity: 'normal',
+        injection_policy: 'automatic',
+      });
+      await writeFile(join(root, 'global', 'context', 'stamp-2.md'), second, 'utf-8');
+      await writeFile(join(root, '_provenance', 'mutation-stamp'), 'another-process-1', 'utf-8');
+
+      expect((await listMemories()).map((m) => m.id).sort()).toEqual(['stamp-1', 'stamp-2']);
+      expect((await searchMemories('stamped gardens', { limit: 5 })).map((m) => m.id).sort()).toEqual(['stamp-1', 'stamp-2']);
+
+      // Without a stamp change the cached read is reused.
+      await rm(join(root, 'global', 'context', 'stamp-2.md'));
+      expect((await listMemories()).map((m) => m.id).sort()).toEqual(['stamp-1', 'stamp-2']);
+      invalidateCache();
+      expect((await listMemories()).map((m) => m.id)).toEqual(['stamp-1']);
+    } finally {
+      if (previous === undefined) delete process.env.NEXUS_VAULT_PATH;
+      else process.env.NEXUS_VAULT_PATH = previous;
+      await removeTempVault(root);
+    }
+  });
+});

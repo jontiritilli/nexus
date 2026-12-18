@@ -1,4 +1,5 @@
-import { saveMemory, type MemoryType, type Tier } from '../vault.js';
+import { type MemoryType, type Tier } from '../vault.js';
+import { applyLifecycleOp } from '../lifecycle.js';
 import { findNearDuplicates, NEAR_DUPLICATE_THRESHOLD } from '../near-duplicates.js';
 import {
   MEMORY_INJECTION_POLICIES,
@@ -188,7 +189,7 @@ export const rememberTool = {
           };
         }
       }
-      const memory = await saveMemory({
+      const result = await applyLifecycleOp({ type: 'create', memory: {
         content,
         type: args.type as MemoryType,
         tier,
@@ -212,7 +213,12 @@ export const rememberTool = {
         ...(Array.isArray(args.derived_from)
           ? { derived_from: args.derived_from.filter((value: unknown): value is string => typeof value === 'string') }
           : {}),
-      });
+      } }, { actor: 'user', observer: ctx.observer });
+      if (result.status !== 'applied' || !result.memory) {
+        const detail = result.status === 'dropped' ? result.detail : 'The memory already exists.';
+        return { content: [{ type: 'text', text: `Not saved: ${detail}` }], isError: true };
+      }
+      const memory = result.memory;
       return {
         content: [
           {

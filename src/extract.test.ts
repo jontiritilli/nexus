@@ -749,6 +749,105 @@ describe('extract reliability (P0-B)', () => {
     expect(deps.saveMemory).not.toHaveBeenCalled();
   });
 
+  describe('N7 lifecycle actions', () => {
+    it('deletes on a user-cited retraction and only contests on model-only doubt', async () => {
+      const { extract } = await import('./extract.js');
+      const stated = memoryRecord('stated');
+      const doubted = memoryRecord('doubted');
+      const deps = runtime({
+        listMemories: vi.fn(async () => [stated, doubted]),
+        getMemory: vi.fn(async (id: string) => [stated, doubted].find((memory) => memory.id === id) ?? null),
+        callClaude: vi.fn(async () => response({
+          actions: [
+            { action: 'retract', id: stated.id, reason: 'the user withdrew it', evidence_refs: ['uuid-1'] },
+            { action: 'retract', id: doubted.id, reason: 'the assistant suspects it', evidence_refs: ['uuid-2'] },
+          ],
+          episode: null,
+        })),
+        deleteMemory: vi.fn(async () => true),
+        updateMemory: vi.fn(async (id: string, patch: any) => memoryRecord(id, patch)),
+      });
+
+      await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+        status: 'success',
+        saved: 2,
+      });
+      expect(deps.deleteMemory).toHaveBeenCalledTimes(1);
+      expect(deps.deleteMemory).toHaveBeenCalledWith(stated.id, expect.objectContaining({
+        reason: 'the user withdrew it',
+        evidence: ['uuid-1'],
+      }));
+      expect(deps.updateMemory).toHaveBeenCalledTimes(1);
+      expect(deps.updateMemory).toHaveBeenCalledWith(
+        doubted.id,
+        expect.objectContaining({ status: 'contested', contested_reason: expect.stringContaining('the assistant suspects it') }),
+        expect.anything(),
+      );
+    });
+
+    it('offers contested memories as update candidates', async () => {
+      const { extract } = await import('./extract.js');
+      const contested = memoryRecord('contested', { status: 'contested' });
+      const deps = runtime({
+        listMemories: vi.fn(async () => [contested]),
+        getMemory: vi.fn(async () => contested),
+        callClaude: vi.fn(async () => response({ actions: [], episode: null })),
+      });
+
+      await extract({ transcriptPath, sessionId: 'session', paths, deps });
+
+      expect(deps.callClaude.mock.calls[0][0].prompt).toContain('"id":"contested"');
+    });
+
+    it('drops a create whose claim was deleted earlier and still advances the cursor', async () => {
+      const { extract } = await import('./extract.js');
+      const { TombstonedClaimError } = await import('./tombstones.js');
+      const deps = runtime({
+        callClaude: vi.fn(async () => response({
+          actions: [{
+            action: 'create',
+            memory: { ...memoryPayload, summary: memoryPayload.content, observed_at: '2026-09-08T12:00:00.000Z', evidence_refs: ['uuid-2'], sensitivity: 'normal', injection_policy: 'automatic' },
+          }],
+          episode: null,
+        })),
+        saveMemory: vi.fn(async () => {
+          throw new TombstonedClaimError({
+            claim_hash: 'h', scope: 'global', reason: 'user', evidence_refs: [], ts: '2026-01-01T00:00:00.000Z', op_id: 'del-1', memory_id: 'm',
+          });
+        }),
+      });
+
+      await expect(extract({ transcriptPath, sessionId: 'session', paths, deps })).resolves.toMatchObject({
+        status: 'success',
+        saved: 0,
+        skipped: 1,
+      });
+    });
+
+    it('records a restated provenance event when a new session repeats an existing fact', async () => {
+      const { extract } = await import('./extract.js');
+      const { readEvents } = await import('./provenance.js');
+      const existing = memoryRecord('existing', { content: 'A durable preference' });
+      const deps = runtime({
+        listMemories: vi.fn(async () => [existing]),
+        getMemory: vi.fn(async () => existing),
+        callClaude: vi.fn(async () => response({
+          actions: [{
+            action: 'create',
+            memory: { ...memoryPayload, summary: memoryPayload.content, observed_at: '2026-09-08T12:00:00.000Z', evidence_refs: ['uuid-2'], sensitivity: 'normal', injection_policy: 'automatic' },
+          }],
+          episode: null,
+        })),
+      });
+
+      await extract({ transcriptPath, sessionId: 'session-b', paths, deps });
+
+      expect(deps.saveMemory).not.toHaveBeenCalled();
+      const events = await readEvents(join(tempDir, 'vault'), { memoryId: 'existing' });
+      expect(events).toEqual([expect.objectContaining({ event: 'restated', session_id: 'session-b', observer: 'claude-code:extract' })]);
+    });
+  });
+
   it('creates and links a grounded supersession in the target scope', async () => {
     const { extract } = await import('./extract.js');
     const predecessor = memoryRecord('predecessor');

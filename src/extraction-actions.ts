@@ -51,8 +51,25 @@ export interface ExtractedEpisode {
 
 export type ExtractionAction =
   | { action: 'create'; memory: ExtractedMemoryDraft }
-  | { action: 'update'; id: string; patch: MemoryUpdatePatch & { evidence_refs: string[] } }
-  | { action: 'supersede'; id: string; replacement: ExtractedMemoryDraft }
+  | { action: 'update'; id: string; patch: MemoryUpdatePatch & { evidence_refs: string[] }; user_stated?: boolean }
+  | { action: 'supersede'; id: string; replacement: ExtractedMemoryDraft; user_stated?: boolean }
+  /**
+   * Withdraw a claim (N7 D1). No `content`: delete the record, which needs an
+   * explicit user retraction or a higher-trust `contradicted_by` record, and
+   * otherwise only contests it. With `content`: rewrite the record in place
+   * without the bad `claim`, keeping its ID.
+   */
+  | {
+    action: 'retract';
+    id: string;
+    reason: string;
+    evidence_refs: string[];
+    claim?: string;
+    content?: string;
+    contradicted_by?: string;
+    /** A cited turn is a user turn, so the retraction is the user's own. */
+    user_stated?: boolean;
+  }
   | { action: 'ignore'; reason: string }
   | { action: 'feedback'; id: string; outcome: ExtractionFeedbackOutcome; evidence_refs: string[]; reason?: string };
 
@@ -73,6 +90,8 @@ export type ValidatedExtractionPlan =
     actions: ExtractionAction[];
     episode: ExtractedEpisode | null;
     collapsed: number;
+    /** Creates that exactly restate an existing candidate, so they corroborate it instead of saving. */
+    restated: Array<{ id: string; evidence_refs: string[] }>;
     /** Feedback verdicts rejected as uncited, unknown, or conflicting. */
     droppedFeedback: number;
   }
@@ -296,6 +315,45 @@ function validatePatch(
   return patch;
 }
 
+function validateRetraction(
+  value: Record<string, unknown>,
+  target: Memory,
+  allowedEvidence: Set<string>,
+  byId: Map<string, Memory>,
+): Omit<Extract<ExtractionAction, { action: 'retract' }>, 'action' | 'id' | 'user_stated'> | string {
+  const evidence = cleanEvidence(value.evidence_refs, allowedEvidence);
+  if (!evidence) return 'retract evidence_refs must reference current transcript turns';
+  const reason = optionalText(value.reason);
+  if (!reason) return 'retract requires a reason';
+  const claim = optionalText(value.claim);
+  const content = optionalText(value.content);
+  if (value.content !== undefined && !content) return 'retract replacement content cannot be empty';
+  if (content !== undefined) {
+    if (normalizedContent(content) === normalizedContent(target.content)) {
+      return 'retract replacement does not change the memory';
+    }
+    if (claim && !normalizedContent(target.content).includes(normalizedContent(claim))) {
+      return 'retract claim is not part of the memory';
+    }
+    if (claim && normalizedContent(content).includes(normalizedContent(claim))) {
+      return 'retract replacement still contains the retracted claim';
+    }
+  }
+  const contradictedBy = optionalText(value.contradicted_by);
+  if (contradictedBy !== undefined) {
+    if (contradictedBy === target.id || !byId.has(contradictedBy)) {
+      return 'retract contradicted_by must name another available memory';
+    }
+  }
+  return {
+    reason,
+    evidence_refs: evidence,
+    ...(claim ? { claim } : {}),
+    ...(content ? { content } : {}),
+    ...(contradictedBy ? { contradicted_by: contradictedBy } : {}),
+  };
+}
+
 function validateEpisode(raw: unknown): ExtractedEpisode | null | string {
   if (raw === null || raw === undefined) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'episode must be an object or null';
@@ -315,12 +373,18 @@ export function validateExtractionPlan(
     nowIso: string;
     /** Memories injected during these turns; the only valid feedback targets. */
     injectedIds?: string[];
+    /** UUIDs of the user's own turns, to tell a user statement from model-only doubt. */
+    userTurnIds?: string[];
   },
 ): ValidatedExtractionPlan {
   const allowedEvidence = new Set(context.turnIds);
   const candidates = context.candidates.filter((memory) => candidateInScope(memory, context.project));
   const byId = new Map(candidates.map((memory) => [memory.id, memory]));
-  const existingContent = new Set(candidates.map((memory) => normalizedContent(memory.content)));
+  const existingContent = new Map(candidates.map((memory) => [normalizedContent(memory.content), memory.id]));
+  const userTurns = context.userTurnIds ? new Set(context.userTurnIds) : null;
+  const citesUser = (refs: string[]): { user_stated?: boolean } =>
+    userTurns ? { user_stated: refs.some((ref) => userTurns.has(ref)) } : {};
+  const restated: Array<{ id: string; evidence_refs: string[] }> = [];
   const episode = validateEpisode(result.episode);
   if (typeof episode === 'string') return { ok: false, error: episode };
 
@@ -365,7 +429,11 @@ export function validateExtractionPlan(
       const memory = validateDraft(rawMemory, allowedEvidence, context.nowIso, new Set(byId.keys()));
       if (typeof memory === 'string') return { ok: false, error: `action ${index}: ${memory}` };
       const fingerprint = normalizedContent(memory.content);
-      if (existingContent.has(fingerprint) || createdContent.has(fingerprint)) {
+      const restatedId = existingContent.get(fingerprint);
+      if (restatedId !== undefined) {
+        restated.push({ id: restatedId, evidence_refs: memory.evidence_refs });
+      }
+      if (restatedId !== undefined || createdContent.has(fingerprint)) {
         collapsed++;
         continue;
       }
@@ -374,7 +442,7 @@ export function validateExtractionPlan(
       continue;
     }
 
-    if (value.action !== 'update' && value.action !== 'supersede') {
+    if (value.action !== 'update' && value.action !== 'supersede' && value.action !== 'retract') {
       return { ok: false, error: `action ${index} has an invalid action type` };
     }
     const id = optionalText(value.id);
@@ -383,10 +451,18 @@ export function validateExtractionPlan(
     targetedIds.add(id);
     const target = byId.get(id)!;
 
+    if (value.action === 'retract') {
+      const retraction = validateRetraction(value, target, allowedEvidence, byId);
+      if (typeof retraction === 'string') return { ok: false, error: `action ${index}: ${retraction}` };
+      actions.push({ action: 'retract', id, ...retraction, ...citesUser(retraction.evidence_refs) });
+      continue;
+    }
+
     if (value.action === 'update') {
       const patch = validatePatch(value.patch, target, allowedEvidence);
       if (typeof patch === 'string') return { ok: false, error: `action ${index}: ${patch}` };
-      actions.push({ action: 'update', id, patch });
+      const cited = cleanEvidence((value.patch as Record<string, unknown>).evidence_refs, allowedEvidence) ?? [];
+      actions.push({ action: 'update', id, patch, ...citesUser(cited) });
       continue;
     }
 
@@ -409,7 +485,7 @@ export function validateExtractionPlan(
       return { ok: false, error: `action ${index} duplicates another replacement` };
     }
     createdContent.add(fingerprint);
-    actions.push({ action: 'supersede', id, replacement });
+    actions.push({ action: 'supersede', id, replacement, ...citesUser(replacement.evidence_refs) });
   }
 
   // Feedback is advisory: a bad verdict is dropped rather than failing the
@@ -434,7 +510,7 @@ export function validateExtractionPlan(
     actions.push({ action: 'feedback', id, outcome, evidence_refs: evidence, ...(reason ? { reason } : {}) });
   }
 
-  return { ok: true, actions, episode, collapsed, droppedFeedback };
+  return { ok: true, actions, episode, collapsed, restated, droppedFeedback };
 }
 
 function uuidFromHex(hex: string): string {
