@@ -140,3 +140,59 @@ export async function backfillProvenance(
   }
   return { written, skipped };
 }
+
+/** One line of the lifecycle journal. The last record for an op id is its current state. */
+export interface LifecycleOpRecord {
+  ts: string;
+  op_id: string;
+  action: 'delete' | 'rollback' | 'purge' | 'tombstone_cleared';
+  /** `started` is written before any destructive step, so a crash leaves a visible trace. */
+  status: 'started' | 'applied' | 'abandoned' | 'rolled_back' | 'purged';
+  memory_id?: string;
+  reason?: string;
+  evidence_refs?: string[];
+  scope?: string;
+  claim_hash?: string;
+  /** For `rollback` and `purge` records, the delete op they act on. */
+  target_op_id?: string;
+}
+
+export function lifecycleJournalPath(vaultPath: string): string {
+  return join(vaultPath, '_provenance', 'lifecycle.jsonl');
+}
+
+export async function logLifecycleOp(vaultPath: string, record: LifecycleOpRecord): Promise<void> {
+  const path = lifecycleJournalPath(vaultPath);
+  await mkdir(dirname(path), { recursive: true });
+  await appendFile(path, JSON.stringify(record) + '\n', 'utf-8');
+}
+
+/** Journal records in file order. Same-millisecond records keep their write order. */
+export async function readLifecycleOps(
+  vaultPath: string,
+  opts?: { opId?: string },
+): Promise<LifecycleOpRecord[]> {
+  try {
+    const raw = await readFile(lifecycleJournalPath(vaultPath), 'utf-8');
+    const records: LifecycleOpRecord[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const record = JSON.parse(line) as LifecycleOpRecord;
+        if (!opts?.opId || record.op_id === opts.opId) records.push(record);
+      } catch {
+        // skip malformed lines
+      }
+    }
+    return records;
+  } catch {
+    return [];
+  }
+}
+
+/** Current state of every op: the last journal record per op id. */
+export async function currentLifecycleOps(vaultPath: string): Promise<Map<string, LifecycleOpRecord>> {
+  const latest = new Map<string, LifecycleOpRecord>();
+  for (const record of await readLifecycleOps(vaultPath)) latest.set(record.op_id, record);
+  return latest;
+}

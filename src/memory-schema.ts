@@ -59,6 +59,7 @@ export function harnessFromClientName(name: string | undefined): string {
 
 export const MEMORY_LEVELS = ['explicit', 'deductive', 'inductive'] as const;
 export type MemoryLevel = (typeof MEMORY_LEVELS)[number];
+export const MAX_CONTESTED_REASON = 500;
 export const MIN_INDUCTIVE_SOURCES = 2;
 
 export function isMemoryLevel(value: unknown): value is MemoryLevel {
@@ -142,6 +143,11 @@ export interface ResolvedMemorySchema {
    */
   last_validated?: string;
   level?: MemoryLevel;
+  /**
+   * Why the memory is contested. Recorded when status becomes `contested`.
+   * Absent on legacy contested records, which is valid, not an error.
+   */
+  contested_reason?: string;
   /** Writer that created the memory, as `<harness>:<channel>` (e.g. `codex:extract`). */
   observer?: string;
   /** Writer of the most recent update, same format. */
@@ -224,12 +230,14 @@ export function resolveMemorySchema(
   const expiresAt = optionalString(data.expires_at);
   const citations = cleanCitations(data.citations);
   const lastValidated = optionalString(data.last_validated);
+  const status = enumValue(data.status, MEMORY_STATUSES, 'active', 'contested');
+  const contestedReason = optionalString(data.contested_reason)?.slice(0, MAX_CONTESTED_REASON);
 
   return {
     schema_version: schemaVersion,
     canonical_project_id: normalizeProjectId(canonicalProject ?? context.project),
     summary: explicitSummary ?? deriveMemorySummary(context.content),
-    status: enumValue(data.status, MEMORY_STATUSES, 'active', 'contested'),
+    status,
     supersedes: stringArray(data.supersedes),
     observed_at: observedAt ?? context.created,
     ...(validFrom ? { valid_from: validFrom } : {}),
@@ -238,6 +246,8 @@ export function resolveMemorySchema(
     ...(citations.length ? { citations } : {}),
     ...(lastValidated && Number.isFinite(Date.parse(lastValidated)) ? { last_validated: lastValidated } : {}),
     ...(isMemoryLevel(data.level) ? { level: data.level } : {}),
+    // A reason only means something while the record is contested.
+    ...(status === 'contested' && contestedReason ? { contested_reason: contestedReason } : {}),
     ...(isObserver(data.observer) ? { observer: data.observer } : {}),
     ...(isObserver(data.updated_by) ? { updated_by: data.updated_by } : {}),
     sensitivity,

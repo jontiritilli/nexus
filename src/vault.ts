@@ -24,10 +24,20 @@ import {
   logMaintenanceEvent,
   readMaintenanceEvents,
   type MaintenanceEvent,
+  logLifecycleOp,
   type ProvenanceEvent,
 } from './provenance.js';
+import {
+  claimHash,
+  guardAgainstTombstone,
+  newOpId,
+  tombstoneScope,
+  writeBeforeImage,
+  writeTombstone,
+} from './tombstones.js';
 import { loadProjectAliases, normalizeProjectId, sameProject } from './project.js';
 import { assertStorableContent } from './content-guards.js';
+import { corroborationBonus, readCorroborationCounts } from './corroboration.js';
 import {
   MEMORY_SCHEMA_VERSION,
   MIN_INDUCTIVE_SOURCES,
@@ -260,7 +270,7 @@ async function assertNoForeignMigrationLock(vaultPath: string): Promise<void> {
 }
 
 /** Serialize memory mutations across overlapping hook processes. */
-async function withMemoryLock<T>(
+export async function withMemoryLock<T>(
   vaultPath: string,
   id: string,
   operation: () => Promise<T>,
@@ -510,6 +520,13 @@ export async function saveMemory(params: {
     if (params.id && await findMemoryByIdUncached(vaultPath, id)) {
       throw new Error(`Memory already exists: ${id}`);
     }
+    await guardAgainstTombstone(vaultPath, {
+      content: params.content,
+      scope: tombstoneScope(tier, memory.canonical_project_id),
+      source: params.source,
+      level: params.level,
+      observedAt: params.observed_at,
+    });
     await writeMemoryFile(filePath, '\n' + params.content.trim(), frontmatter);
     await upsertMemoryEmbeddings(vaultPath, memory).catch(() => {});
     if ((params.provenance ?? 'created') === 'created') {
@@ -778,11 +795,50 @@ export async function getMemory(id: string): Promise<Memory | null> {
   return findMemoryByIdUncached(vaultPath, id);
 }
 
-export async function deleteMemory(id: string): Promise<boolean> {
+/**
+ * Delete a memory. Under the memory lock this writes a full before-image and a
+ * tombstone (N7, D2 and D3) before the file is removed, and journals the op.
+ * `reason` and `evidence` are optional so older callers keep working.
+ */
+export async function deleteMemory(
+  id: string,
+  opts: { reason?: string; evidence?: string[] } = {},
+): Promise<boolean> {
   const vaultPath = await getVaultPath();
   const deleted = await withMemoryLock(vaultPath, id, async () => {
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return false;
+    const opId = newOpId();
+    const ts = now();
+    const scope = tombstoneScope(memory.tier, memory.canonical_project_id);
+    const hash = claimHash(memory.content);
+    const reason = opts.reason?.trim() || 'unspecified';
+    const evidence = opts.evidence ?? [];
+    const raw = await readFile(memory.filePath, 'utf-8');
+    // Recoverable state first, destructive step last. A crash between the
+    // journal entry and the unlink leaves a `started` op that recovery resolves.
+    await writeBeforeImage(vaultPath, {
+      op_id: opId,
+      memory_id: id,
+      ts,
+      scope,
+      claim_hash: hash,
+      rel_path: relative(vaultPath, memory.filePath),
+      raw,
+    });
+    await writeTombstone(vaultPath, {
+      claim_hash: hash,
+      scope,
+      reason,
+      evidence_refs: evidence,
+      ts,
+      op_id: opId,
+      memory_id: id,
+    });
+    await logLifecycleOp(vaultPath, {
+      ts, op_id: opId, action: 'delete', status: 'started', memory_id: id,
+      reason, evidence_refs: evidence, scope, claim_hash: hash,
+    });
     await unlink(memory.filePath);
     invalidateCache();
     await removeEmbedding(vaultPath, id).catch(() => {});
@@ -790,7 +846,12 @@ export async function deleteMemory(id: string): Promise<boolean> {
       ts: now(),
       memory_id: id,
       event: 'deleted',
+      ...(evidence.length ? { evidence_refs: evidence } : {}),
     }).catch(() => {});
+    await logLifecycleOp(vaultPath, {
+      ts: now(), op_id: opId, action: 'delete', status: 'applied', memory_id: id,
+      reason, evidence_refs: evidence, scope, claim_hash: hash,
+    });
     return true;
   });
   return deleted;
@@ -958,6 +1019,15 @@ export async function updateMemory(
     let refreshedDerivedSummary = false;
     const memory = await findMemoryByIdUncached(vaultPath, id);
     if (!memory) return null;
+    if (patch.content !== undefined) {
+      await guardAgainstTombstone(vaultPath, {
+        content: patch.content,
+        scope: tombstoneScope(memory.tier, memory.canonical_project_id),
+        source: opts.source,
+        level: patch.level ?? memory.level,
+        observedAt: patch.observed_at,
+      });
+    }
     const raw = await readFile(memory.filePath, 'utf-8');
     const parsed = matter(raw);
 
@@ -1460,6 +1530,8 @@ export interface ScoreBreakdown {
   weightMul: number;
   tierMul: number;
   recencyMul: number;
+  /** Confidence plus the derived corroboration step; 1 for a default, uncorroborated memory. */
+  confidenceMul?: number;
 }
 
 export async function searchMemories(
@@ -1515,6 +1587,7 @@ export async function searchMemories(
     pattern: new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
   }));
   const now = Date.now();
+  const corroboration = await readCorroborationCounts(vaultPath);
 
   const scored = memories
     .filter((m) => m.confidence >= 0.5)
@@ -1558,14 +1631,17 @@ export async function searchMemories(
       const lastDateMs = finiteDateMs(m.last_accessed) ?? finiteDateMs(m.created);
       const daysSince = lastDateMs === null ? 365 : (now - lastDateMs) / 86400000;
       const recencyMul = 1 + 1 / (daysSince + 1);
-      const score = termScore * weightMul * tierMul * recencyMul;
+      // Confidence is 1 by default, so the multiplier is neutral until feedback
+      // lowers it or independent sources corroborate the memory (D7).
+      const confidenceMul = Math.max(0.1, m.confidence + corroborationBonus(corroboration.get(m.id)));
+      const score = termScore * weightMul * tierMul * recencyMul * confidenceMul;
       const result: Memory & { score: number; termScore: number; scoreBreakdown?: ScoreBreakdown } = {
         ...m,
         score: termScore >= Math.min(2, terms.length) || structuredHit ? score : 0,
         termScore,
       };
       if (opts?.explain) {
-        result.scoreBreakdown = { termScore, bodyScore, structuredScore, weightMul, tierMul, recencyMul };
+        result.scoreBreakdown = { termScore, bodyScore, structuredScore, weightMul, tierMul, recencyMul, confidenceMul };
       }
       return result;
     });
@@ -1816,6 +1892,7 @@ export async function applyFeedback(
       if (memory.status === 'active') {
         parsed.data.schema_version = MEMORY_SCHEMA_VERSION;
         parsed.data.status = 'contested';
+        parsed.data.contested_reason = 'feedback: reported wrong';
         lifecycleChanged = true;
       }
     } else if (outcome === 'stale') {

@@ -549,6 +549,10 @@ describe('sanitized memory writes', () => {
         status: 'archived',
       });
       expect((await listMemories({ visibility: 'request' })).map((memory) => memory.id)).toEqual([]);
+      expect((await listMemories({ visibility: 'automatic' })).map((memory) => memory.id)).toEqual([]);
+      const { searchMemories } = await import('./vault.js');
+      expect((await searchMemories('Incorrect fact')).map((memory) => memory.id)).toEqual([]);
+      expect((await getMemory('wrong-memory'))?.contested_reason).toMatch(/wrong/);
       await expect(getMemory('wrong-memory')).resolves.toMatchObject({ id: 'wrong-memory' });
       await expect(getMemory('stale-memory')).resolves.toMatchObject({ id: 'stale-memory' });
     } finally {
